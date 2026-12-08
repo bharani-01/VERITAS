@@ -214,9 +214,22 @@ def get_user(user_id: str, _: User = Depends(require_admin), db: Session = Depen
     events = list(
         db.scalars(select(AuditEvent).where(activity_filter).order_by(AuditEvent.created_at.desc()).limit(25))
     )
+    gh = db.scalar(
+        select(GitHubConnection).where(GitHubConnection.user_id == user_id, GitHubConnection.revoked_at.is_(None))
+    )
     return {
         "user": public_user(user),
         "projects": projects_payload,
+        "github_connection": (
+            {
+                "github_login": gh.github_login,
+                "scopes": gh.scopes,
+                "needs_reauth": bool(gh.needs_reauth),
+                "connected_at": gh.connected_at,
+            }
+            if gh
+            else None
+        ),
         "stats": {
             "projects_count": len(projects_payload),
             "scans_count": int(user_scans_count),
@@ -498,6 +511,138 @@ def force_user_password_reset(
     )
     db.commit()
     return {"user": public_user(target), "message": "Password reset email sent and active sessions revoked."}
+
+
+@router.get("/users/{user_id}/sessions")
+def list_user_sessions(user_id: str, _: User = Depends(require_admin), db: Session = Depends(db_session)):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    now = utcnow()
+    rows = list(
+        db.scalars(
+            select(AuthSession)
+            .where(AuthSession.user_id == user_id)
+            .order_by(AuthSession.last_seen_at.desc())
+            .limit(30)
+        )
+    )
+    return {
+        "items": [
+            {
+                "id": s.id,
+                "ip_address": s.ip_address,
+                "user_agent": s.user_agent,
+                "created_at": s.created_at,
+                "last_seen_at": s.last_seen_at,
+                "expires_at": s.expires_at,
+                "revoked_at": s.revoked_at,
+                "is_active": s.revoked_at is None and not is_expired(s.expires_at),
+            }
+            for s in rows
+        ]
+    }
+
+
+@router.delete("/users/{user_id}/sessions/{session_id}")
+def revoke_single_user_session(
+    user_id: str,
+    session_id: str,
+    request: Request,
+    actor: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    sess = db.get(AuthSession, session_id)
+    if not sess or sess.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    if sess.revoked_at is None:
+        sess.revoked_at = utcnow()
+    audit(
+        db,
+        request,
+        "user_session_revoked",
+        actor=actor,
+        target=target,
+        context={"session_id": session_id, "ip_address": sess.ip_address},
+        status_code=200,
+    )
+    db.commit()
+    return {"revoked": True, "session_id": session_id}
+
+
+@router.post("/users/{user_id}/verify-email")
+def admin_verify_user_email(
+    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    before = snapshot(target)
+    if not target.email_verified_at:
+        target.email_verified_at = utcnow()
+    if target.status == "pending_verification":
+        if _get_auto_approve_setting(db):
+            target.status = "active"
+            target.approved_at = utcnow()
+            target.approved_by_user_id = actor.id
+        else:
+            target.status = "pending_approval"
+    audit(
+        db,
+        request,
+        "user_email_verified_by_admin",
+        actor=actor,
+        target=target,
+        before=before,
+        after=snapshot(target),
+        status_code=200,
+    )
+    db.commit()
+    return {"user": public_user(target)}
+
+
+@router.post("/users/{user_id}/resend-verification")
+def admin_resend_verification(
+    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if target.status != "pending_verification":
+        raise HTTPException(status_code=400, detail="Only accounts pending verification can receive a verification email.")
+    send_token_email(db, target, "verification")
+    audit(db, request, "verification_resent", actor=actor, target=target, status_code=200)
+    db.commit()
+    return {"message": f"Verification email sent to {target.email}."}
+
+
+@router.post("/users/{user_id}/revoke-github")
+def admin_revoke_github(
+    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    gh = db.scalar(
+        select(GitHubConnection).where(GitHubConnection.user_id == user_id, GitHubConnection.revoked_at.is_(None))
+    )
+    if not gh:
+        raise HTTPException(status_code=404, detail="No active GitHub connection found for this user.")
+    gh.revoked_at = utcnow()
+    audit(
+        db,
+        request,
+        "user_github_revoked_by_admin",
+        actor=actor,
+        target=target,
+        context={"github_login": gh.github_login},
+        status_code=200,
+    )
+    db.commit()
+    return {"revoked": True, "github_login": gh.github_login}
 
 
 _serialize_audit_event = serialize_audit_event

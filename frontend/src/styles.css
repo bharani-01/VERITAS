@@ -9426,6 +9426,116 @@ button.modal-backdrop:hover,
   color: var(--accent);
 }
 
+.admin-split {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.admin-side-nav {
+  position: sticky;
+  top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.admin-side-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.admin-side-label {
+  padding: 4px 10px 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.admin-side-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.admin-side-item:hover {
+  background: var(--surface-2, rgba(0, 0, 0, 0.04));
+  color: var(--text);
+}
+
+.admin-side-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.admin-side-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--surface-2, rgba(0, 0, 0, 0.06));
+  color: var(--muted);
+}
+
+.admin-side-item.active .admin-side-count {
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--accent);
+}
+
+.admin-split-content {
+  min-width: 0;
+}
+
+@media (max-width: 860px) {
+  .admin-split {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .admin-side-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .admin-side-group {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .admin-side-label {
+    display: none;
+  }
+  .admin-side-item {
+    width: auto;
+  }
+}
+
 /* ---------- Action menu (⋯) ---------- */
 
 .menu {

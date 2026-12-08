@@ -167,6 +167,24 @@ export function AdminUsersPage() {
 
   const openUser = users.find((u) => u.id === openMenu) || null;
 
+  function exportUsersCsv() {
+    if (!users.length) return;
+    const headers = ["id", "display_name", "username", "email", "role", "status", "last_login_at", "created_at"];
+    const escape = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = users.map((u) =>
+      [u.id, u.display_name, u.username || "", u.email, u.role, u.status, u.last_login_at || "", u.created_at || ""]
+        .map(escape)
+        .join(","),
+    );
+    const blob = new Blob([[headers.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `veritas-users-${status || "all"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <main className="admin-main">
       <header className="admin-header">
@@ -175,50 +193,59 @@ export function AdminUsersPage() {
           <h1>Users</h1>
           <p>Approve, manage, and audit account access. Click any user for full details.</p>
         </div>
-        <label className="admin-toggle" title="Automatically approve verified accounts on signup">
-          <input
-            type="checkbox"
-            checked={autoApprove}
-            disabled={savingAutoApprove}
-            onChange={toggleAutoApprove}
-          />
-          <span>
-            Auto-approve on signup: <strong>{autoApprove ? "ON" : "OFF"}</strong>
-          </span>
-        </label>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" className="sec-btn-outline" onClick={exportUsersCsv} disabled={!users.length}>
+            Export CSV
+          </button>
+        </div>
       </header>
 
-      <nav className="admin-subnav" aria-label="User management views">
-        {[
-          { key: "all", label: "All Users", statusVal: "", tab: "users" as const },
-          { key: "pending_approval", label: "Pending Approval", statusVal: "pending_approval", tab: "users" as const },
-          { key: "active", label: "Active", statusVal: "active", tab: "users" as const },
-          { key: "suspended", label: "Suspended", statusVal: "suspended", tab: "users" as const },
-          { key: "deactivated", label: "Deactivated", statusVal: "deactivated", tab: "users" as const },
-          { key: "policy", label: "Signup Policy", statusVal: "", tab: "policy" as const },
-        ].map((item) => {
-          const isActive =
-            item.tab === "policy"
-              ? activeTab === "policy"
-              : activeTab === "users" && status === item.statusVal;
-          return (
+      <div className="admin-split">
+        <aside className="admin-side-nav" aria-label="User management navigation">
+          <div className="admin-side-group">
+            <div className="admin-side-label">Directory</div>
+            {[
+              { key: "all", label: "All Users", statusVal: "" },
+              { key: "pending_approval", label: "Pending Approval", statusVal: "pending_approval" },
+              { key: "pending_verification", label: "Unverified Email", statusVal: "pending_verification" },
+              { key: "active", label: "Active", statusVal: "active" },
+              { key: "suspended", label: "Suspended", statusVal: "suspended" },
+              { key: "deactivated", label: "Deactivated", statusVal: "deactivated" },
+              { key: "rejected", label: "Rejected", statusVal: "rejected" },
+            ].map((item) => {
+              const isActive = activeTab === "users" && status === item.statusVal;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`admin-side-item ${isActive ? "active" : ""}`}
+                  onClick={() => {
+                    setActiveTab("users");
+                    setStatus(item.statusVal);
+                    setPage(1);
+                  }}
+                >
+                  <span>{item.label}</span>
+                  {isActive && <span className="admin-side-count">{total}</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="admin-side-group">
+            <div className="admin-side-label">Policies</div>
             <button
-              key={item.key}
               type="button"
-              className={`admin-subnav-tab ${isActive ? "active" : ""}`}
-              onClick={() => {
-                setActiveTab(item.tab);
-                if (item.tab === "users") {
-                  setStatus(item.statusVal);
-                  setPage(1);
-                }
-              }}
+              className={`admin-side-item ${activeTab === "policy" ? "active" : ""}`}
+              onClick={() => setActiveTab("policy")}
             >
-              {item.label}
+              <span>Signup Policy</span>
+              <span className="admin-side-count">{autoApprove ? "ON" : "OFF"}</span>
             </button>
-          );
-        })}
-      </nav>
+          </div>
+        </aside>
+
+        <div className="admin-split-content">
 
       {activeTab === "policy" ? (
         <section className="dash-panel">
@@ -384,6 +411,8 @@ export function AdminUsersPage() {
       )}
         </>
       )}
+        </div>
+      </div>
       {openUser &&
         menuPos &&
         createPortal(
