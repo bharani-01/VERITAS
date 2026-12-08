@@ -17,6 +17,8 @@ from app.core.time import ensure_utc, is_expired, utcnow
 from app.models import (
     AuditEvent,
     AuthSession,
+    BlockedIp,
+    Finding,
     GitHubConnection,
     HttpRequestEvent,
     Project,
@@ -45,7 +47,8 @@ def _minute_key(dt: datetime) -> str:
 
 @router.get("/dashboard")
 def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_session)):
-    """Identity + Phase 2 workspace totals."""
+    """Identity, workspace, and security analytics overview."""
+    now = utcnow()
     status_rows = db.execute(select(User.status, func.count()).group_by(User.status)).all()
     by_status = {status: count for status, count in status_rows}
     total = sum(by_status.values())
@@ -57,7 +60,65 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
             .limit(8)
         )
     )
-    recent_events = list(db.scalars(select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(10)))
+    recent_events = list(
+        db.scalars(
+            select(AuditEvent)
+            .where(AuditEvent.action != "api_request")
+            .order_by(AuditEvent.created_at.desc())
+            .limit(10)
+        )
+    )
+
+    # 7-day activity buckets (UTC date)
+    start_day = (now - timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_keys = [(start_day + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
+    scans_by_day = {d: 0 for d in day_keys}
+    signups_by_day = {d: 0 for d in day_keys}
+    events_by_day = {d: 0 for d in day_keys}
+
+    for dt in db.scalars(select(Scan.created_at).where(Scan.created_at >= start_day)).all():
+        if dt:
+            k = ensure_utc(dt).strftime("%Y-%m-%d")
+            if k in scans_by_day:
+                scans_by_day[k] += 1
+
+    for dt in db.scalars(select(User.created_at).where(User.created_at >= start_day)).all():
+        if dt:
+            k = ensure_utc(dt).strftime("%Y-%m-%d")
+            if k in signups_by_day:
+                signups_by_day[k] += 1
+
+    for dt in db.scalars(
+        select(AuditEvent.created_at).where(AuditEvent.created_at >= start_day, AuditEvent.action != "api_request")
+    ).all():
+        if dt:
+            k = ensure_utc(dt).strftime("%Y-%m-%d")
+            if k in events_by_day:
+                events_by_day[k] += 1
+
+    sev_rows = db.execute(select(Finding.severity, func.count()).group_by(Finding.severity)).all()
+    by_sev = {(s or "info").lower(): int(c) for s, c in sev_rows}
+
+    scan_rows = db.execute(select(Scan.status, func.count()).group_by(Scan.status)).all()
+    by_scan_status = {(s or "unknown").lower(): int(c) for s, c in scan_rows}
+
+    active_sessions = (
+        db.scalar(
+            select(func.count())
+            .select_from(AuthSession)
+            .where(AuthSession.revoked_at.is_(None), AuthSession.expires_at > now)
+        )
+        or 0
+    )
+    blocked_ips = (
+        db.scalar(
+            select(func.count())
+            .select_from(BlockedIp)
+            .where(or_(BlockedIp.expires_at.is_(None), BlockedIp.expires_at > now))
+        )
+        or 0
+    )
+
     return {
         "totals": {
             "users": total,
@@ -70,10 +131,32 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
             "admins": db.scalar(select(func.count()).select_from(User).where(User.role == "admin")) or 0,
             "projects": db.scalar(select(func.count()).select_from(Project)) or 0,
             "scans": db.scalar(select(func.count()).select_from(Scan)) or 0,
+            "findings": db.scalar(select(func.count()).select_from(Finding)) or 0,
+            "active_sessions": int(active_sessions),
+            "blocked_ips": int(blocked_ips),
             "github_connections": db.scalar(
                 select(func.count()).select_from(GitHubConnection).where(GitHubConnection.revoked_at.is_(None))
             )
             or 0,
+        },
+        "analytics": {
+            "activity_7d": [
+                {
+                    "date": d,
+                    "scans": scans_by_day[d],
+                    "signups": signups_by_day[d],
+                    "events": events_by_day[d],
+                }
+                for d in day_keys
+            ],
+            "findings_by_severity": {
+                "critical": by_sev.get("critical", 0),
+                "high": by_sev.get("high", 0),
+                "medium": by_sev.get("medium", 0),
+                "low": by_sev.get("low", 0),
+                "info": by_sev.get("info", 0),
+            },
+            "scans_by_status": by_scan_status,
         },
         "pending_approval": [public_user(user) for user in pending_approval],
         "recent_events": [

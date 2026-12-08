@@ -9944,6 +9944,19 @@ button.modal-backdrop:hover,
   background: #fff;
 }
 
+.dash-charts-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+@media (max-width: 1100px) {
+  .dash-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---------- Action menu (⋯) ---------- */
 
 .menu {
