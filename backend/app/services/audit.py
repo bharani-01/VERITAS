@@ -129,6 +129,7 @@ def public_user(user: User) -> dict:
         "email_verified_at": user.email_verified_at,
         "force_password_reset": user.force_password_reset,
         "last_login_at": user.last_login_at,
+        "created_at": user.created_at,
     }
 
 

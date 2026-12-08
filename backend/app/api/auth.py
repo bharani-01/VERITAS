@@ -10,12 +10,17 @@ from app.core.database import db_session
 from app.core.rate_limit import check_rate_limit
 from app.core.security import normalize_email, password_hasher, token_hash
 from app.core.time import is_expired, utcnow
-from app.models import AuthSession, OneTimeToken, User
+from app.models import AuthSession, OneTimeToken, SystemSetting, User
 from app.schemas import EmailInput, LoginInput, ProfileUpdate, ResetInput, SignupInput, TokenInput
 from app.api.deps import get_current_user
 from app.services.audit import audit, public_user, snapshot
 from app.services.auth import create_session
-from app.services.email import send_admin_approval_required, send_password_changed, send_token_email
+from app.services.email import (
+    send_account_status,
+    send_admin_approval_required,
+    send_password_changed,
+    send_token_email,
+)
 from app.services.profile import allocate_username, validate_avatar, validate_username
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -61,6 +66,7 @@ def login(body: LoginInput, request: Request, response: Response, db: Session = 
             "pending_verification": "Verify your email to continue.",
             "pending_approval": "Your account is awaiting administrator approval.",
             "rejected": "Your account is not approved for access.",
+            "suspended": "Your account has been suspended by an administrator.",
             "deactivated": "Your account has been deactivated.",
         }
         audit(db, request, "login_blocked_status", target=user, after={"status": user.status}, status_code=403)
@@ -157,6 +163,16 @@ def verify_email(body: TokenInput, request: Request, db: Session = Depends(db_se
     before = snapshot(user)
     record.used_at = utcnow()
     user.email_verified_at = utcnow()
+    auto_approve_row = db.get(SystemSetting, "auto_approve_on_signup")
+    auto_approve = bool(auto_approve_row and auto_approve_row.value.strip().lower() == "true")
+    if auto_approve:
+        user.status = "active"
+        user.approved_at = utcnow()
+        audit(db, request, "email_verified", target=user, before=before, after=snapshot(user), status_code=200)
+        audit(db, request, "user_auto_approved", target=user, before=before, after=snapshot(user), status_code=200)
+        send_account_status(db, user, "active")
+        db.commit()
+        return {"message": "Email verified. Your account is now active — you can sign in."}
     user.status = "pending_approval"
     audit(db, request, "email_verified", target=user, before=before, after=snapshot(user), status_code=200)
     for admin in db.scalars(select(User).where(User.role == "admin", User.status == "active")):

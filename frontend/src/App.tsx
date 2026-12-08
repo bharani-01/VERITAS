@@ -8,6 +8,7 @@ import { AdminFilesPage } from "./admin/AdminFilesPage";
 import { AdminProfilePage } from "./admin/AdminProfilePage";
 import { AdminSettingsPage } from "./admin/AdminSettingsPage";
 import { AdminShell } from "./admin/AdminShell";
+import { AdminUserDetailPage } from "./admin/AdminUserDetailPage";
 import { AdminUsersPage } from "./admin/AdminUsersPage";
 import { ForgotPage } from "./pages/ForgotPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -46,6 +47,7 @@ export default function App() {
       <Route element={<AdminShell />}>
         <Route path="/admin/" element={<AdminDashboardPage />} />
         <Route path="/admin/directory" element={<AdminUsersPage />} />
+        <Route path="/admin/directory/:userId" element={<AdminUserDetailPage />} />
         <Route path="/admin/files" element={<AdminFilesPage />} />
         <Route path="/admin/audit" element={<AdminAuditPage />} />
         <Route

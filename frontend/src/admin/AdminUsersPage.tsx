@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 import { avatarUrl, formatStatus } from "../lib/avatars";
@@ -8,30 +8,61 @@ import { formatLocalDate, formatLocalDateTime } from "../lib/time";
 
 type MenuPos = { top: number; left: number };
 
+const PAGE_SIZE = 25;
+
 export function AdminUsersPage() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [users, setUsers] = useState<User[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(() => searchParams.get("status") || "");
+  const [autoApprove, setAutoApprove] = useState(false);
+  const [savingAutoApprove, setSavingAutoApprove] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
 
   useEffect(() => {
     const fromUrl = searchParams.get("status") || "";
     setStatus(fromUrl);
+    setPage(1);
   }, [searchParams]);
 
+  useEffect(() => {
+    api<{ auto_approve_on_signup: boolean }>("/admin/settings")
+      .then((res) => setAutoApprove(Boolean(res.auto_approve_on_signup)))
+      .catch(() => {});
+  }, []);
+
+  async function toggleAutoApprove() {
+    const next = !autoApprove;
+    setSavingAutoApprove(true);
+    try {
+      const res = await api<{ auto_approve_on_signup: boolean }>("/admin/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ auto_approve_on_signup: next }),
+      });
+      setAutoApprove(Boolean(res.auto_approve_on_signup));
+    } catch (error) {
+      alert((error as Error).message);
+    } finally {
+      setSavingAutoApprove(false);
+    }
+  }
+
   async function fetchUsers() {
-    const data = await api<{ items: User[] }>(
-      `/admin/users?q=${encodeURIComponent(q)}&account_status=${encodeURIComponent(status)}`,
+    const data = await api<{ items: User[]; total: number }>(
+      `/admin/users?q=${encodeURIComponent(q)}&account_status=${encodeURIComponent(status)}&page=${page}&page_size=${PAGE_SIZE}`,
     );
     setUsers(data.items);
+    setTotal(data.total ?? data.items.length);
   }
 
   useEffect(() => {
     fetchUsers().catch((error: Error) => alert(error.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, status]);
+  }, [q, status, page]);
 
   useEffect(() => {
     const close = () => {
@@ -52,6 +83,10 @@ export function AdminUsersPage() {
     setOpenMenu(null);
     setMenuPos(null);
     try {
+      if (action === "details") {
+        navigate(`/admin/directory/${id}`);
+        return;
+      }
       if (action === "edit") {
         const current = users.find((x) => x.id === id);
         if (!current) return;
@@ -65,6 +100,15 @@ export function AdminUsersPage() {
           method: "PATCH",
           body: JSON.stringify({ display_name, email, role }),
         });
+      } else if (action === "suspend") {
+        const reason = prompt("Reason for suspending this user (optional):", "");
+        if (reason === null) return;
+        await api(`/admin/users/${id}/suspend`, {
+          method: "POST",
+          body: JSON.stringify({ reason }),
+        });
+      } else if (action === "revoke-sessions") {
+        await api(`/admin/users/${id}/revoke-sessions`, { method: "POST" });
       } else if (action === "history") {
         const details = await api<{ audit_events: { created_at: string; action: string }[] }>(`/admin/users/${id}`);
         alert(
@@ -82,13 +126,22 @@ export function AdminUsersPage() {
 
   function menuItems(user: User) {
     const items: { action?: string; label?: string; danger?: boolean; sep?: boolean }[] = [
+      { action: "details", label: "View details" },
       { action: "edit", label: "Edit profile" },
-      { action: "history", label: "View history" },
+      { action: "history", label: "Quick history" },
+      { action: "revoke-sessions", label: "Force logout" },
     ];
     if (user.status === "pending_approval") {
       items.push({ sep: true }, { action: "approve", label: "Approve" }, { action: "reject", label: "Reject", danger: true });
     }
-    if (user.status === "active") items.push({ sep: true }, { action: "deactivate", label: "Deactivate", danger: true });
+    if (user.status === "active") {
+      items.push(
+        { sep: true },
+        { action: "suspend", label: "Suspend", danger: true },
+        { action: "deactivate", label: "Deactivate", danger: true },
+      );
+    }
+    if (user.status === "suspended") items.push({ sep: true }, { action: "unsuspend", label: "Unsuspend" });
     if (user.status === "deactivated") items.push({ sep: true }, { action: "reactivate", label: "Reactivate" });
     return items;
   }
@@ -119,8 +172,19 @@ export function AdminUsersPage() {
         <div>
           <div className="eyebrow">Administration</div>
           <h1>Users</h1>
-          <p>Approve, manage, and audit account access.</p>
+          <p>Approve, manage, and audit account access. Click any user for full details.</p>
         </div>
+        <label className="admin-toggle" title="Automatically approve verified accounts on signup">
+          <input
+            type="checkbox"
+            checked={autoApprove}
+            disabled={savingAutoApprove}
+            onChange={toggleAutoApprove}
+          />
+          <span>
+            Auto-approve on signup: <strong>{autoApprove ? "ON" : "OFF"}</strong>
+          </span>
+        </label>
       </header>
       <div className="toolbar" aria-label="Filters">
         <div className="field-wrap">
@@ -129,14 +193,25 @@ export function AdminUsersPage() {
             placeholder="Search name, username, or email"
             aria-label="Search users"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setPage(1);
+            }}
           />
         </div>
-        <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Filter by status">
+        <select
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value);
+            setPage(1);
+          }}
+          aria-label="Filter by status"
+        >
           <option value="">All statuses</option>
           <option value="pending_verification">Pending verification</option>
           <option value="pending_approval">Pending approval</option>
           <option value="active">Active</option>
+          <option value="suspended">Suspended</option>
           <option value="rejected">Rejected</option>
           <option value="deactivated">Deactivated</option>
         </select>
@@ -170,7 +245,11 @@ export function AdminUsersPage() {
                   ? formatLocalDate(u.last_login_at || u.email_verified_at)
                   : "—";
                 return (
-                  <tr key={u.id}>
+                  <tr
+                    key={u.id}
+                    className="admin-user-row"
+                    onClick={() => navigate(`/admin/directory/${u.id}`)}
+                  >
                     <td>
                       <div className="user-cell">
                         <span className="user-avatar">
@@ -217,6 +296,31 @@ export function AdminUsersPage() {
           </tbody>
         </table>
       </div>
+      {total > PAGE_SIZE && (
+        <div className="admin-pagination">
+          <span className="admin-pagination-info">
+            Page {page} of {Math.max(1, Math.ceil(total / PAGE_SIZE))} · {total} users
+          </span>
+          <div className="admin-pagination-controls">
+            <button
+              type="button"
+              className="sec-btn-outline"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              className="sec-btn-outline"
+              disabled={page >= Math.ceil(total / PAGE_SIZE)}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
       {openUser &&
         menuPos &&
         createPortal(

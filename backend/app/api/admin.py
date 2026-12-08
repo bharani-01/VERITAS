@@ -4,8 +4,9 @@ import json
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -13,7 +14,17 @@ from app.api.deps import require_admin
 from app.core.database import db_session
 from app.core.security import normalize_email, token_hash
 from app.core.time import ensure_utc, is_expired, utcnow
-from app.models import AuditEvent, AuthSession, GitHubConnection, HttpRequestEvent, Project, Scan, User
+from app.models import (
+    AuditEvent,
+    AuthSession,
+    GitHubConnection,
+    HttpRequestEvent,
+    Project,
+    ProjectMember,
+    Scan,
+    SystemSetting,
+    User,
+)
 from app.schemas import UserPatch
 from app.services.audit import audit, audit_broadcaster, audit_severity, public_user, serialize_audit_event, snapshot
 from app.services.auth import active_admin_count
@@ -54,6 +65,7 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
             "pending_approval": by_status.get("pending_approval", 0),
             "pending_verification": by_status.get("pending_verification", 0),
             "deactivated": by_status.get("deactivated", 0),
+            "suspended": by_status.get("suspended", 0),
             "rejected": by_status.get("rejected", 0),
             "admins": db.scalar(select(func.count()).select_from(User).where(User.role == "admin")) or 0,
             "projects": db.scalar(select(func.count()).select_from(Project)) or 0,
@@ -75,6 +87,46 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
             for event in recent_events
         ],
     }
+
+
+class AdminSettingsPatch(BaseModel):
+    auto_approve_on_signup: bool
+
+
+class SuspendUserBody(BaseModel):
+    reason: str | None = None
+
+
+def _get_auto_approve_setting(db: Session) -> bool:
+    row = db.get(SystemSetting, "auto_approve_on_signup")
+    return bool(row and row.value.strip().lower() == "true")
+
+
+@router.get("/settings")
+def get_admin_settings(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+    return {"auto_approve_on_signup": _get_auto_approve_setting(db)}
+
+
+@router.patch("/settings")
+def update_admin_settings(
+    body: AdminSettingsPatch,
+    request: Request,
+    actor: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    before = {"auto_approve_on_signup": _get_auto_approve_setting(db)}
+    row = db.get(SystemSetting, "auto_approve_on_signup")
+    new_val = "true" if body.auto_approve_on_signup else "false"
+    if row is None:
+        row = SystemSetting(key="auto_approve_on_signup", value=new_val, updated_by_user_id=actor.id)
+        db.add(row)
+    else:
+        row.value = new_val
+        row.updated_by_user_id = actor.id
+    after = {"auto_approve_on_signup": body.auto_approve_on_signup}
+    audit(db, request, "admin_settings_updated", actor=actor, before=before, after=after, status_code=200)
+    db.commit()
+    return after
 
 
 @router.get("/users")
@@ -99,8 +151,9 @@ def list_users(
         query = query.where(User.role == role)
     if account_status:
         query = query.where(User.status == account_status)
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     items = list(db.scalars(query.order_by(User.created_at.desc()).offset((page - 1) * page_size).limit(page_size)))
-    return {"items": [public_user(user) for user in items], "page": page, "page_size": page_size}
+    return {"items": [public_user(user) for user in items], "total": total, "page": page, "page_size": page_size}
 
 
 @router.get("/users/{user_id}")
@@ -108,25 +161,110 @@ def get_user(user_id: str, _: User = Depends(require_admin), db: Session = Depen
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    events = list(
-        db.scalars(
-            select(AuditEvent)
-            .where((AuditEvent.target_user_id == user_id) | (AuditEvent.actor_user_id == user_id))
-            .order_by(AuditEvent.created_at.desc())
-            .limit(100)
+
+    owned_projects = list(
+        db.scalars(select(Project).where(Project.owner_user_id == user_id).order_by(Project.created_at.desc()))
+    )
+    member_rows = list(
+        db.execute(
+            select(Project, ProjectMember.role)
+            .join(ProjectMember, ProjectMember.project_id == Project.id)
+            .where(ProjectMember.user_id == user_id, Project.owner_user_id != user_id)
+            .order_by(Project.created_at.desc())
+        ).all()
+    )
+
+    project_entries: list[tuple[Project, str]] = [(p, "owner") for p in owned_projects]
+    project_entries.extend(member_rows)
+    project_ids = [p.id for p, _ in project_entries]
+
+    scan_counts: dict[str, int] = {}
+    if project_ids:
+        for pid, cnt in db.execute(
+            select(Scan.project_id, func.count()).where(Scan.project_id.in_(project_ids)).group_by(Scan.project_id)
+        ).all():
+            scan_counts[pid] = int(cnt)
+
+    projects_payload = [
+        {
+            "id": p.id,
+            "name": p.name,
+            "role": member_role,
+            "github_repo_full_name": p.github_repo_full_name,
+            "security_level": p.security_level,
+            "criticality": p.criticality,
+            "auto_scan_on_push": bool(p.auto_scan_on_push),
+            "scans_count": scan_counts.get(p.id, 0),
+            "created_at": p.created_at,
+        }
+        for p, member_role in project_entries
+    ]
+
+    user_scans_count = db.scalar(select(func.count()).select_from(Scan).where(Scan.created_by_user_id == user_id)) or 0
+    active_sessions_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(AuthSession)
+            .where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None), AuthSession.expires_at > utcnow())
         )
+        or 0
+    )
+    activity_filter = or_(AuditEvent.target_user_id == user_id, AuditEvent.actor_user_id == user_id)
+    total_activities = db.scalar(select(func.count()).select_from(AuditEvent).where(activity_filter)) or 0
+    events = list(
+        db.scalars(select(AuditEvent).where(activity_filter).order_by(AuditEvent.created_at.desc()).limit(25))
     )
     return {
         "user": public_user(user),
+        "projects": projects_payload,
+        "stats": {
+            "projects_count": len(projects_payload),
+            "scans_count": int(user_scans_count),
+            "active_sessions_count": int(active_sessions_count),
+            "total_activities": int(total_activities),
+        },
         "audit_events": [
             {
+                "id": event.id,
                 "action": event.action,
                 "created_at": event.created_at,
                 "before_state": event.before_state,
                 "after_state": event.after_state,
+                "ip_address": event.ip_address,
             }
             for event in events
         ],
+    }
+
+
+@router.get("/users/{user_id}/activities")
+def get_user_activities(
+    user_id: str,
+    page: int = 1,
+    page_size: int = 20,
+    action: str | None = None,
+    _: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    query = select(AuditEvent).where(or_(AuditEvent.target_user_id == user_id, AuditEvent.actor_user_id == user_id))
+    if action and action.strip():
+        query = query.where(AuditEvent.action.ilike(f"%{action.strip()}%"))
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = list(
+        db.scalars(query.order_by(AuditEvent.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
+    )
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    return {
+        "items": [serialize_audit_event(event) for event in items],
+        "total": int(total),
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
     }
 
 
@@ -186,10 +324,13 @@ def transition_user(
         target.approved_at = utcnow()
         target.approved_by_user_id = actor.id
         target.deactivated_at = None
-    if new_status == "deactivated":
+    if new_status in ("deactivated", "suspended"):
+        if target.id == actor.id:
+            raise HTTPException(status_code=400, detail=f"Administrators cannot {new_status.rstrip('ed')}e their own account.")
         if target.role == "admin" and target.status == "active" and active_admin_count(db) <= 1:
-            raise HTTPException(status_code=400, detail="The final active administrator cannot be deactivated.")
-        target.deactivated_at = utcnow()
+            raise HTTPException(status_code=400, detail=f"The final active administrator cannot be {new_status}.")
+        if new_status == "deactivated":
+            target.deactivated_at = utcnow()
         db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
             {"revoked_at": utcnow()}
         )
@@ -247,6 +388,116 @@ def reactivate_user(
         request,
         db,
     )
+
+
+@router.post("/users/{user_id}/suspend")
+def suspend_user(
+    user_id: str,
+    request: Request,
+    body: SuspendUserBody | None = Body(default=None),
+    actor: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if target.id == actor.id:
+        raise HTTPException(status_code=400, detail="Administrators cannot suspend their own account.")
+    if target.role == "admin" and target.status == "active" and active_admin_count(db) <= 1:
+        raise HTTPException(status_code=400, detail="The final active administrator cannot be suspended.")
+    before = snapshot(target)
+    target.status = "suspended"
+    db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
+        {"revoked_at": utcnow()}
+    )
+    reason = (body.reason or "").strip() if body else ""
+    audit(
+        db,
+        request,
+        "user_suspended",
+        actor=actor,
+        target=target,
+        before=before,
+        after=snapshot(target),
+        context={"reason": reason} if reason else None,
+        status_code=200,
+    )
+    send_account_status(db, target, "suspended")
+    db.commit()
+    return {"user": public_user(target)}
+
+
+@router.post("/users/{user_id}/unsuspend")
+def unsuspend_user(
+    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not target.email_verified_at:
+        raise HTTPException(status_code=400, detail="Only verified accounts can be unsuspended.")
+    return transition_user(
+        user_id,
+        "active",
+        "user_unsuspended",
+        "account_reactivated",
+        "Your VERITAS account was unsuspended",
+        actor,
+        request,
+        db,
+    )
+
+
+@router.post("/users/{user_id}/revoke-sessions")
+def revoke_user_sessions(
+    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    revoked_count = (
+        db.query(AuthSession)
+        .filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
+        .update({"revoked_at": utcnow()})
+    )
+    audit(
+        db,
+        request,
+        "user_sessions_revoked",
+        actor=actor,
+        target=target,
+        context={"revoked_count": int(revoked_count)},
+        status_code=200,
+    )
+    db.commit()
+    return {"revoked_count": int(revoked_count), "user": public_user(target)}
+
+
+@router.post("/users/{user_id}/force-password-reset")
+def force_user_password_reset(
+    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    before = snapshot(target)
+    target.force_password_reset = True
+    db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
+        {"revoked_at": utcnow()}
+    )
+    send_token_email(db, target, "password_reset")
+    audit(
+        db,
+        request,
+        "user_force_password_reset",
+        actor=actor,
+        target=target,
+        before=before,
+        after=snapshot(target),
+        status_code=200,
+    )
+    db.commit()
+    return {"user": public_user(target), "message": "Password reset email sent and active sessions revoked."}
 
 
 _serialize_audit_event = serialize_audit_event

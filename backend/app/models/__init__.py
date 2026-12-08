@@ -8,6 +8,7 @@ from app.models.identity import (
     EmailDelivery,
     HttpRequestEvent,
     OneTimeToken,
+    SystemSetting,
     User,
 )
 from app.models.workspace import (
@@ -33,6 +34,7 @@ __all__ = [
     "HttpRequestEvent",
     "EmailDelivery",
     "BlockedIp",
+    "SystemSetting",
     "Project",
     "ProjectMember",
     "Scan",

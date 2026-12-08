@@ -9,6 +9,7 @@ export type User = {
   email_verified_at?: string | null;
   force_password_reset?: boolean;
   last_login_at?: string | null;
+  created_at?: string | null;
 };
 
 export async function api<T = Record<string, unknown>>(path: string, options: RequestInit = {}): Promise<T> {
