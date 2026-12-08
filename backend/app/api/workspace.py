@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.config import PUBLIC_APP_URL
 from app.core.database import db_session
-from app.models import User
+from app.core.security import token_hash
+from app.core.time import is_expired
+from app.models import AuthSession, User
 from app.schemas.workspace import (
     FindingStatusPatch,
     FindingStatusUpdate,
@@ -22,8 +25,49 @@ from app.services import github as github_svc
 from app.services import projects as project_svc
 from app.services.audit import audit
 from app.services.compliance import evaluate_scan_compliance, render_compliance_certificate_html
+from app.services.ws_hub import workspace_broadcaster
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
+
+
+@router.websocket("/ws")
+async def workspace_ws(
+    websocket: WebSocket,
+    session: str | None = None,
+    db: Session = Depends(db_session),
+):
+    """Real-time WebSocket stream for workspace scan progress & completion events."""
+    cookie_token = websocket.cookies.get("veritas_session") or session
+    user = None
+    if cookie_token:
+        auth_row = db.scalar(
+            select(AuthSession).where(
+                AuthSession.token_hash == token_hash(cookie_token),
+                AuthSession.revoked_at.is_(None),
+            )
+        )
+        if auth_row and not is_expired(auth_row.expires_at):
+            candidate = db.get(User, auth_row.user_id)
+            if candidate and candidate.status == "active":
+                user = candidate
+
+    if not user:
+        await websocket.close(code=1008)
+        return
+
+    await workspace_broadcaster.connect(websocket, user.id)
+    try:
+        await websocket.send_json({"type": "connected", "user_id": user.id})
+        while True:
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        workspace_broadcaster.disconnect(websocket)
 
 
 

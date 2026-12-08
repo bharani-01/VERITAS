@@ -38,6 +38,7 @@ EXEMPT_PREFIXES = (
     "/health",
     "/auth/me",
     "/admin/audit-events/ws",
+    "/workspace/ws",
 )
 
 

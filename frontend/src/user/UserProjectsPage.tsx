@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
 import { api } from "../lib/api";
+import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { findingsCountLabel, relativeTime, shortCommit } from "../lib/scanDisplay";
 import type { Project, Scan } from "../lib/workspace";
 import { ScanHistoryList } from "./ScanHistoryList";
@@ -483,14 +484,12 @@ export function UserProjectsPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => {
-    const active = recentScans.some((s) => s.status === "queued" || s.status === "running");
-    if (!active) return;
-    const id = window.setInterval(() => {
-      load().catch(() => undefined);
-    }, 4000);
-    return () => window.clearInterval(id);
-  }, [recentScans]);
+  useWorkspaceWs(true, (updatedScan) => {
+    setRecentScans((prev) => {
+      const exists = prev.some((s) => s.id === updatedScan.id);
+      return exists ? prev.map((s) => (s.id === updatedScan.id ? updatedScan : s)) : [updatedScan, ...prev];
+    });
+  });
 
   const latestByProject = useMemo(() => {
     const map = new Map<string, Scan>();

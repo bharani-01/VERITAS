@@ -21,6 +21,7 @@ from app.services.correlator import correlate_findings
 from app.services.engines.dast_probe import run_dast_probe
 from app.services.engines.trivy_sbom import run_trivy_sbom
 from app.services.threat_intel import enrich_findings_with_intel
+from app.services.ws_hub import workspace_broadcaster
 
 from app.services.engines import (
     ALL_ENGINES,
@@ -251,6 +252,7 @@ def _set_progress(
         scan.eta_seconds = eta_remaining
     session.add(scan)
     session.commit()
+    workspace_broadcaster.broadcast_scan(session, scan)
 
 
 def _bump_findings_so_far(session, scan: Scan, count: int) -> None:
@@ -263,6 +265,7 @@ def _bump_findings_so_far(session, scan: Scan, count: int) -> None:
     scan.progress_json = json.dumps(prev)
     session.add(scan)
     session.commit()
+    workspace_broadcaster.broadcast_scan(session, scan)
 
 
 def _log_engine_results(

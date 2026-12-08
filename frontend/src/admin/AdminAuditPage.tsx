@@ -272,15 +272,6 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
     return `/admin/audit-events?${params.toString()}`;
   }, []);
 
-  const fetchStats = useCallback(async () => {
-    try {
-      const data = await api<AuditStatsResponse>("/admin/audit-stats");
-      setStats(data);
-    } catch {
-      // transient
-    }
-  }, []);
-
   const resetAndLoad = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -306,14 +297,6 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
   useEffect(() => {
     void resetAndLoad();
   }, [category, severityFilter, actionFilter, resetAndLoad]);
-
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => {
-      void fetchStats();
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, fetchStats]);
 
   // WebSocket Live Stream
   useEffect(() => {

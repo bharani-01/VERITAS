@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
 import { api } from "../lib/api";
+import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { useDocumentTitle } from "../lib/documentTitle";
 import type {
   FindingSuppressionItem,
@@ -171,16 +172,16 @@ export function UserProjectDetailPage() {
     };
   }, [projectId]);
 
-  useEffect(() => {
-    if (!projectId) return;
-    const active = scans.some((s) => s.status === "queued" || s.status === "running");
-    const ms = active ? 1200 : 3000;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+  useWorkspaceWs(Boolean(projectId), (updatedScan) => {
+    if (updatedScan.project_id !== projectId) return;
+    setScans((prev) => {
+      const exists = prev.some((s) => s.id === updatedScan.id);
+      return exists ? prev.map((s) => (s.id === updatedScan.id ? updatedScan : s)) : [updatedScan, ...prev];
+    });
+    if (updatedScan.status === "completed" || updatedScan.status === "failed" || updatedScan.status === "cancelled") {
       load({ hydrateForm: false }).catch(() => undefined);
-    }, ms);
-    return () => window.clearInterval(id);
-  }, [scans, projectId]);
+    }
+  });
 
   useEffect(() => {
     if (!showAdvanced || !projectId || !project?.github_repo_full_name) return;

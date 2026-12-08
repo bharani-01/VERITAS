@@ -36,8 +36,11 @@ DATABASE_URL = database.DATABASE_URL
 async def lifespan(_: FastAPI):
     import asyncio
     from app.services.audit import audit_broadcaster
+    from app.services.ws_hub import workspace_broadcaster
 
-    audit_broadcaster.set_loop(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    audit_broadcaster.set_loop(loop)
+    workspace_broadcaster.set_loop(loop)
     reload_env()
     report = github_config_report()
     print(f"[VERITAS] GitHub integration: configured={report['configured']} missing={report['missing']} env_file={report['env_file_found']}", flush=True)

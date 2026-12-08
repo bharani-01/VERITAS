@@ -4,6 +4,7 @@ import { LoadingMark } from "../components/LoadingMark";
 import { ScanReportModal } from "../components/ScanReportModal";
 import { api } from "../lib/api";
 import { useDocumentTitle } from "../lib/documentTitle";
+import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import type { Finding, Project, Scan } from "../lib/workspace";
 
 function isActive(status: string) {
@@ -59,14 +60,16 @@ export function UserScanDetailPage() {
     }
 
     void refresh();
-    const id = window.setInterval(() => {
-      void refresh();
-    }, 1200);
     return () => {
       cancelled = true;
-      window.clearInterval(id);
     };
   }, [projectId, scanId]);
+
+  useWorkspaceWs(Boolean(projectId && scanId), (updatedScan) => {
+    if (updatedScan.id === scanId && updatedScan.project_id === projectId) {
+      setScan(updatedScan);
+    }
+  });
 
   useEffect(() => {
     if (!scanId || !scan) return;

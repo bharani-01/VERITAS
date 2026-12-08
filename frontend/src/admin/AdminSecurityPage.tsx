@@ -64,7 +64,6 @@ type Scope = "all" | "flagged";
 type ClassFilter = string;
 type SevFilter = "" | "info" | "low" | "medium" | "high" | "critical";
 
-const POLL_MS = 4000;
 const PAGE_SIZE = 40;
 
 const CLASS_META: { key: string; label: string; color: string }[] = [
@@ -294,15 +293,15 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
     }
   };
 
+  const overviewTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     void resetTraffic();
   }, [scope, classFilter, sevFilter, pathDebounced, resetTraffic]);
 
   useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => void loadOverview(), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, loadOverview]);
+    void loadOverview();
+  }, [loadOverview]);
 
   // Real-time WebSocket stream for instant security and HTTP telemetry updates
   useEffect(() => {
@@ -372,6 +371,13 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
 
                 if (matchesScope && matchesClass && matchesSev && matchesPath) {
                   setTraffic((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
+                }
+                const evPath = String(ev.how.path || "");
+                if (!evPath.startsWith("/admin/security") && !overviewTimerRef.current) {
+                  overviewTimerRef.current = window.setTimeout(() => {
+                    overviewTimerRef.current = null;
+                    void loadOverview();
+                  }, 3000);
                 }
               }
             }
