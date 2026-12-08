@@ -214,7 +214,7 @@ function getInitials(name: string, fallback = "U"): string {
   return name.slice(0, 2).toUpperCase();
 }
 
-export function AdminAuditPage() {
+export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [items, setItems] = useState<AuditEvent[]>([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -509,19 +509,31 @@ export function AdminAuditPage() {
   const uaInfo = parseUserAgent(selected?.user_agent ?? selected?.how?.user_agent);
   const method = (selected?.how?.method || "HTTP").toUpperCase();
 
+  const Wrapper = embedded ? "div" : "main";
+  const wrapperClass = embedded ? "audit-console-container" : "admin-main audit-console-container";
+
   return (
-    <main className="admin-main audit-console-container" tabIndex={-1}>
+    <Wrapper className={wrapperClass} tabIndex={-1}>
       {/* 1. Header Banner */}
       <header className="audit-console-head">
         <div className="audit-console-titles">
-          <nav className="audit-breadcrumb" aria-label="Breadcrumb">
-            <Link to="/admin">Admin</Link>
-            <span className="audit-sep">/</span>
-            <span>Security &amp; Compliance</span>
-          </nav>
-          <div className="audit-title-row">
-            <h1 className="audit-console-title">Audit Logs</h1>
-          </div>
+          {!embedded && (
+            <>
+              <nav className="audit-breadcrumb" aria-label="Breadcrumb">
+                <Link to="/admin">Admin</Link>
+                <span className="audit-sep">/</span>
+                <span>Security &amp; Compliance</span>
+              </nav>
+              <div className="audit-title-row">
+                <h1 className="audit-console-title">Audit Logs</h1>
+              </div>
+            </>
+          )}
+          {embedded && (
+            <div className="audit-title-row">
+              <h2 style={{ margin: 0, fontSize: "1.15rem" }}>Audit Trail &amp; Forensics</h2>
+            </div>
+          )}
         </div>
 
         <div className="audit-console-actions">
@@ -924,7 +936,13 @@ export function AdminAuditPage() {
                       <div className="audit-avatar-circle actor">{getInitials(actorName, "A")}</div>
                       <div className="audit-principal-info">
                         <div className="audit-principal-name-row">
-                          <b>{actorName}</b>
+                          {selected.actor_user_id ? (
+                            <Link to={`/admin/directory/${selected.actor_user_id}`} onClick={() => setSelected(null)}>
+                              <b>{actorName}</b>
+                            </Link>
+                          ) : (
+                            <b>{actorName}</b>
+                          )}
                           {(selected.who?.actor_is_admin || selected.actor?.role === "admin") && (
                             <span className="audit-role-badge admin">admin</span>
                           )}
@@ -954,7 +972,13 @@ export function AdminAuditPage() {
                       <div className="audit-avatar-circle target">{getInitials(targetName, "T")}</div>
                       <div className="audit-principal-info">
                         <div className="audit-principal-name-row">
-                          <b>{targetName}</b>
+                          {selected.target_user_id ? (
+                            <Link to={`/admin/directory/${selected.target_user_id}`} onClick={() => setSelected(null)}>
+                              <b>{targetName}</b>
+                            </Link>
+                          ) : (
+                            <b>{targetName}</b>
+                          )}
                           {selected.target?.role === "admin" && <span className="audit-role-badge admin">admin</span>}
                         </div>
                         <div className="audit-principal-sub">
@@ -1071,6 +1095,6 @@ export function AdminAuditPage() {
           </div>,
           document.body
         )}
-    </main>
+    </Wrapper>
   );
 }

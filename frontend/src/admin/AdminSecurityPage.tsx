@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import Chart from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import { LoadingMark } from "../components/LoadingMark";
@@ -6,6 +7,7 @@ import { useDocumentTitle } from "../lib/documentTitle";
 import { api } from "../lib/api";
 import { parseUtc } from "../lib/time";
 import type { BlockedIpEntry } from "../lib/workspace";
+import { AdminAuditPage } from "./AdminAuditPage";
 
 type HttpItem = {
   id: string;
@@ -109,8 +111,29 @@ function statusTone(code: number): string {
 }
 
 /** Admin Security dashboard — live HTTP telemetry + ApexCharts. */
-export function AdminSecurityPage() {
-  useDocumentTitle("Security");
+export type SecTab = "overview" | "traffic" | "audit" | "ips";
+
+export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: SecTab } = {}) {
+  useDocumentTitle("Security & Audit · VERITAS Admin");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = (searchParams.get("tab") as SecTab | null) || defaultTab;
+  const [activeTab, setActiveTab] = useState<SecTab>(
+    ["overview", "traffic", "audit", "ips"].includes(initialTab) ? initialTab : defaultTab,
+  );
+
+  useEffect(() => {
+    const t = searchParams.get("tab") as SecTab | null;
+    if (t && ["overview", "traffic", "audit", "ips"].includes(t)) {
+      setActiveTab(t);
+    } else {
+      setActiveTab(defaultTab);
+    }
+  }, [searchParams, defaultTab]);
+
+  function selectTab(tab: SecTab) {
+    setActiveTab(tab);
+    setSearchParams(tab === "overview" ? {} : { tab }, { replace: true });
+  }
   const [data, setData] = useState<Overview | null>(null);
   const [traffic, setTraffic] = useState<HttpItem[]>([]);
   const [trafficPage, setTrafficPage] = useState(1);
@@ -582,8 +605,8 @@ export function AdminSecurityPage() {
     <main className="admin-main sec-dash">
       <header className="sec-dash-head">
         <div>
-          <div className="eyebrow">Monitoring</div>
-          <h1>Security</h1>
+          <div className="eyebrow">SOC &amp; Compliance</div>
+          <h1>Security &amp; Audit</h1>
         </div>
         <div className="sec-dash-actions">
           <label className="sec-auto">
@@ -598,6 +621,50 @@ export function AdminSecurityPage() {
           {error}
         </div>
       ) : null}
+
+      <div className="admin-split">
+        <aside className="admin-side-nav" aria-label="Security and audit navigation">
+          <div className="admin-side-group">
+            <div className="admin-side-label">Telemetry &amp; Threat</div>
+            <button
+              type="button"
+              className={`admin-side-item ${activeTab === "overview" ? "active" : ""}`}
+              onClick={() => selectTab("overview")}
+            >
+              <span>Overview &amp; AI</span>
+            </button>
+            <button
+              type="button"
+              className={`admin-side-item ${activeTab === "traffic" ? "active" : ""}`}
+              onClick={() => selectTab("traffic")}
+            >
+              <span>HTTP Traffic</span>
+              <span className="admin-side-count">{data?.totals_15m.requests ?? 0}</span>
+            </button>
+          </div>
+          <div className="admin-side-group">
+            <div className="admin-side-label">Governance &amp; Defense</div>
+            <button
+              type="button"
+              className={`admin-side-item ${activeTab === "audit" ? "active" : ""}`}
+              onClick={() => selectTab("audit")}
+            >
+              <span>Audit Trail</span>
+            </button>
+            <button
+              type="button"
+              className={`admin-side-item ${activeTab === "ips" ? "active" : ""}`}
+              onClick={() => selectTab("ips")}
+            >
+              <span>IPS &amp; Blocked IPs</span>
+              <span className="admin-side-count">{blockedIps.filter((b) => b.active).length}</span>
+            </button>
+          </div>
+        </aside>
+
+        <div className="admin-split-content">
+      {activeTab === "overview" && (
+        <>
 
       <section className="sec-metrics" aria-label="Key metrics">
         <article>
@@ -703,9 +770,11 @@ export function AdminSecurityPage() {
           <p className="sec-ai-msg">Run the agent to get tailored countermeasures for current traffic.</p>
         ) : null}
       </section>
+        </>
+      )}
 
-      {/* Quarantined IPs (Active IPS) */}
-      <section className="sec-panel" style={{ marginTop: "1.5rem", marginBottom: "1.5rem", padding: "1.25rem", background: "var(--surface)", border: "1px solid var(--line)", borderRadius: "var(--radius)" }}>
+      {activeTab === "ips" && (
+      <section className="sec-panel" style={{ marginBottom: "1.5rem", padding: "1.25rem", background: "var(--surface)", border: "1px solid var(--line)", borderRadius: "var(--radius)" }}>
         <div className="sec-panel-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "0.5rem", margin: 0, fontSize: "1.1rem" }}>
@@ -842,7 +911,11 @@ export function AdminSecurityPage() {
           </div>
         )}
       </section>
+      )}
 
+      {activeTab === "audit" && <AdminAuditPage embedded />}
+
+      {activeTab === "traffic" && (
       <section className="sec-traffic">
         <div className="sec-traffic-toolbar">
           <div className="sec-panel-head">
@@ -951,6 +1024,9 @@ export function AdminSecurityPage() {
           </div>
         )}
       </section>
+      )}
+        </div>
+      </div>
     </main>
   );
 }
