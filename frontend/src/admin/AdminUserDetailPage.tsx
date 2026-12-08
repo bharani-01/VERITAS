@@ -66,6 +66,7 @@ export function AdminUserDetailPage() {
   const [actTotalPages, setActTotalPages] = useState(1);
   const [actFilter, setActFilter] = useState("");
   const [actLoading, setActLoading] = useState(false);
+  const [detailTab, setDetailTab] = useState<"overview" | "projects" | "activity" | "security">("overview");
 
   const loadDetail = useCallback(async () => {
     if (!userId) return;
@@ -321,25 +322,89 @@ export function AdminUserDetailPage() {
         </div>
       )}
 
-      <section className="dash-metrics" aria-label="User summary metrics" style={{ marginBottom: 20 }}>
-        <div className="dash-metric">
-          <span>Projects</span>
-          <strong>{stats.projects_count}</strong>
-        </div>
-        <div className="dash-metric">
-          <span>Scans Run</span>
-          <strong>{stats.scans_count}</strong>
-        </div>
-        <div className="dash-metric">
-          <span>Active Sessions</span>
-          <strong>{stats.active_sessions_count}</strong>
-        </div>
-        <div className="dash-metric">
-          <span>Audit Events</span>
-          <strong>{stats.total_activities}</strong>
-        </div>
-      </section>
+      <nav className="admin-subnav" aria-label="User detail sections">
+        <button
+          type="button"
+          className={`admin-subnav-tab ${detailTab === "overview" ? "active" : ""}`}
+          onClick={() => setDetailTab("overview")}
+        >
+          Overview
+        </button>
+        <button
+          type="button"
+          className={`admin-subnav-tab ${detailTab === "projects" ? "active" : ""}`}
+          onClick={() => setDetailTab("projects")}
+        >
+          Projects
+          <span className="admin-subnav-count">{projects.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`admin-subnav-tab ${detailTab === "activity" ? "active" : ""}`}
+          onClick={() => setDetailTab("activity")}
+        >
+          Activity
+          <span className="admin-subnav-count">{actTotal}</span>
+        </button>
+        <button
+          type="button"
+          className={`admin-subnav-tab ${detailTab === "security" ? "active" : ""}`}
+          onClick={() => setDetailTab("security")}
+        >
+          Access &amp; Security
+        </button>
+      </nav>
 
+      {detailTab === "overview" && (
+        <>
+          <section className="dash-metrics" aria-label="User summary metrics" style={{ marginBottom: 20 }}>
+            <div className="dash-metric">
+              <span>Projects</span>
+              <strong>{stats.projects_count}</strong>
+            </div>
+            <div className="dash-metric">
+              <span>Scans Run</span>
+              <strong>{stats.scans_count}</strong>
+            </div>
+            <div className="dash-metric">
+              <span>Active Sessions</span>
+              <strong>{stats.active_sessions_count}</strong>
+            </div>
+            <div className="dash-metric">
+              <span>Audit Events</span>
+              <strong>{stats.total_activities}</strong>
+            </div>
+          </section>
+
+          <section className="dash-panel">
+            <div className="dash-panel-head">
+              <h2>Account Details</h2>
+            </div>
+            <div className="dash-panel-body">
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block" }}>User ID</small>
+                  <code>{user.id}</code>
+                </div>
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block" }}>Email Verified</small>
+                  <strong>{user.email_verified_at ? formatLocalDateTime(user.email_verified_at) : "Not verified"}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block" }}>Last Login</small>
+                  <strong>{user.last_login_at ? formatLocalDateTime(user.last_login_at) : "Never"}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "var(--muted)", display: "block" }}>Password Reset Required</small>
+                  <strong>{user.force_password_reset ? "Yes" : "No"}</strong>
+                </div>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+
+      {detailTab === "projects" && (
       <section className="dash-panel" style={{ marginBottom: 20 }}>
         <div className="dash-panel-head">
           <h2>Available Projects ({projects.length})</h2>
@@ -385,7 +450,9 @@ export function AdminUserDetailPage() {
           </div>
         </div>
       </section>
+      )}
 
+      {detailTab === "activity" && (
       <section className="dash-panel">
         <div className="dash-panel-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <h2>User Activity ({actTotal})</h2>
@@ -499,6 +566,99 @@ export function AdminUserDetailPage() {
           </div>
         </div>
       </section>
+      )}
+
+      {detailTab === "security" && (
+        <section className="dash-panel">
+          <div className="dash-panel-head">
+            <h2>Access &amp; Security Controls</h2>
+          </div>
+          <div className="dash-panel-body" style={{ display: "grid", gap: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <strong>Session Management</strong>
+                <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.875rem" }}>
+                  Currently {stats.active_sessions_count} active session(s). Force logout revokes all session tokens immediately.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sec-btn-outline"
+                disabled={busyAction !== null}
+                onClick={() => runAction("revoke-sessions")}
+              >
+                Force logout
+              </button>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+              <div>
+                <strong>Password Reset</strong>
+                <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.875rem" }}>
+                  Require the user to reset their password and email them a one-time reset link.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sec-btn-outline"
+                disabled={busyAction !== null}
+                onClick={() => runAction("force-password-reset")}
+              >
+                Force password reset
+              </button>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+              <div>
+                <strong>Account Status</strong>
+                <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.875rem" }}>
+                  Current status: <span className={`badge ${user.status}`}>{formatStatus(user.status)}</span>
+                </p>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {user.status === "active" && (
+                  <>
+                    <button
+                      type="button"
+                      className="sec-btn-outline danger-text"
+                      disabled={busyAction !== null}
+                      onClick={() => runAction("suspend")}
+                    >
+                      Suspend user
+                    </button>
+                    <button
+                      type="button"
+                      className="sec-btn-outline danger-text"
+                      disabled={busyAction !== null}
+                      onClick={() => runAction("deactivate")}
+                    >
+                      Deactivate
+                    </button>
+                  </>
+                )}
+                {user.status === "suspended" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busyAction !== null}
+                    onClick={() => runAction("unsuspend")}
+                  >
+                    Unsuspend user
+                  </button>
+                )}
+                {user.status === "deactivated" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busyAction !== null}
+                    onClick={() => runAction("reactivate")}
+                  >
+                    Reactivate
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
     </main>
   );
 }

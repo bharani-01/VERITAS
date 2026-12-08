@@ -18,6 +18,7 @@ export function AdminUsersPage() {
   const [page, setPage] = useState(1);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(() => searchParams.get("status") || "");
+  const [activeTab, setActiveTab] = useState<"users" | "policy">("users");
   const [autoApprove, setAutoApprove] = useState(false);
   const [savingAutoApprove, setSavingAutoApprove] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -186,6 +187,66 @@ export function AdminUsersPage() {
           </span>
         </label>
       </header>
+
+      <nav className="admin-subnav" aria-label="User management views">
+        {[
+          { key: "all", label: "All Users", statusVal: "", tab: "users" as const },
+          { key: "pending_approval", label: "Pending Approval", statusVal: "pending_approval", tab: "users" as const },
+          { key: "active", label: "Active", statusVal: "active", tab: "users" as const },
+          { key: "suspended", label: "Suspended", statusVal: "suspended", tab: "users" as const },
+          { key: "deactivated", label: "Deactivated", statusVal: "deactivated", tab: "users" as const },
+          { key: "policy", label: "Signup Policy", statusVal: "", tab: "policy" as const },
+        ].map((item) => {
+          const isActive =
+            item.tab === "policy"
+              ? activeTab === "policy"
+              : activeTab === "users" && status === item.statusVal;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`admin-subnav-tab ${isActive ? "active" : ""}`}
+              onClick={() => {
+                setActiveTab(item.tab);
+                if (item.tab === "users") {
+                  setStatus(item.statusVal);
+                  setPage(1);
+                }
+              }}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {activeTab === "policy" ? (
+        <section className="dash-panel">
+          <div className="dash-panel-head">
+            <h2>Signup & Onboarding Policy</h2>
+          </div>
+          <div className="dash-panel-body" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+            <div>
+              <strong style={{ display: "block", marginBottom: 4 }}>Auto-approve verified accounts on signup</strong>
+              <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.9rem" }}>
+                When enabled, new users who verify their email address are immediately activated without waiting for manual administrator approval.
+              </p>
+            </div>
+            <label className="admin-toggle">
+              <input
+                type="checkbox"
+                checked={autoApprove}
+                disabled={savingAutoApprove}
+                onChange={toggleAutoApprove}
+              />
+              <span>
+                <strong>{autoApprove ? "Enabled" : "Disabled"}</strong>
+              </span>
+            </label>
+          </div>
+        </section>
+      ) : (
+        <>
       <div className="toolbar" aria-label="Filters">
         <div className="field-wrap">
           <input
@@ -320,6 +381,8 @@ export function AdminUsersPage() {
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
       {openUser &&
         menuPos &&
