@@ -111,24 +111,35 @@ function statusTone(code: number): string {
 }
 
 /** Admin Security dashboard — live HTTP telemetry + ApexCharts. */
-export type SecTab = "overview" | "traffic" | "audit" | "ips";
+export type SecTab = "overview" | "events" | "ips";
 
-export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: SecTab } = {}) {
+function normalizeTab(raw: string | null | undefined): SecTab | null {
+  if (raw === "overview" || raw === "events" || raw === "ips") return raw;
+  if (raw === "traffic" || raw === "audit") return "events";
+  return null;
+}
+
+export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: SecTab | "audit" | "traffic" } = {}) {
   useDocumentTitle("Security & Audit · VERITAS Admin");
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = (searchParams.get("tab") as SecTab | null) || defaultTab;
-  const [activeTab, setActiveTab] = useState<SecTab>(
-    ["overview", "traffic", "audit", "ips"].includes(initialTab) ? initialTab : defaultTab,
+  const normalizedDefault = normalizeTab(defaultTab) || "overview";
+  const initialTab = normalizeTab(searchParams.get("tab")) || normalizedDefault;
+  const [activeTab, setActiveTab] = useState<SecTab>(initialTab);
+  const [eventsView, setEventsView] = useState<"audit" | "traffic">(
+    defaultTab === "traffic" || searchParams.get("tab") === "traffic" ? "traffic" : "audit",
   );
 
   useEffect(() => {
-    const t = searchParams.get("tab") as SecTab | null;
-    if (t && ["overview", "traffic", "audit", "ips"].includes(t)) {
+    const raw = searchParams.get("tab");
+    const t = normalizeTab(raw);
+    if (t) {
       setActiveTab(t);
+      if (raw === "traffic") setEventsView("traffic");
+      if (raw === "audit") setEventsView("audit");
     } else {
-      setActiveTab(defaultTab);
+      setActiveTab(normalizedDefault);
     }
-  }, [searchParams, defaultTab]);
+  }, [searchParams, normalizedDefault]);
 
   function selectTab(tab: SecTab) {
     setActiveTab(tab);
@@ -625,7 +636,7 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       <div className="admin-split">
         <aside className="admin-side-nav" aria-label="Security and audit navigation">
           <div className="admin-side-group">
-            <div className="admin-side-label">Telemetry &amp; Threat</div>
+            <div className="admin-side-label">Monitoring &amp; Forensics</div>
             <button
               type="button"
               className={`admin-side-item ${activeTab === "overview" ? "active" : ""}`}
@@ -635,22 +646,15 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
             </button>
             <button
               type="button"
-              className={`admin-side-item ${activeTab === "traffic" ? "active" : ""}`}
-              onClick={() => selectTab("traffic")}
+              className={`admin-side-item ${activeTab === "events" ? "active" : ""}`}
+              onClick={() => selectTab("events")}
             >
-              <span>HTTP Traffic</span>
+              <span>Audit &amp; Traffic</span>
               <span className="admin-side-count">{data?.totals_15m.requests ?? 0}</span>
             </button>
           </div>
           <div className="admin-side-group">
-            <div className="admin-side-label">Governance &amp; Defense</div>
-            <button
-              type="button"
-              className={`admin-side-item ${activeTab === "audit" ? "active" : ""}`}
-              onClick={() => selectTab("audit")}
-            >
-              <span>Audit Trail</span>
-            </button>
+            <div className="admin-side-label">Defense</div>
             <button
               type="button"
               className={`admin-side-item ${activeTab === "ips" ? "active" : ""}`}
@@ -913,9 +917,30 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       </section>
       )}
 
-      {activeTab === "audit" && <AdminAuditPage embedded />}
+      {activeTab === "events" && (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
+            <div className="audit-seg" role="group" aria-label="Log stream view">
+              <button
+                type="button"
+                className={eventsView === "audit" ? "active" : ""}
+                onClick={() => setEventsView("audit")}
+              >
+                Audit Trail (Identity &amp; Governance)
+              </button>
+              <button
+                type="button"
+                className={eventsView === "traffic" ? "active" : ""}
+                onClick={() => setEventsView("traffic")}
+              >
+                HTTP Traffic ({data?.totals_15m.requests ?? 0} · 15m)
+              </button>
+            </div>
+          </div>
 
-      {activeTab === "traffic" && (
+          {eventsView === "audit" ? (
+            <AdminAuditPage embedded />
+          ) : (
       <section className="sec-traffic">
         <div className="sec-traffic-toolbar">
           <div className="sec-panel-head">
@@ -1024,6 +1049,8 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
           </div>
         )}
       </section>
+          )}
+        </div>
       )}
         </div>
       </div>
