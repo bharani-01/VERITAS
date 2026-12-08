@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -116,12 +116,21 @@ def login_page():
 @router.get("/admin")
 @router.get("/admin/")
 @router.get("/admin/directory")
+@router.get("/admin/directory/{user_id}")
+@router.get("/admin/files")
 @router.get("/admin/audit")
 @router.get("/admin/security")
 @router.get("/admin/profile")
 @router.get("/admin/settings")
-def admin_spa():
+def admin_spa(user_id: str | None = None):
     return spa_or_legacy("admin")
+
+
+@router.get("/admin/{full_path:path}")
+def admin_spa_fallback(full_path: str, request: Request):
+    if "text/html" in (request.headers.get("accept") or ""):
+        return spa_or_legacy("admin")
+    raise HTTPException(status_code=404, detail="Not Found")
 
 
 @router.get("/user")
@@ -140,6 +149,13 @@ def user_spa():
 @router.get("/user/projects/{project_id}/scans/{scan_id}")
 def user_project_spa(project_id: str, scan_id: str | None = None):
     return spa_or_legacy("user")
+
+
+@router.get("/user/{full_path:path}")
+def user_spa_fallback(full_path: str, request: Request):
+    if "text/html" in (request.headers.get("accept") or ""):
+        return spa_or_legacy("user")
+    raise HTTPException(status_code=404, detail="Not Found")
 
 
 @router.get("/report/{token}")
