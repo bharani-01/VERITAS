@@ -340,8 +340,6 @@ export function AdminSecurityPage() {
                   setTraffic((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
                 }
               }
-
-              void loadOverview();
             }
           } catch {
             // ignore non-json
