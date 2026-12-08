@@ -1210,6 +1210,116 @@ def fs_download(
     )
 
 
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp"}
+_TEXT_EXTS = {
+    ".txt", ".md", ".log", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf",
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".html", ".htm",
+    ".xml", ".csv", ".tsv", ".sh", ".bash", ".zsh", ".sql", ".service", ".dockerfile",
+    ".gitignore", ".gitattributes", ".lock",
+}
+_PREVIEW_MAX_BYTES = 262144  # 256 KB
+
+
+@router.get("/fs/preview")
+def fs_preview(
+    request: Request,
+    root: str = "/",
+    path: str = "",
+    actor: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    """Return safe live preview metadata and content (text/code/image/pdf) for a host file."""
+    import mimetypes
+
+    try:
+        root_norm = normalize_root(root)
+        file_path = resolve_download(root_norm, path)
+    except HTTPException as exc:
+        audit(
+            db,
+            request,
+            "fs_preview",
+            actor=actor,
+            after={"op": "preview", "root": root, "path": path, "error": exc.detail},
+            status_code=exc.status_code,
+        )
+        db.commit()
+        raise
+
+    size = int(file_path.stat().st_size)
+    ext = file_path.suffix.lower()
+    mime, _ = mimetypes.guess_type(file_path.name)
+    mime = mime or "application/octet-stream"
+
+    audit(
+        db,
+        request,
+        "fs_preview",
+        actor=actor,
+        after={"op": "preview", "root": root_norm, "path": path, "name": file_path.name, "size": size},
+        status_code=200,
+    )
+    db.commit()
+
+    if ext in _IMAGE_EXTS:
+        return {"kind": "image", "name": file_path.name, "mime": mime, "size": size, "truncated": False}
+    if ext == ".pdf":
+        return {"kind": "pdf", "name": file_path.name, "mime": "application/pdf", "size": size, "truncated": False}
+
+    try:
+        with open(file_path, "rb") as fh:
+            chunk = fh.read(_PREVIEW_MAX_BYTES + 1)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Unable to read file.") from exc
+
+    truncated = len(chunk) > _PREVIEW_MAX_BYTES
+    sample = chunk[:_PREVIEW_MAX_BYTES]
+    is_text = ext in _TEXT_EXTS or file_path.name.lower() in {"dockerfile", "makefile", "procfile", "readme", "license"}
+    if not is_text and b"\x00" not in sample:
+        try:
+            sample.decode("utf-8")
+            is_text = True
+        except UnicodeDecodeError:
+            is_text = False
+
+    if is_text:
+        text = sample.decode("utf-8", errors="replace")
+        return {
+            "kind": "text",
+            "name": file_path.name,
+            "mime": mime if mime.startswith("text/") else "text/plain",
+            "size": size,
+            "truncated": truncated,
+            "content": text,
+        }
+
+    return {"kind": "binary", "name": file_path.name, "mime": mime, "size": size, "truncated": False}
+
+
+@router.get("/fs/raw")
+def fs_raw(
+    root: str = "/",
+    path: str = "",
+    _: User = Depends(require_admin),
+):
+    """Serve inline image or PDF bytes for live preview (secret paths blocked)."""
+    import mimetypes
+
+    root_norm = normalize_root(root)
+    file_path = resolve_download(root_norm, path)
+    ext = file_path.suffix.lower()
+    mime, _ = mimetypes.guess_type(file_path.name)
+    if ext == ".svg":
+        mime = "image/svg+xml"
+    elif ext == ".pdf":
+        mime = "application/pdf"
+    elif ext in _IMAGE_EXTS:
+        mime = mime or "image/png"
+    else:
+        raise HTTPException(status_code=415, detail="Inline preview only supports images and PDFs.")
+    return FileResponse(path=str(file_path), media_type=mime)
+
+
 @router.get("/rate-limits")
 def get_rate_limits(_: User = Depends(require_admin)):
     """Returns active rate limiting rules, configurations, and trigger statistics."""
