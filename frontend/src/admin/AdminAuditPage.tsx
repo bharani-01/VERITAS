@@ -80,7 +80,7 @@ const PAGE_SIZE = 50;
 const FILTERS = [
   ["", "All Events"],
   ["attacks", "Security Attacks"],
-  ["api", "API Traffic"],
+  ["api", "HTTP Traffic"],
   ["auth_failures", "Failures & 429s"],
   ["auth", "Auth"],
   ["admin", "Admin"],

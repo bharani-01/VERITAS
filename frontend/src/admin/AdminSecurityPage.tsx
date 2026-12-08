@@ -53,19 +53,6 @@ type AiAnalyze = {
   sample_size?: number;
 };
 
-type TrafficResponse = {
-  items: HttpItem[];
-  total: number;
-  page: number;
-  has_more?: boolean;
-};
-
-type Scope = "all" | "flagged";
-type ClassFilter = string;
-type SevFilter = "" | "info" | "low" | "medium" | "high" | "critical";
-
-const PAGE_SIZE = 40;
-
 const CLASS_META: { key: string; label: string; color: string }[] = [
   { key: "clean", label: "Clean", color: "#94a3b8" },
   { key: "sqli", label: "SQLi", color: "#dc2626" },
@@ -102,13 +89,6 @@ function classLabel(c: string) {
   return c.replace(/_/g, " ");
 }
 
-function statusTone(code: number): string {
-  if (code >= 200 && code < 300) return "ok";
-  if (code >= 400 && code < 500) return "client";
-  if (code >= 500) return "server";
-  return "muted";
-}
-
 /** Admin Security dashboard — live HTTP telemetry + ApexCharts. */
 export type SecTab = "overview" | "events" | "ips";
 
@@ -124,17 +104,12 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
   const normalizedDefault = normalizeTab(defaultTab) || "overview";
   const initialTab = normalizeTab(searchParams.get("tab")) || normalizedDefault;
   const [activeTab, setActiveTab] = useState<SecTab>(initialTab);
-  const [eventsView, setEventsView] = useState<"audit" | "traffic">(
-    defaultTab === "traffic" || searchParams.get("tab") === "traffic" ? "traffic" : "audit",
-  );
 
   useEffect(() => {
     const raw = searchParams.get("tab");
     const t = normalizeTab(raw);
     if (t) {
       setActiveTab(t);
-      if (raw === "traffic") setEventsView("traffic");
-      if (raw === "audit") setEventsView("audit");
     } else {
       setActiveTab(normalizedDefault);
     }
@@ -145,19 +120,10 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
     setSearchParams(tab === "overview" ? {} : { tab }, { replace: true });
   }
   const [data, setData] = useState<Overview | null>(null);
-  const [traffic, setTraffic] = useState<HttpItem[]>([]);
-  const [trafficPage, setTrafficPage] = useState(1);
-  const [trafficHasMore, setTrafficHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
-  const [scope, setScope] = useState<Scope>("all");
-  const [classFilter, setClassFilter] = useState<ClassFilter>("");
-  const [sevFilter, setSevFilter] = useState<SevFilter>("");
-  const [pathQuery, setPathQuery] = useState("");
-  const [pathDebounced, setPathDebounced] = useState("");
   const [ai, setAi] = useState<AiAnalyze | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -170,35 +136,6 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
   const [newIpDuration, setNewIpDuration] = useState(60);
   const [ipsActionError, setIpsActionError] = useState<string | null>(null);
   const [ipsActionSubmitting, setIpsActionSubmitting] = useState(false);
-
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const loadingMoreRef = useRef(false);
-  const scopeRef = useRef(scope);
-  const classRef = useRef(classFilter);
-  const sevRef = useRef(sevFilter);
-  const pathRef = useRef(pathDebounced);
-
-  scopeRef.current = scope;
-  classRef.current = classFilter;
-  sevRef.current = sevFilter;
-  pathRef.current = pathDebounced;
-
-  useEffect(() => {
-    const t = window.setTimeout(() => setPathDebounced(pathQuery.trim()), 280);
-    return () => window.clearTimeout(t);
-  }, [pathQuery]);
-
-  const buildTrafficQuery = useCallback((pageNum: number) => {
-    const params = new URLSearchParams();
-    params.set("page", String(pageNum));
-    params.set("page_size", String(PAGE_SIZE));
-    if (classRef.current) params.set("classification", classRef.current);
-    else if (scopeRef.current === "flagged") params.set("flagged", "true");
-    if (sevRef.current) params.set("severity", sevRef.current);
-    if (pathRef.current) params.set("q", pathRef.current);
-    return `/admin/http-requests?${params.toString()}`;
-  }, []);
 
   const loadBlockedIps = useCallback(async () => {
     setBlockedLoading(true);
@@ -225,34 +162,10 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       setError(null);
     } catch (err) {
       setError((err as Error).message);
-    }
-  }, []);
-
-  const resetTraffic = useCallback(async () => {
-    setLoading(true);
-    setTrafficPage(1);
-    try {
-      const [overview, feed, ipsRes] = await Promise.all([
-        api<Overview>("/admin/security-overview"),
-        api<TrafficResponse>(buildTrafficQuery(1)),
-        api<{ items: BlockedIpEntry[] }>("/admin/security/blocked-ips").catch(() => ({ items: [] })),
-      ]);
-      setData(overview);
-      setTraffic(feed.items);
-      setTrafficHasMore(Boolean(feed.has_more ?? feed.items.length < feed.total));
-      setTrafficPage(1);
-      if (ipsRes.items) {
-        setBlockedIps(ipsRes.items);
-      }
-      setError(null);
-    } catch (err) {
-      setError((err as Error).message);
-      setTraffic([]);
-      setTrafficHasMore(false);
     } finally {
       setLoading(false);
     }
-  }, [buildTrafficQuery]);
+  }, []);
 
   const handleBlockIp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -296,10 +209,6 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
   const overviewTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    void resetTraffic();
-  }, [scope, classFilter, sevFilter, pathDebounced, resetTraffic]);
-
-  useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
 
@@ -340,45 +249,12 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
             const parsed = JSON.parse(event.data);
             if (parsed.type === "audit_event" && parsed.event) {
               const ev = parsed.event;
-              if (ev.how?.path) {
-                const item: HttpItem = {
-                  id: ev.id,
-                  method: (ev.how.method || "GET").toUpperCase(),
-                  path: ev.how.path,
-                  status_code: ev.status_code ?? ev.how.status_code ?? 200,
-                  duration_ms: 10,
-                  ip_address: ev.ip_address,
-                  classification:
-                    ev.action.startsWith("api_") && ev.action !== "api_request"
-                      ? ev.action.replace("api_", "")
-                      : ev.action === "rate_limited"
-                      ? "auth_anomaly"
-                      : "clean",
-                  severity: ev.severity || "info",
-                  signals: [],
-                  created_at: ev.created_at,
-                };
-
-                const sc = scopeRef.current;
-                const cf = classRef.current;
-                const sf = sevRef.current;
-                const pq = pathRef.current.toLowerCase();
-
-                const matchesScope = sc === "all" || (sc === "flagged" && item.classification !== "clean");
-                const matchesClass = !cf || item.classification === cf;
-                const matchesSev = !sf || item.severity.toLowerCase() === sf.toLowerCase();
-                const matchesPath = !pq || item.path.toLowerCase().includes(pq);
-
-                if (matchesScope && matchesClass && matchesSev && matchesPath) {
-                  setTraffic((prev) => [item, ...prev.filter((i) => i.id !== item.id)]);
-                }
-                const evPath = String(ev.how.path || "");
-                if (!evPath.startsWith("/admin/security") && !overviewTimerRef.current) {
-                  overviewTimerRef.current = window.setTimeout(() => {
-                    overviewTimerRef.current = null;
-                    void loadOverview();
-                  }, 3000);
-                }
+              const evPath = String(ev.how?.path || "");
+              if (!evPath.startsWith("/admin/security") && !overviewTimerRef.current) {
+                overviewTimerRef.current = window.setTimeout(() => {
+                  overviewTimerRef.current = null;
+                  void loadOverview();
+                }, 3000);
               }
             }
           } catch {
@@ -403,41 +279,6 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       socket?.close();
     };
   }, [autoRefresh, loadOverview]);
-
-  const loadMore = useCallback(async () => {
-    if (loadingMoreRef.current || loading || !trafficHasMore) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    const next = trafficPage + 1;
-    try {
-      const feed = await api<TrafficResponse>(buildTrafficQuery(next));
-      setTraffic((prev) => {
-        const seen = new Set(prev.map((e) => e.id));
-        return [...prev, ...feed.items.filter((e) => !seen.has(e.id))];
-      });
-      setTrafficHasMore(Boolean(feed.has_more ?? next * PAGE_SIZE < feed.total));
-      setTrafficPage(next);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
-    }
-  }, [buildTrafficQuery, loading, trafficHasMore, trafficPage]);
-
-  useEffect(() => {
-    const node = sentinelRef.current;
-    const root = scrollRef.current;
-    if (!node || !root) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) void loadMore();
-      },
-      { root, rootMargin: "160px", threshold: 0 }
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [loadMore, traffic.length, trafficHasMore]);
 
   const peak = useMemo(() => Math.max(0, ...(data?.volume_60m || []).map((b) => b.count)), [data?.volume_60m]);
   const cleanPct = useMemo(() => {
@@ -923,141 +764,7 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       </section>
       )}
 
-      {activeTab === "events" && (
-        <div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
-            <div className="audit-seg" role="group" aria-label="Log stream view">
-              <button
-                type="button"
-                className={eventsView === "audit" ? "active" : ""}
-                onClick={() => setEventsView("audit")}
-              >
-                Audit Trail (Identity &amp; Governance)
-              </button>
-              <button
-                type="button"
-                className={eventsView === "traffic" ? "active" : ""}
-                onClick={() => setEventsView("traffic")}
-              >
-                HTTP Traffic ({data?.totals_15m.requests ?? 0} · 15m)
-              </button>
-            </div>
-          </div>
-
-          {eventsView === "audit" ? (
-            <AdminAuditPage embedded />
-          ) : (
-      <section className="sec-traffic">
-        <div className="sec-traffic-toolbar">
-          <div className="sec-panel-head">
-            <h2>HTTP traffic</h2>
-          </div>
-          <div className="sec-filters">
-            <div className="audit-seg" role="group" aria-label="Scope">
-              <button type="button" className={scope === "all" ? "active" : ""} onClick={() => setScope("all")}>
-                All
-              </button>
-              <button type="button" className={scope === "flagged" ? "active" : ""} onClick={() => setScope("flagged")}>
-                Flagged
-              </button>
-            </div>
-            <select
-              className="sec-select"
-              aria-label="Classification"
-              value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value as ClassFilter)}
-            >
-              <option value="">Any class</option>
-              {CLASS_META.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <select
-              className="sec-select"
-              aria-label="Severity"
-              value={sevFilter}
-              onChange={(e) => setSevFilter(e.target.value as SevFilter)}
-            >
-              <option value="">Any severity</option>
-              <option value="critical">Critical</option>
-              <option value="high">High</option>
-              <option value="medium">Medium</option>
-              <option value="low">Low</option>
-              <option value="info">Info</option>
-            </select>
-            <input
-              type="search"
-              className="sec-search"
-              placeholder="Filter path…"
-              value={pathQuery}
-              onChange={(e) => setPathQuery(e.target.value)}
-              aria-label="Filter path"
-            />
-          </div>
-        </div>
-
-        {!traffic.length ? (
-          <p className="sec-empty">No requests match the current filters.</p>
-        ) : (
-          <div className="table-wrap sec-table-wrap sec-traffic-scroll" ref={scrollRef} role="feed" aria-busy={loadingMore}>
-            <table className="audit-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Request</th>
-                  <th>Code</th>
-                  <th>ms</th>
-                  <th>Class</th>
-                  <th>Severity</th>
-                  <th>IP</th>
-                </tr>
-              </thead>
-              <tbody>
-                {traffic.map((row) => (
-                  <tr key={row.id} className={row.classification !== "clean" ? "sec-row-flag" : undefined}>
-                    <td>
-                      <span className="audit-time">
-                        <b>{formatTime(row.created_at)}</b>
-                      </span>
-                    </td>
-                    <td>
-                      <span className="audit-person">
-                        <b className="audit-mono">
-                          {row.method} {row.path}
-                        </b>
-                        <small>{row.signals?.[0] || "—"}</small>
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`audit-status status-${statusTone(row.status_code)}`}>{row.status_code}</span>
-                    </td>
-                    <td>
-                      <span className="audit-mono">{row.duration_ms}</span>
-                    </td>
-                    <td>
-                      <span className={`sec-class sec-class-${row.classification}`}>{classLabel(row.classification)}</span>
-                    </td>
-                    <td>
-                      <span className={`audit-sev sev-${row.severity}`}>{row.severity.toUpperCase()}</span>
-                    </td>
-                    <td>
-                      <b className="audit-mono">{row.ip_address || "—"}</b>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div ref={sentinelRef} className="sec-sentinel" aria-hidden="true" />
-            {loadingMore ? <p className="sec-load-more">Loading more…</p> : null}
-            {!trafficHasMore ? <p className="sec-load-more">End of traffic</p> : null}
-          </div>
-        )}
-      </section>
-          )}
-        </div>
-      )}
+      {activeTab === "events" && <AdminAuditPage embedded />}
         </div>
       </div>
     </main>
