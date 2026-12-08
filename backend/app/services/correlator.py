@@ -191,7 +191,7 @@ def to_correlated_finding(item: Any) -> CorrelatedFinding:
         "snippet",
     ):
         val = getattr(item, attr, None)
-        if val is not None and attr not in d:
+        if val is not None:
             d[attr] = val
     if "vuln_family" in d and "category" not in d:
         d["category"] = d["vuln_family"]
@@ -219,7 +219,7 @@ class CorrelationSummary:
 
 
 def normalize_rel_path(file_path: str | None) -> str:
-    if not file_path:
+    if not file_path or not isinstance(file_path, str):
         return "unknown"
     cleaned = file_path.strip().replace("\\", "/")
     while cleaned.startswith("./"):
@@ -229,13 +229,13 @@ def normalize_rel_path(file_path: str | None) -> str:
 
 
 def normalize_engine_name(engine: str | None) -> str:
-    if not engine:
+    if not engine or not isinstance(engine, str):
         return "unknown"
     return engine.strip().lower()
 
 
 def normalize_severity(severity: str | None) -> str:
-    if not severity:
+    if not severity or not isinstance(severity, str):
         return "medium"
     s = severity.strip().lower()
     if s in ("critical", "crit"):
@@ -252,7 +252,7 @@ def normalize_severity(severity: str | None) -> str:
 
 
 def normalize_confidence(confidence: str | None) -> str:
-    if not confidence:
+    if not confidence or not isinstance(confidence, str):
         return "medium"
     c = confidence.strip().lower()
     if c in ("high", "confirmed", "verified"):

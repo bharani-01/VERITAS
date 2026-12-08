@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from collections import Counter
 from pathlib import Path
 from queue import Empty, Queue
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy import select
 
@@ -1086,6 +1089,7 @@ def run_scan_job(scan_id: str) -> None:
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _alert_ops(session, scan, project, user, engine_meta)
             except Exception as exc:
+                logger.exception("Scan %s failed", scan.id)
                 scan.status = "failed"
                 scan.error_message = str(exc)[:1000]
                 scan.finished_at = utcnow()
