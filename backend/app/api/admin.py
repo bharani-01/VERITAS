@@ -709,6 +709,10 @@ def list_audit_events(
         query = query.where(AuditEvent.target_user_id == target_id)
     if action:
         query = query.where(AuditEvent.action == action)
+    elif not category:
+        # Routine HTTP access logs live in HTTP Traffic; keep Audit Trail focused on
+        # identity, governance, workspace, and security/attack events by default.
+        query = query.where(AuditEvent.action != "api_request")
     if category in ("attacks", "security"):
         query = query.where(
             or_(

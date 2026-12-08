@@ -378,7 +378,7 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
 
               const cat = categoryRef.current;
               const matchesCat =
-                !cat ||
+                (!cat && newEvent.action !== "api_request") ||
                 (cat === "attacks" &&
                   ((newEvent.action.startsWith("api_") && newEvent.action !== "api_request") ||
                     ["login_failed", "login_blocked_status", "rate_limited"].includes(newEvent.action))) ||
