@@ -148,6 +148,10 @@ def ensure_schema() -> None:
         with db.engine.begin() as connection:
             if "needs_reauth" not in gh_cols:
                 connection.execute(text("ALTER TABLE github_connections ADD COLUMN needs_reauth BOOLEAN DEFAULT 0"))
+            if "refresh_token_encrypted" not in gh_cols:
+                connection.execute(text("ALTER TABLE github_connections ADD COLUMN refresh_token_encrypted TEXT"))
+            if "token_expires_at" not in gh_cols:
+                connection.execute(text("ALTER TABLE github_connections ADD COLUMN token_expires_at DATETIME"))
 
     apply_phase6b_schema_migrations()
 

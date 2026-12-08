@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 import secrets
 from typing import Any
 from urllib.parse import urlencode
@@ -16,7 +17,7 @@ from app.core.config import (
     github_redirect_uri,
 )
 from app.core.crypto import decrypt_secret, encrypt_secret
-from app.core.time import utcnow
+from app.core.time import ensure_utc, utcnow
 from app.models import GitHubConnection, User
 
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
@@ -62,29 +63,74 @@ def active_connection(db: Session, user: User) -> GitHubConnection | None:
     return conn
 
 
+def _try_refresh_token(db: Session, conn: GitHubConnection) -> str | None:
+    """Automatically exchange a GitHub App refresh_token for a fresh access_token."""
+    if not conn.refresh_token_encrypted:
+        return None
+    try:
+        refresh_tok = decrypt_secret(conn.refresh_token_encrypted)
+    except ValueError:
+        return None
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                GITHUB_TOKEN_URL,
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": github_client_id(),
+                    "client_secret": github_client_secret(),
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_tok,
+                },
+            )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        new_access = data.get("access_token")
+        if not new_access:
+            return None
+        conn.token_encrypted = encrypt_secret(new_access)
+        if data.get("refresh_token"):
+            conn.refresh_token_encrypted = encrypt_secret(data["refresh_token"])
+        expires_in = data.get("expires_in")
+        if isinstance(expires_in, (int, float)) and expires_in > 0:
+            conn.token_expires_at = utcnow() + timedelta(seconds=int(expires_in))
+        conn.needs_reauth = False
+        db.add(conn)
+        db.commit()
+        db.refresh(conn)
+        return new_access
+    except Exception:
+        return None
+
+
+def _is_token_expiring(conn: GitHubConnection, margin_seconds: int = 120) -> bool:
+    if not conn.token_expires_at:
+        return False
+    return ensure_utc(conn.token_expires_at) <= utcnow() + timedelta(seconds=margin_seconds)
+
+
 def connection_status(db: Session, user: User) -> dict:
     report = github_config_report()
     conn = active_connection(db, user)
+    if conn and _is_token_expiring(conn, margin_seconds=300):
+        _try_refresh_token(db, conn)
     # Self-heal stale needs_reauth (false positives or recovered tokens).
     if conn and conn.needs_reauth:
-        try:
-            token = decrypt_secret(conn.token_encrypted)
-            with httpx.Client(timeout=10.0) as client:
-                resp = client.get(f"{GITHUB_API}/user", headers=_github_headers(token))
-            if resp.status_code == 200:
-                conn.needs_reauth = False
-                db.add(conn)
-                db.commit()
-                db.refresh(conn)
-            elif resp.status_code == 401:
-                # Confirmed dead token — leave the flag set.
+        if not _try_refresh_token(db, conn):
+            try:
+                token = decrypt_secret(conn.token_encrypted)
+                with httpx.Client(timeout=10.0) as client:
+                    resp = client.get(f"{GITHUB_API}/user", headers=_github_headers(token))
+                if resp.status_code == 200:
+                    conn.needs_reauth = False
+                    db.add(conn)
+                    db.commit()
+                    db.refresh(conn)
+            except ValueError:
                 pass
-        except ValueError:
-            # Decrypt failure — keep needs_reauth.
-            pass
-        except Exception:
-            # Network blip — don't clear or escalate here.
-            pass
+            except Exception:
+                pass
     return {
         "configured": report["configured"],
         "missing": report["missing"],
@@ -116,6 +162,7 @@ def begin_oauth(user: User) -> str:
         "scope": "read:user repo",
         "state": state,
         "allow_signup": "false",
+        "prompt": "select_account",
     }
     return f"{GITHUB_AUTHORIZE_URL}?{urlencode(params)}"
 
@@ -155,6 +202,13 @@ def complete_oauth(db: Session, *, code: str, state: str) -> GitHubConnection:
         access_token = token_data.get("access_token")
         if not access_token:
             raise HTTPException(status_code=400, detail="GitHub did not return an access token.")
+        refresh_token = token_data.get("refresh_token")
+        expires_in = token_data.get("expires_in")
+        expires_at = (
+            utcnow() + timedelta(seconds=int(expires_in))
+            if isinstance(expires_in, (int, float)) and expires_in > 0
+            else None
+        )
         scopes = token_data.get("scope") or ""
         user_resp = client.get(f"{GITHUB_API}/user", headers=_github_headers(access_token))
         user_resp.raise_for_status()
@@ -166,6 +220,8 @@ def complete_oauth(db: Session, *, code: str, state: str) -> GitHubConnection:
         existing.github_login = gh_user["login"]
         existing.avatar_url = gh_user.get("avatar_url")
         existing.token_encrypted = encrypt_secret(access_token)
+        existing.refresh_token_encrypted = encrypt_secret(refresh_token) if refresh_token else None
+        existing.token_expires_at = expires_at
         existing.scopes = scopes
         existing.connected_at = utcnow()
         existing.revoked_at = None
@@ -178,6 +234,8 @@ def complete_oauth(db: Session, *, code: str, state: str) -> GitHubConnection:
             github_login=gh_user["login"],
             avatar_url=gh_user.get("avatar_url"),
             token_encrypted=encrypt_secret(access_token),
+            refresh_token_encrypted=encrypt_secret(refresh_token) if refresh_token else None,
+            token_expires_at=expires_at,
             scopes=scopes,
             needs_reauth=False,
         )
@@ -228,6 +286,10 @@ def _access_token(db: Session, user: User) -> tuple[GitHubConnection, str]:
     conn = active_connection(db, user)
     if not conn:
         raise HTTPException(status_code=400, detail="Connect GitHub before listing repositories.")
+    if _is_token_expiring(conn, margin_seconds=120):
+        refreshed = _try_refresh_token(db, conn)
+        if refreshed:
+            return conn, refreshed
     # Do not hard-block on needs_reauth: false positives (403) used to set the flag.
     # Real failures still re-set it on HTTP 401.
     try:
