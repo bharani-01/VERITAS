@@ -1,8 +1,8 @@
-import { useEffect, useId, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { RiUserAddLine, RiLoginBoxLine } from "@remixicon/react";
+import { RiLoginBoxLine, RiUserAddLine } from "@remixicon/react";
 import authMockupDevice from "../assets/auth-mockup-device.png";
-import { applyTheme, readTheme } from "../lib/theme";
+import { ThemeToggle } from "./boardui/ThemeToggle";
 
 type AuthShellProps = {
   title: string;
@@ -47,17 +47,6 @@ function VeritasPrismMark() {
 }
 
 export function AuthShell({ title, lede, showcaseTitle, topAction, children }: AuthShellProps) {
-  useEffect(() => {
-    applyTheme("system", { persist: false });
-    const mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-    const onSystemChange = () => applyTheme("system", { persist: false });
-    mq?.addEventListener("change", onSystemChange);
-    return () => {
-      mq?.removeEventListener("change", onSystemChange);
-      applyTheme(readTheme(), { persist: false });
-    };
-  }, []);
-
   return (
     <main className="v-auth-page">
       <section className="v-auth-showcase" aria-label="VERITAS">
@@ -96,16 +85,19 @@ export function AuthShell({ title, lede, showcaseTitle, topAction, children }: A
             <span className="v-auth-brand-wordmark">VERITAS</span>
           </Link>
 
-          {topAction ? (
-            <Link to={topAction.to} className="v-auth-top-link">
-              {topAction.kind === "signup" ? (
-                <RiUserAddLine className="size-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <RiLoginBoxLine className="size-4 shrink-0" aria-hidden="true" />
-              )}
-              <span>{topAction.label}</span>
-            </Link>
-          ) : null}
+          <div className="v-auth-header-actions">
+            <ThemeToggle appearance="segmented" />
+            {topAction ? (
+              <Link to={topAction.to} className="v-auth-top-link">
+                {topAction.kind === "signup" ? (
+                  <RiUserAddLine className="size-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <RiLoginBoxLine className="size-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{topAction.label}</span>
+              </Link>
+            ) : null}
+          </div>
         </header>
 
         <div className="v-auth-body">

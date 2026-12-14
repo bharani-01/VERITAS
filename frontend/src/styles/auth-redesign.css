@@ -166,6 +166,12 @@
   gap: 16px;
 }
 
+.v-auth-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
 .v-auth-brand {
   display: inline-flex;
   align-items: center;
