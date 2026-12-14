@@ -10,7 +10,6 @@ import {
   RiGroupLine,
   RiPulseLine,
   RiRadarLine,
-  RiShieldCheckLine,
   RiShieldKeyholeLine,
   RiUserFollowLine,
   RiUserLine,
@@ -116,23 +115,30 @@ export function AdminDashboardPage() {
     [activity7d],
   );
 
+  const totalSevCount = sev.critical + sev.high + sev.medium + sev.low + sev.info;
   const severityOptions: ApexOptions = useMemo(
     () => ({
       chart: { type: "bar", toolbar: { show: false }, fontFamily: "inherit", background: "transparent" },
       theme: { mode: isDark ? "dark" : "light" },
       plotOptions: { bar: { horizontal: true, borderRadius: 6, distributed: true, barHeight: "55%" } },
-      dataLabels: { enabled: true, style: { fontSize: "11px" } },
+      dataLabels: { enabled: totalSevCount > 0, style: { fontSize: "11px" } },
       colors: ["#f43f5e", "#f97316", "#eab308", "#38bdf8", "#a3a3a3"],
       xaxis: {
+        min: 0,
+        max: totalSevCount > 0 ? undefined : 4,
+        tickAmount: 4,
         categories: ["Critical", "High", "Medium", "Low", "Info"],
-        labels: { style: { colors: axisColor, fontSize: "11px" } },
+        labels: {
+          style: { colors: axisColor, fontSize: "11px" },
+          formatter: (v) => String(Math.round(Number(v))),
+        },
       },
       yaxis: { labels: { style: { colors: isDark ? "#d4d4d4" : "#404040", fontSize: "12px" } } },
       legend: { show: false },
       grid: { borderColor: gridColor, strokeDashArray: 4 },
       tooltip: { theme: isDark ? "dark" : "light" },
     }),
-    [isDark, axisColor, gridColor],
+    [isDark, axisColor, gridColor, totalSevCount],
   );
 
   const severitySeries = useMemo(
@@ -168,55 +174,35 @@ export function AdminDashboardPage() {
 
   const statItems: BuiStatItem[] = [
     {
-      label: "Total accounts",
+      label: "Users",
       value: data.totals.users,
       delta: `${data.totals.active} active`,
       deltaColor: "lime",
       icon: RiGroupLine,
       to: "/admin/directory",
-      subtitle: `${data.totals.admins} admins`,
     },
     {
-      label: "Awaiting approval",
+      label: "Pending review",
       value: data.totals.pending_approval,
-      delta: data.totals.pending_approval > 0 ? "Review queue" : "All reviewed",
+      delta: data.totals.pending_approval > 0 ? "Action needed" : "Clear",
       deltaColor: data.totals.pending_approval > 0 ? "yellow" : "lime",
       icon: RiUserFollowLine,
       to: "/admin/directory?status=pending_approval",
-      subtitle: `${data.totals.pending_verification} unverified`,
     },
     {
-      label: "Workspace projects",
+      label: "Projects & scans",
       value: data.totals.projects ?? 0,
-      delta: `${data.totals.github_connections ?? 0} GitHub`,
+      delta: `${data.totals.scans ?? 0} scans`,
       deltaColor: "blue",
       icon: RiFolderShield2Line,
-      subtitle: "Linked repos",
-    },
-    {
-      label: "Total scans",
-      value: data.totals.scans ?? 0,
-      delta: `${scansByStatus.completed ?? 0} completed`,
-      deltaColor: "cyan",
-      icon: RiRadarLine,
-      subtitle: `${total7dScans} last 7d`,
-    },
-    {
-      label: "Security findings",
-      value: data.totals.findings ?? totalSev,
-      delta: `${sev.critical + sev.high} crit/high`,
-      deltaColor: sev.critical + sev.high > 0 ? "rose" : "lime",
-      icon: RiBugLine,
-      subtitle: "All scans",
     },
     {
       label: "Active sessions",
       value: data.totals.active_sessions ?? 0,
-      delta: `${data.totals.blocked_ips ?? 0} blocked IPs`,
+      delta: `${data.totals.blocked_ips ?? 0} blocked`,
       deltaColor: (data.totals.blocked_ips ?? 0) > 0 ? "orange" : "neutral",
       icon: RiShieldKeyholeLine,
       to: "/admin/security",
-      subtitle: "Live auth",
     },
   ];
 
@@ -224,42 +210,36 @@ export function AdminDashboardPage() {
   const activeSharePct = data.totals.users > 0 ? `${Math.round((data.totals.active / data.totals.users) * 100)}%` : "0%";
 
   return (
-    <main className="mx-auto flex w-full max-w-[1300px] flex-col gap-4 px-3 py-4 sm:px-6 sm:pt-6">
+    <main className="mx-auto flex w-full max-w-[1360px] flex-col gap-3 px-4 py-4 sm:px-5">
       <BuiPageHeader
         onOpenMobileNav={ctx?.onOpenMobileNav}
-        breadcrumbs={[
-          { label: "VERITAS", avatarText: "V", to: "/admin/" },
-          { label: "Admin", to: "/admin/directory" },
-          { label: "Platform Analytics", icon: RiShieldCheckLine },
-        ]}
         title="Platform Analytics"
-        subtitle="Real-time identity health, scan throughput, security findings, and governance telemetry."
         actions={
           <>
             <BuiButtonLink variant="secondary" to="/admin/security" leadingIcon={RiShieldKeyholeLine}>
               Security &amp; Audit
             </BuiButtonLink>
             <BuiButtonLink variant="secondary" to="/admin/files" leadingIcon={RiFolder3Line}>
-              File Explorer
+              Files
             </BuiButtonLink>
             <BuiButtonLink variant="primary" to="/admin/directory" leadingIcon={RiGroupLine}>
-              Manage users
+              Users
             </BuiButtonLink>
           </>
         }
       />
 
-      {/* Row 1: 6 KPI Cards in balanced 3-col desktop grid */}
-      <BuiStatRow items={statItems} className="lg:grid-cols-3" />
+      {/* Row 1: 4 Primary KPI Cards */}
+      <BuiStatRow items={statItems} />
 
       {/* Row 2: 3-Column Bento Grid */}
-      <section className="grid w-full grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Governance breakdown">
+      <section className="grid w-full grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 items-stretch" aria-label="Governance breakdown">
         <BuiFunnelCard
-          title="Identity & workspace adoption"
+          title="Workspace adoption"
           headline={data.totals.users}
           delta={activeSharePct}
           deltaColor="lime"
-          periodLabel="Platform total"
+          periodLabel="Total"
           stages={[
             { label: "Registered", value: data.totals.users, color: "var(--color-chart-6)" },
             { label: "Active", value: data.totals.active, color: "var(--color-chart-7)" },
@@ -269,13 +249,13 @@ export function AdminDashboardPage() {
         />
 
         <BuiHalfGaugeCard
-          title="Account status distribution"
+          title="Account status"
           headline={data.totals.users}
           delta={`${data.totals.active} active`}
           deltaColor="lime"
           periodLabel="Directory"
           centerValue={activeSharePct}
-          centerLabel="Active accounts"
+          centerLabel="Active"
           slices={[
             { label: "Active", value: data.totals.active || 0, color: "#10b981" },
             { label: "Pending", value: data.totals.pending_approval || 0, color: "#3392ff" },
@@ -318,24 +298,14 @@ export function AdminDashboardPage() {
       </section>
 
       {/* Row 3: 2-Column Deep Charts */}
-      <section className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2" aria-label="Platform analytics charts">
+      <section className="grid w-full grid-cols-1 gap-3 lg:grid-cols-2" aria-label="Platform analytics charts">
         <BuiChartCard
-          title="7-day platform activity"
+          title="7-day activity"
           headline={total7dScans + total7dEvents}
-          delta={`${total7dScans} scans`}
+          delta={`${total7dScans} scans · ${total7dSignups} signups`}
           deltaColor="blue"
-          controls={
-            <span className="inline-flex h-8 items-center rounded-2lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-medium text-text-secondary shadow-xs">
-              Last 7 days
-            </span>
-          }
-          tiles={[
-            { label: "Scans", value: total7dScans, color: "#3392ff" },
-            { label: "Signups", value: total7dSignups, color: "#10b981" },
-            { label: "Audit events", value: total7dEvents, color: "#a855f7" },
-          ]}
         >
-          <Chart options={activityOptions} series={activitySeries} type="area" height={230} />
+          <Chart options={activityOptions} series={activitySeries} type="area" height={168} />
         </BuiChartCard>
 
         <BuiChartCard
@@ -346,18 +316,13 @@ export function AdminDashboardPage() {
           controls={
             <Link
               to="/admin/security"
-              className="inline-flex h-8 items-center rounded-2lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary no-underline shadow-xs hover:bg-background-primary-hover"
+              className="inline-flex h-7 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary no-underline shadow-xs hover:bg-background-primary-hover"
             >
               Inspect telemetry
             </Link>
           }
-          tiles={[
-            { label: "Critical & High", value: sev.critical + sev.high, color: "#f43f5e" },
-            { label: "Medium", value: sev.medium, color: "#eab308" },
-            { label: "Low & Info", value: sev.low + sev.info, color: "#38bdf8" },
-          ]}
         >
-          <Chart options={severityOptions} series={severitySeries} type="bar" height={230} />
+          <Chart options={severityOptions} series={severitySeries} type="bar" height={168} />
         </BuiChartCard>
       </section>
 
@@ -368,7 +333,7 @@ export function AdminDashboardPage() {
         controls={
           <Link
             to="/admin/audit"
-            className="inline-flex h-9 items-center rounded-2lg border border-border-button-default bg-background-primary-default px-3 text-body-medium text-text-primary no-underline shadow-xs hover:bg-background-primary-hover"
+            className="inline-flex h-8 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary no-underline shadow-xs hover:bg-background-primary-hover"
           >
             Open full audit log
           </Link>
@@ -377,37 +342,37 @@ export function AdminDashboardPage() {
         <table className="w-full min-w-[600px] border-collapse text-start">
           <thead>
             <tr className="border-y border-separator-border bg-background-secondary-default">
-              <th className="px-4 py-2.5 text-start text-body-medium text-text-tertiary">Date</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">Scans run</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">New signups</th>
-              <th className="px-4 py-2.5 text-start text-body-medium text-text-tertiary">Audit events</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Date</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Scans run</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">New signups</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Audit events</th>
             </tr>
           </thead>
           <tbody>
             {!activity7d.length ? (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-body-regular text-text-tertiary">
+                <td colSpan={4} className="px-4 py-6 text-center text-body-regular text-text-tertiary">
                   No 7-day telemetry data available yet.
                 </td>
               </tr>
             ) : (
               activity7d.map((row) => (
                 <tr key={row.date} className="border-b border-separator-border last:border-b-0 hover:bg-background-primary-hover/50">
-                  <td className="px-4 py-3 text-body-medium text-text-primary">
+                  <td className="px-3 py-2 text-body-medium text-text-primary">
                     <span className="inline-flex items-center gap-2">
-                      <span className="flex size-7 items-center justify-center rounded-lg bg-background-tertiary-default text-foreground-icon-secondary">
+                      <span className="flex size-6 items-center justify-center rounded-md bg-background-tertiary-default text-foreground-icon-secondary">
                         <RiUserLine className="size-3.5" aria-hidden />
                       </span>
                       {row.date}
                     </span>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-3 py-2">
                     <Chip color="blue">{row.scans}</Chip>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-3 py-2">
                     <Chip color={row.signups > 0 ? "lime" : "neutral"}>{row.signups}</Chip>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-2">
                     <Chip color="purple">{row.events}</Chip>
                   </td>
                 </tr>

@@ -54,22 +54,18 @@ export function AdminProfilePage() {
 
   return (
     <main className="admin-main profile-main">
-      <BuiPageHeader
-        breadcrumbs={[
-          { label: "Administration", to: "/admin" },
-          { label: "My account" },
-        ]}
-        title="My account"
-        subtitle="Update your administrator identity settings."
-        onOpenMobileNav={onOpenMobileNav}
-      />
+      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-3">
+        <BuiPageHeader
+          title="My account"
+          onOpenMobileNav={onOpenMobileNav}
+        />
       <form className="profile-shell" onSubmit={onSubmit}>
         <div className={`notice ${notice?.type || ""}`} role="status">
           {notice?.message || ""}
         </div>
         <section className="profile-banner">
           <div className="avatar-preview">
-            <img className="avatar-art" src={avatarUrl(selectedAvatar)} alt="" width={80} height={80} />
+            <img className="avatar-art" src={avatarUrl(selectedAvatar)} alt="" width={56} height={56} />
           </div>
           <div className="profile-banner-copy">
             <h2>{user.display_name}</h2>
@@ -106,7 +102,7 @@ export function AdminProfilePage() {
                   title={item.label}
                   onClick={() => setSelectedAvatar(item.id)}
                 >
-                  <img className="avatar-art" src={avatarUrl(item.id)} alt={item.label} width={80} height={80} />
+                  <img className="avatar-art" src={avatarUrl(item.id)} alt={item.label} width={42} height={42} />
                 </button>
               ))}
             </div>
@@ -164,6 +160,7 @@ export function AdminProfilePage() {
           </div>
         </section>
       </form>
+      </div>
     </main>
   );
 }

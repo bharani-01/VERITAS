@@ -238,18 +238,17 @@ export function UserNewProjectPage() {
 
   return (
     <main className="admin-main new-project-page">
-      <div className="np-flow">
+      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
         <BuiPageHeader
           breadcrumbs={[
             { label: "Projects", to: "/user/projects" },
             { label: "New project" },
           ]}
           title="New project"
-          subtitle="Import a GitHub repo you own. VERITAS will scan it for secrets, dependencies, and code issues."
           onOpenMobileNav={outlet?.onOpenMobileNav}
         />
 
-        <ol className="np-progress" aria-label="Create project steps">
+        <ol className="np-progress !mb-0" aria-label="Create project steps">
           <li className={step >= 1 ? (step === 1 ? "is-current" : "is-done") : ""}>
             <span className="np-progress-num" aria-hidden="true">
               1
@@ -282,32 +281,34 @@ export function UserNewProjectPage() {
         ) : null}
 
         {!gh?.configured ? (
-          <section className="np-gate np-gate-card">
-            <div className="np-gate-copy">
-              <span className="np-gate-icon" aria-hidden="true">
-                <GitHubMark />
+          <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border-table bg-background-secondary-default p-6 shadow-card">
+            <div className="flex items-center gap-3.5">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-stat-card-icon-background shadow-card">
+                <GitHubMark className="size-5" />
               </span>
               <div>
-                <h2>GitHub is not configured</h2>
-                <p>Ask an administrator to set GitHub OAuth on this server before creating projects.</p>
+                <h2 className="m-0 text-body-semibold text-text-primary">GitHub not configured</h2>
+                <p className="m-0 text-body-regular text-text-secondary">Ask an admin to configure GitHub OAuth.</p>
               </div>
             </div>
             <Link className="btn secondary" to="/user/projects">
-              Back to projects
+              Back
             </Link>
           </section>
         ) : !githubReady ? (
-          <section className="np-gate np-gate-card">
-            <div className="np-gate-copy">
-              <span className="np-gate-icon" aria-hidden="true">
-                <GitHubMark />
+          <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border-table bg-background-secondary-default p-6 shadow-card">
+            <div className="flex items-center gap-3.5">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-stat-card-icon-background shadow-card">
+                <GitHubMark className="size-5" />
               </span>
               <div>
-                <h2>{gh.needs_reauth ? "Reconnect GitHub" : "Connect GitHub to continue"}</h2>
-                <p>
+                <h2 className="m-0 text-body-semibold text-text-primary">
+                  {gh.needs_reauth ? "Reconnect GitHub" : "Connect GitHub"}
+                </h2>
+                <p className="m-0 text-body-regular text-text-secondary">
                   {gh.needs_reauth
-                    ? "Your GitHub authorization expired or is missing repo access. Reconnect, then choose a repository."
-                    : "One-time connect. You’ll only see repositories you own."}
+                    ? "Authorization expired. Reconnect to list owned repositories."
+                    : "Authorize read access to your repositories."}
                 </p>
               </div>
             </div>
@@ -316,7 +317,7 @@ export function UserNewProjectPage() {
             </button>
           </section>
         ) : (
-          <form className="np-flow-form np-flow-form-render" onSubmit={(e) => void onCreate(e)}>
+          <form className="np-flow-form np-flow-form-render rounded-2xl border border-border-table bg-background-secondary-default p-5 sm:p-6 shadow-card" onSubmit={(e) => void onCreate(e)}>
             {!selectedRepo ? (
               <section className="np-step" aria-labelledby="np-repo-heading">
                 <div className="np-step-head">

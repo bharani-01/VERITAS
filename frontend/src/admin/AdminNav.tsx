@@ -149,14 +149,14 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
       <aside
         aria-label="Administrator navigation"
         className={cx(
-          "flex h-full shrink-0 flex-col justify-between overflow-visible rounded-3xl border border-border-button-white bg-background-secondary-default p-[5px] shadow-sidebar transition-[width] duration-300 ease-in-out",
-          isRail ? "w-[60px]" : "w-[260px]",
+          "flex h-full shrink-0 flex-col justify-between overflow-visible rounded-2xl border border-border-button-white bg-background-secondary-default p-[5px] shadow-sidebar transition-[width] duration-300 ease-in-out",
+          isRail ? "w-[56px]" : "w-[220px]",
         )}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-visible [scrollbar-width:none]">
           {!isRail && (
             <div className="pb-1.5">
-              <div className="relative w-full rounded-[18px] bg-background-tertiary-default p-0.5">
+              <div className="relative w-full rounded-xl bg-background-tertiary-default p-0.5">
                 <div role="tablist" aria-label="Admin sections" className="relative flex w-full items-center gap-0.5">
                   <button
                     type="button"
@@ -164,13 +164,13 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                     aria-selected={tab === "platform"}
                     onClick={() => setTab("platform")}
                     className={cx(
-                      "flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl px-2 text-body-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                      "flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-body-2-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                       tab === "platform"
                         ? "bg-foreground-full text-text-primary shadow-[0_3px_4px_0_rgb(0_0_0/0.04),0_1px_0_0_rgb(0_0_0/0.05)]"
                         : "text-text-secondary hover:bg-background-tertiary-hover/55",
                     )}
                   >
-                    <RiShieldCheckFill className="size-4 shrink-0 text-foreground-icon-sidebar-tab" aria-hidden />
+                    <RiShieldCheckFill className="size-3.5 shrink-0 text-foreground-icon-sidebar-tab" aria-hidden />
                     <span>Platform</span>
                   </button>
                   <button
@@ -179,13 +179,13 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                     aria-selected={tab === "account"}
                     onClick={() => setTab("account")}
                     className={cx(
-                      "flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl px-2 text-body-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                      "flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-body-2-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                       tab === "account"
                         ? "bg-foreground-full text-text-primary shadow-[0_3px_4px_0_rgb(0_0_0/0.04),0_1px_0_0_rgb(0_0_0/0.05)]"
                         : "text-text-secondary hover:bg-background-tertiary-hover/55",
                     )}
                   >
-                    <RiUser3Fill className="size-4 shrink-0 text-foreground-icon-sidebar-tab" aria-hidden />
+                    <RiUser3Fill className="size-3.5 shrink-0 text-foreground-icon-sidebar-tab" aria-hidden />
                     <span>Account</span>
                   </button>
                 </div>
@@ -205,17 +205,17 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                   <img
                     src="/brand/veritas-mark.png"
                     alt=""
-                    width={26}
-                    height={26}
-                    className="size-[26px] shrink-0 rounded-md object-contain"
+                    width={22}
+                    height={22}
+                    className="size-[22px] shrink-0 rounded-md object-contain dark:bg-white dark:p-0.5"
                   />
                   <span className="truncate text-body-semibold tracking-[0.06em] text-text-primary uppercase">
                     VERITAS
                   </span>
                 </Link>
               ) : (
-                <Link to="/admin/" aria-label="VERITAS Admin" className="flex size-9 items-center justify-center rounded-xl no-underline">
-                  <img src="/brand/veritas-mark.png" alt="" width={24} height={24} className="size-6 shrink-0 object-contain" />
+                <Link to="/admin/" aria-label="VERITAS Admin" className="flex size-8 items-center justify-center rounded-lg no-underline">
+                  <img src="/brand/veritas-mark.png" alt="" width={20} height={20} className="size-5 shrink-0 rounded-md object-contain dark:bg-white dark:p-0.5" />
                 </Link>
               )}
 
@@ -241,7 +241,7 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
               )}
             </div>
 
-            <div className="pt-3">
+            <div className="pt-2">
               {searchOpen && !isRail ? (
                 <div className="flex w-full items-center gap-2 rounded-full bg-background-tertiary-default px-2.5 py-1.5 ring-2 ring-inset ring-border-focus-ring">
                   <RiSearchLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
@@ -276,22 +276,22 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                     setSearchOpen(true);
                   }}
                   className={cx(
-                    "flex cursor-pointer items-center gap-2 rounded-full bg-background-tertiary-default p-2 text-text-secondary transition-colors hover:bg-background-tertiary-hover/70",
-                    isRail ? "size-9 justify-center" : "w-full justify-between",
+                    "flex cursor-pointer items-center gap-2 rounded-lg bg-background-tertiary-default text-text-secondary transition-colors hover:bg-background-tertiary-hover/70",
+                    isRail ? "size-8 justify-center p-0" : "h-8 w-full justify-between px-2.5 py-1.5",
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
-                    {!isRail && <span className="text-body-medium whitespace-nowrap">Quick Search</span>}
+                    <RiSearchLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+                    {!isRail && <span className="text-body-2-medium whitespace-nowrap">Quick Search</span>}
                   </span>
                   {!isRail && <Kbd>⌘L</Kbd>}
                 </button>
               )}
             </div>
 
-            <nav className="mt-3 flex w-full flex-col gap-1">
+            <nav className="mt-2 flex w-full flex-col gap-0.5">
               {visibleEntries.length === 0 ? (
-                <p className="px-2 py-2 text-body-regular text-text-tertiary">No matches</p>
+                <p className="px-2 py-1.5 text-body-2-regular text-text-tertiary">No matches</p>
               ) : (
                 visibleEntries.map((item) => {
                   const Icon = item.icon;
@@ -303,8 +303,8 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                       aria-current={item.active ? "page" : undefined}
                       title={isRail ? item.label : undefined}
                       className={cx(
-                        "flex items-center justify-between overflow-hidden rounded-2lg p-2 no-underline transition-[width,background-color] duration-200",
-                        isRail ? "size-9 justify-center" : "w-full",
+                        "flex items-center justify-between overflow-hidden rounded-lg no-underline transition-[width,background-color] duration-200",
+                        isRail ? "size-8 justify-center p-0" : "h-8 w-full px-2 py-1.5",
                         item.active
                           ? "bg-linear-to-b from-accent-500 to-accent-600 text-white shadow-nav-selected"
                           : "text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary",
@@ -313,7 +313,7 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                       <span className="flex min-w-0 items-center gap-2">
                         <Icon
                           className={cx(
-                            "size-5 shrink-0",
+                            "size-4 shrink-0",
                             item.active ? "text-white" : "text-foreground-icon-secondary",
                           )}
                           aria-hidden
@@ -332,8 +332,8 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
           </div>
         </div>
 
-        <div className="flex w-full shrink-0 flex-col gap-2 p-1.5">
-          <div className={cx("flex items-center", isRail ? "justify-center" : "justify-between rounded-2lg px-2 py-1")}>
+        <div className="flex w-full shrink-0 flex-col gap-1.5 p-1">
+          <div className={cx("flex items-center", isRail ? "justify-center" : "justify-between rounded-lg px-2 py-0.5")}>
             {!isRail && <span className="text-caption-1-medium text-text-tertiary">Appearance</span>}
             <ThemeToggle collapsed={isRail} appearance="sidebar-segmented" />
           </div>
@@ -399,8 +399,8 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                 setMenuOpen((v) => !v);
               }}
               className={cx(
-                "flex cursor-pointer items-center overflow-hidden rounded-xl border-2 border-transparent bg-background-tertiary-default/80 transition-[width,background-color,border-color,padding] duration-200 outline-none hover:border-border-button-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-                isRail ? "size-9 justify-center p-0" : "w-full justify-between py-1.5 pe-2.5 ps-2",
+                "flex cursor-pointer items-center overflow-hidden rounded-lg border-2 border-transparent bg-background-tertiary-default/80 transition-[width,background-color,border-color,padding] duration-200 outline-none hover:border-border-button-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                isRail ? "size-8 justify-center p-0" : "w-full justify-between py-1 pe-2 ps-1.5",
               )}
             >
               <span className="flex min-w-0 items-center gap-2">
@@ -409,7 +409,7 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
                 </span>
                 {!isRail && (
                   <span className="flex min-w-0 flex-col items-start">
-                    <span className="max-w-[140px] truncate text-body-medium text-text-primary">{handle}</span>
+                    <span className="max-w-[116px] truncate text-body-medium text-text-primary">{handle}</span>
                     <span className="text-caption-1-regular text-text-secondary">Admin console</span>
                   </span>
                 )}

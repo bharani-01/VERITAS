@@ -501,12 +501,7 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
     <Wrapper className={wrapperClass} tabIndex={-1}>
       {!embedded ? (
         <BuiPageHeader
-          breadcrumbs={[
-            { label: "Administration", to: "/admin" },
-            { label: "Audit Logs" },
-          ]}
           title="Audit Logs"
-          subtitle="Live event stream across identity, workspace scans, and IPS enforcement."
           onOpenMobileNav={outlet?.onOpenMobileNav}
           actions={
             <>
@@ -709,8 +704,9 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
             <BuiSearchPill
               value={actionFilter}
               onChange={setActionFilter}
-              placeholder="Search action, actor, path, or IP…"
+              placeholder="Filter action, actor, IP…"
               ariaLabel="Filter audit events"
+              className="w-[215px]"
             />
 
             {hasActiveFilters && (
@@ -750,14 +746,14 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
             <table className="audit-table">
               <thead>
                 <tr>
-                  <th style={{ width: "130px" }}>Timestamp</th>
-                  <th style={{ width: "170px" }}>Actor</th>
-                  <th style={{ width: "150px" }}>Target</th>
+                  <th>Timestamp</th>
+                  <th>Actor</th>
+                  <th>Target</th>
                   <th>Action &amp; Summary</th>
-                  <th style={{ width: "95px" }}>Severity</th>
-                  <th style={{ width: "260px" }}>Endpoint &amp; Status</th>
-                  <th style={{ width: "180px" }}>Origin IP</th>
-                  <th style={{ width: "80px", textAlign: "right" }}>Inspect</th>
+                  <th>Severity</th>
+                  <th>Endpoint &amp; Status</th>
+                  <th>Origin IP</th>
+                  <th style={{ textAlign: "right" }}>Inspect</th>
                 </tr>
               </thead>
               <tbody>

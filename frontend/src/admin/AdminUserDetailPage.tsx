@@ -345,64 +345,70 @@ export function AdminUserDetailPage() {
         </div>
       )}
 
-      <div className="admin-split">
-        <aside className="admin-side-nav" aria-label="User detail navigation">
-          <div className="admin-side-group">
-            <div className="admin-side-label">Account</div>
-            <button
-              type="button"
-              className={`admin-side-item ${detailTab === "overview" ? "active" : ""}`}
-              onClick={() => setDetailTab("overview")}
-            >
-              <span>Overview</span>
-            </button>
-            <button
-              type="button"
-              className={`admin-side-item ${detailTab === "projects" ? "active" : ""}`}
-              onClick={() => setDetailTab("projects")}
-            >
-              <span>Projects</span>
-              <span className="admin-side-count">{projects.length}</span>
-            </button>
-            <button
-              type="button"
-              className={`admin-side-item ${detailTab === "activity" ? "active" : ""}`}
-              onClick={() => setDetailTab("activity")}
-            >
-              <span>Activity Log</span>
-              <span className="admin-side-count">{actTotal}</span>
-            </button>
-          </div>
+      <div className="mb-4">
+        <div className="admin-tabs-bar" role="tablist" aria-label="User detail sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={detailTab === "overview"}
+            className={`admin-tab-pill ${detailTab === "overview" ? "active" : ""}`}
+            onClick={() => setDetailTab("overview")}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={detailTab === "projects"}
+            className={`admin-tab-pill ${detailTab === "projects" ? "active" : ""}`}
+            onClick={() => setDetailTab("projects")}
+          >
+            <span>Projects</span>
+            <span className="admin-tab-count">{projects.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={detailTab === "activity"}
+            className={`admin-tab-pill ${detailTab === "activity" ? "active" : ""}`}
+            onClick={() => setDetailTab("activity")}
+          >
+            <span>Activity</span>
+            <span className="admin-tab-count">{actTotal}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={detailTab === "sessions"}
+            className={`admin-tab-pill ${detailTab === "sessions" ? "active" : ""}`}
+            onClick={() => setDetailTab("sessions")}
+          >
+            <span>Sessions</span>
+            <span className="admin-tab-count">{stats.active_sessions_count}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={detailTab === "integrations"}
+            className={`admin-tab-pill ${detailTab === "integrations" ? "active" : ""}`}
+            onClick={() => setDetailTab("integrations")}
+          >
+            <span>GitHub</span>
+            <span className="admin-tab-count">{gh ? "1" : "0"}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={detailTab === "security"}
+            className={`admin-tab-pill ${detailTab === "security" ? "active" : ""}`}
+            onClick={() => setDetailTab("security")}
+          >
+            Access &amp; Security
+          </button>
+        </div>
+      </div>
 
-          <div className="admin-side-group">
-            <div className="admin-side-label">Security &amp; Access</div>
-            <button
-              type="button"
-              className={`admin-side-item ${detailTab === "sessions" ? "active" : ""}`}
-              onClick={() => setDetailTab("sessions")}
-            >
-              <span>Sessions</span>
-              <span className="admin-side-count">{stats.active_sessions_count}</span>
-            </button>
-            <button
-              type="button"
-              className={`admin-side-item ${detailTab === "integrations" ? "active" : ""}`}
-              onClick={() => setDetailTab("integrations")}
-            >
-              <span>Integrations</span>
-              <span className="admin-side-count">{gh ? "1" : "0"}</span>
-            </button>
-            <button
-              type="button"
-              className={`admin-side-item ${detailTab === "security" ? "active" : ""}`}
-              onClick={() => setDetailTab("security")}
-            >
-              <span>Access &amp; Policies</span>
-            </button>
-          </div>
-        </aside>
-
-        <div className="admin-split-content">
+      <div>
           {detailTab === "overview" && (
             <>
               <section className="dash-metrics" aria-label="User summary metrics" style={{ marginBottom: 20 }}>
@@ -859,7 +865,6 @@ export function AdminUserDetailPage() {
               </div>
             </section>
           )}
-        </div>
       </div>
     </main>
   );

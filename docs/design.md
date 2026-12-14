@@ -2,7 +2,7 @@
 
 ## Direction
 
-**BoardUI Marketing Dashboard aesthetic (Light + Dark mode)** — built on Tailwind v4 CSS tokens (`boardui-theme.css`, `boardui-typography.css`, `boardui-globals.css`), floating rounded-3xl collapsible sidebars, clean `#ffffff` / `#121212` app canvases, subtle `#f7f7f7` / `#171717` metric and analytics cards, inset white/dark summary sub-tiles, gradient blue primary buttons, semantic delta/severity chips, bordered `rounded-2xl` data tables, and View Transition circular Light/Dark switching.
+**BoardUI Marketing Dashboard aesthetic calibrated for developer-console density (Light + Dark mode)** — built on Tailwind v4 CSS tokens (`boardui-theme.css`, `boardui-typography.css`, `boardui-globals.css`), compact floating `rounded-2xl` collapsible sidebars (`220px` expanded / `56px` rail), clean `#ffffff` / `#121212` canvases, `#f7f7f7` / `#171717` metric and analytics cards, inset summary sub-tiles, gradient blue primary actions (`32px` standard height), semantic delta/severity chips, bordered `rounded-xl`/`rounded-2xl` data tables (`8px 12px` cell padding), horizontal `.admin-tabs-bar` view switchers (zero double-sidebars), and View Transition circular Light/Dark switching.
 
 ## Surfaces & Navigation Boundaries
 
@@ -17,7 +17,7 @@
 
 ## Tokens & Stylesheets
 
-- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) with optical Figma composite classes (`text-title-1-medium`, `text-title-2-medium`, `text-display-4-medium`, `text-body-medium`, `text-caption-1-medium`, etc.) and monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs.
+- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs.
 - **BoardUI Semantic Tokens** (`frontend/src/styles/boardui-theme.css`):
   - Canvas & surfaces: `--color-background-canvas`, `--color-background-primary-default`, `--color-background-secondary-default`, `--color-background-inner-default`, `--color-stat-card-icon-background`.
   - Borders & elevation: `--color-border-table`, `--color-border-button-default`, `--color-separator-border`, `--shadow-sidebar`, `--shadow-nav-selected`, `--shadow-card`, `--shadow-dropdown`.
@@ -32,15 +32,15 @@
 
 | Asset | Path | Use |
 |------|------|-----|
-| V mark | `/brand/veritas-mark.png` | Floating sidebar header & favicon (`BrandMark`) |
+| V mark | `/brand/veritas-mark.png` | Floating sidebar header & favicon (`BrandMark`), paired with `dark:bg-white dark:p-0.5` for contrast in dark sidebars |
 | Stacked lockup | `/brand/veritas-lockup.png` | Auth showcase & public report header (`BrandLockup`) — placed on a white light pill (`bg-white`) so dark charcoal lettering stays legible in dark mode |
 | App icon | `/brand/veritas-app-icon.png` | Square mark |
 | Splash | `/brand/veritas-splash.png` | Brand showcase original |
 
 ## Conventions
 
-1. All `/user/*` and `/admin/*` views use `BuiPageHeader` with breadcrumbs, title, contextual actions, and the mobile navigation drawer trigger (`onOpenMobileNav`).
-2. Dashboards compose `BuiStatRow`, `BuiFunnelCard`, `BuiHalfGaugeCard`, `BuiTabbedProgressCard`, `BuiChartCard` (ApexCharts reactive to `useThemeMode()`), and `BuiTableCard` / `.bui-table`.
+1. All `/user/*` and `/admin/*` views use `BuiPageHeader` with title, contextual actions, and mobile navigation trigger (`onOpenMobileNav`). Admin multi-view pages use horizontal `.admin-tabs-bar` / `.admin-tab-pill` controls rather than secondary nested sidebars.
+2. Dashboards compose `BuiStatRow`, `BuiFunnelCard`, `BuiHalfGaugeCard`, `BuiTabbedProgressCard`, `BuiChartCard` (ApexCharts at `168px` height, reactive to `useThemeMode()`), and `BuiTableCard` / `.bui-table`, conditionally omitting redundant analytics charts when `0` runs exist.
 3. Search inputs inside tables and toolbars use pill styling (`BuiSearchPill`).
 4. Scan findings visualizations (`FindingsToolbar`, `RiskMatrixCard`, `Phase6AFindingBadges`, `ScanSbomTab`, `ScanReportModal`) rely exclusively on BoardUI CSS variables so contrast holds in both light and dark modes.
 5. CSS cascade order in `frontend/src/main.tsx` imports `./styles/boardui-globals.css` before `./styles.css`; legacy rules in `styles.css` sit inside `@layer components` and base resets inside `@layer base`.

@@ -48,21 +48,21 @@ const styles = sortCx({
   ].join(" "),
 
   size: {
-    medium: "h-9 rounded-2lg p-2 text-body-medium",
-    small: "h-8 rounded-lg px-2 py-1.5 text-body-medium",
-    xs: "h-6 rounded-sm px-2 text-caption-1-semibold",
+    medium: "h-8 rounded-lg px-2.5 py-1 text-body-medium",
+    small: "h-7 rounded-md px-2 py-1 text-body-2-medium",
+    xs: "h-6 rounded-sm px-1.5 text-caption-1-semibold",
   },
 
   iconOnlySize: {
-    medium: "size-9 p-0 shrink-0",
-    small: "size-8 p-0 shrink-0",
+    medium: "size-8 p-0 shrink-0",
+    small: "size-7 p-0 shrink-0",
     xs: "size-6 p-0 shrink-0",
   },
 
   icon: {
-    medium: "size-5 shrink-0",
-    small: "size-[18px] shrink-0",
-    xs: "size-3.5 shrink-0",
+    medium: "size-4 shrink-0",
+    small: "size-3.5 shrink-0",
+    xs: "size-3 shrink-0",
   },
 
   label: {

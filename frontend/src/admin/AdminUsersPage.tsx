@@ -192,12 +192,7 @@ export function AdminUsersPage() {
   return (
     <main className="admin-main">
       <BuiPageHeader
-        breadcrumbs={[
-          { label: "Administration", to: "/admin" },
-          { label: "Users" },
-        ]}
         title="Users"
-        subtitle="Approve, manage, and audit account access. Click any user for full details."
         onOpenMobileNav={outlet?.onOpenMobileNav}
         actions={
           <BuiButton
@@ -212,52 +207,61 @@ export function AdminUsersPage() {
         }
       />
 
-      <div className="admin-split">
-        <aside className="admin-side-nav" aria-label="User management navigation">
-          <div className="admin-side-group">
-            <div className="admin-side-label">Directory</div>
-            {[
-              { key: "all", label: "All Users", statusVal: "" },
-              { key: "pending_approval", label: "Pending Approval", statusVal: "pending_approval" },
-              { key: "pending_verification", label: "Unverified Email", statusVal: "pending_verification" },
-              { key: "active", label: "Active", statusVal: "active" },
-              { key: "suspended", label: "Suspended", statusVal: "suspended" },
-              { key: "deactivated", label: "Deactivated", statusVal: "deactivated" },
-              { key: "rejected", label: "Rejected", statusVal: "rejected" },
-            ].map((item) => {
-              const isActive = activeTab === "users" && status === item.statusVal;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`admin-side-item ${isActive ? "active" : ""}`}
-                  onClick={() => {
-                    setActiveTab("users");
-                    setStatus(item.statusVal);
-                    setPage(1);
-                  }}
-                >
-                  <span>{item.label}</span>
-                  {isActive && <span className="admin-side-count">{total}</span>}
-                </button>
-              );
-            })}
-          </div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="admin-tabs-bar" role="tablist" aria-label="User status and policies">
+          {[
+            { key: "all", label: "All", statusVal: "" },
+            { key: "pending_approval", label: "Pending", statusVal: "pending_approval" },
+            { key: "pending_verification", label: "Unverified", statusVal: "pending_verification" },
+            { key: "active", label: "Active", statusVal: "active" },
+            { key: "suspended", label: "Suspended", statusVal: "suspended" },
+            { key: "deactivated", label: "Deactivated", statusVal: "deactivated" },
+            { key: "rejected", label: "Rejected", statusVal: "rejected" },
+          ].map((item) => {
+            const isActive = activeTab === "users" && status === item.statusVal;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`admin-tab-pill ${isActive ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTab("users");
+                  setStatus(item.statusVal);
+                  setPage(1);
+                }}
+              >
+                <span>{item.label}</span>
+                {isActive && <span className="admin-tab-count">{total}</span>}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "policy"}
+            className={`admin-tab-pill ${activeTab === "policy" ? "active" : ""}`}
+            onClick={() => setActiveTab("policy")}
+          >
+            <span>Signup Policy</span>
+            <span className="admin-tab-count">{autoApprove ? "ON" : "OFF"}</span>
+          </button>
+        </div>
 
-          <div className="admin-side-group">
-            <div className="admin-side-label">Policies</div>
-            <button
-              type="button"
-              className={`admin-side-item ${activeTab === "policy" ? "active" : ""}`}
-              onClick={() => setActiveTab("policy")}
-            >
-              <span>Signup Policy</span>
-              <span className="admin-side-count">{autoApprove ? "ON" : "OFF"}</span>
-            </button>
-          </div>
-        </aside>
-
-        <div className="admin-split-content">
+        {activeTab === "users" && (
+          <BuiSearchPill
+            value={q}
+            onChange={(next) => {
+              setQ(next);
+              setPage(1);
+            }}
+            placeholder="Search name, username, or email…"
+            ariaLabel="Search users"
+            className="w-full sm:w-[260px]"
+          />
+        )}
+      </div>
 
       {activeTab === "policy" ? (
         <section className="dash-panel">
@@ -286,34 +290,6 @@ export function AdminUsersPage() {
         </section>
       ) : (
         <>
-      <div className="toolbar" aria-label="Filters">
-        <BuiSearchPill
-          value={q}
-          onChange={(next) => {
-            setQ(next);
-            setPage(1);
-          }}
-          placeholder="Search name, username, or email…"
-          ariaLabel="Search users"
-          className="flex-1 min-w-[220px]"
-        />
-        <select
-          value={status}
-          onChange={(e) => {
-            setStatus(e.target.value);
-            setPage(1);
-          }}
-          aria-label="Filter by status"
-        >
-          <option value="">All statuses</option>
-          <option value="pending_verification">Pending verification</option>
-          <option value="pending_approval">Pending approval</option>
-          <option value="active">Active</option>
-          <option value="suspended">Suspended</option>
-          <option value="rejected">Rejected</option>
-          <option value="deactivated">Deactivated</option>
-        </select>
-      </div>
       <div className="table-wrap">
         <table>
           <thead>
@@ -421,8 +397,6 @@ export function AdminUsersPage() {
       )}
         </>
       )}
-        </div>
-      </div>
       {openUser &&
         menuPos &&
         createPortal(

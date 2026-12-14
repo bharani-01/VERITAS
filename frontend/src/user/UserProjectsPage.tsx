@@ -1,16 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
-import {
-  RiAddLine,
-  RiCheckboxCircleLine,
-  RiFolderShield2Line,
-  RiGitBranchLine,
-  RiRadarLine,
-} from "@remixicon/react";
+import { RiAddLine, RiFolderShield2Line } from "@remixicon/react";
 import { LoadingMark } from "../components/LoadingMark";
 import { BuiButtonLink } from "../components/boardui/Button";
-import { BuiPageHeader, BuiSearchPill, BuiStatRow } from "../components/boardui/MarketingWidgets";
+import { BuiPageHeader, BuiSearchPill } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { findingsCountLabel, relativeTime, shortCommit } from "../lib/scanDisplay";
@@ -511,29 +505,11 @@ export function UserProjectsPage() {
     );
   }, [projects, query]);
 
-  const autoScanCount = useMemo(
-    () => projects.filter((p) => p.auto_scan_on_push).length,
-    [projects],
-  );
-  const cleanProjectsCount = useMemo(
-    () =>
-      projects.filter((p) => {
-        const s = latestByProject.get(p.id);
-        return s && (s.status === "completed" || s.status === "succeeded") && (s.summary?.findings_count ?? 0) === 0;
-      }).length,
-    [projects, latestByProject],
-  );
-
   return (
     <main className="admin-main projects-page">
-      <div className="projects-wrap">
+      <div className="projects-wrap flex flex-col gap-4">
         <BuiPageHeader
-          breadcrumbs={[
-            { label: "Workspace", to: "/user" },
-            { label: "Projects" },
-          ]}
           title="Projects"
-          subtitle="Link a GitHub repo, run scans, and track findings as commits land."
           onOpenMobileNav={outlet?.onOpenMobileNav}
           actions={
             <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
@@ -551,55 +527,26 @@ export function UserProjectsPage() {
         {loading ? (
           <LoadingMark label="Loading projects…" />
         ) : !projects.length ? (
-          <section className="np-block projects-empty">
-            <h2 className="np-label">Get started</h2>
-            <p className="np-empty">
-              No projects yet. Connect GitHub and create one from a repository you own.
+          <section className="mx-auto my-6 flex w-full max-w-[520px] flex-col items-center gap-3 rounded-3xl border border-border-table bg-background-secondary-default p-8 text-center shadow-card">
+            <span className="flex size-12 items-center justify-center rounded-2xl bg-stat-card-icon-background text-accent-500 shadow-card">
+              <RiFolderShield2Line className="size-6" aria-hidden />
+            </span>
+            <h2 className="m-0 text-title-3-medium text-text-primary">No projects yet</h2>
+            <p className="m-0 text-body-regular text-text-secondary">
+              Connect GitHub to import a repository and start scanning.
             </p>
-            <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
-              New project
-            </BuiButtonLink>
+            <div className="pt-1">
+              <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
+                New project
+              </BuiButtonLink>
+            </div>
           </section>
         ) : (
           <>
-            <BuiStatRow
-              className="mb-4"
-              items={[
-                {
-                  label: "Total projects",
-                  value: projects.length,
-                  icon: RiFolderShield2Line,
-                  delta: `${filtered.length} visible`,
-                  deltaColor: "blue",
-                },
-                {
-                  label: "Auto-scan active",
-                  value: autoScanCount,
-                  icon: RiGitBranchLine,
-                  delta: "Push webhook",
-                  deltaColor: autoScanCount > 0 ? "lime" : "neutral",
-                },
-                {
-                  label: "Recent scans",
-                  value: recentScans.length,
-                  icon: RiRadarLine,
-                  delta: "Latest 40",
-                  deltaColor: "purple",
-                },
-                {
-                  label: "Clean repositories",
-                  value: cleanProjectsCount,
-                  icon: RiCheckboxCircleLine,
-                  delta: "0 open findings",
-                  deltaColor: cleanProjectsCount > 0 ? "lime" : "neutral",
-                },
-              ]}
-            />
-
-            <div className="projects-filter-bar">
+            <div className="projects-filter-bar !mb-0">
               <div className="projects-section-title-wrap">
                 <h2 className="projects-section-title">
-                  Projects
+                  All repositories
                   <span className="projects-count-pill">{filtered.length}</span>
                 </h2>
               </div>
@@ -607,7 +554,7 @@ export function UserProjectsPage() {
               <BuiSearchPill
                 value={query}
                 onChange={setQuery}
-                placeholder="Search projects or repositories…"
+                placeholder="Search projects or repos…"
                 ariaLabel="Filter projects"
               />
             </div>

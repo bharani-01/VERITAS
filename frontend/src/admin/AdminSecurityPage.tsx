@@ -479,12 +479,7 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
   return (
     <main className="admin-main sec-dash">
       <BuiPageHeader
-        breadcrumbs={[
-          { label: "Administration", to: "/admin" },
-          { label: "Security & Audit" },
-        ]}
         title="Security & Audit"
-        subtitle="Real-time HTTP traffic telemetry, AI countermeasures, and active IPS quarantine."
         onOpenMobileNav={outlet?.onOpenMobileNav}
         actions={
           <label className="sec-auto">
@@ -500,40 +495,38 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
         </div>
       ) : null}
 
-      <div className="admin-split">
-        <aside className="admin-side-nav" aria-label="Security and audit navigation">
-          <div className="admin-side-group">
-            <div className="admin-side-label">Monitoring &amp; Forensics</div>
-            <button
-              type="button"
-              className={`admin-side-item ${activeTab === "overview" ? "active" : ""}`}
-              onClick={() => selectTab("overview")}
-            >
-              <span>Overview &amp; AI</span>
-            </button>
-            <button
-              type="button"
-              className={`admin-side-item ${activeTab === "events" ? "active" : ""}`}
-              onClick={() => selectTab("events")}
-            >
-              <span>Audit &amp; Traffic</span>
-              <span className="admin-side-count">{data?.totals_15m.requests ?? 0}</span>
-            </button>
-          </div>
-          <div className="admin-side-group">
-            <div className="admin-side-label">Defense</div>
-            <button
-              type="button"
-              className={`admin-side-item ${activeTab === "ips" ? "active" : ""}`}
-              onClick={() => selectTab("ips")}
-            >
-              <span>IPS &amp; Blocked IPs</span>
-              <span className="admin-side-count">{blockedIps.filter((b) => b.active).length}</span>
-            </button>
-          </div>
-        </aside>
+      <div className="admin-tabs-bar" role="tablist" aria-label="Security sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "overview"}
+          className={`admin-tab-pill ${activeTab === "overview" ? "active" : ""}`}
+          onClick={() => selectTab("overview")}
+        >
+          Overview &amp; AI
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "events"}
+          className={`admin-tab-pill ${activeTab === "events" ? "active" : ""}`}
+          onClick={() => selectTab("events")}
+        >
+          <span>Audit &amp; Traffic</span>
+          <span className="admin-tab-count">{data?.totals_15m.requests ?? 0}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "ips"}
+          className={`admin-tab-pill ${activeTab === "ips" ? "active" : ""}`}
+          onClick={() => selectTab("ips")}
+        >
+          <span>IPS &amp; Blocked IPs</span>
+          <span className="admin-tab-count">{blockedIps.filter((b) => b.active).length}</span>
+        </button>
+      </div>
 
-        <div className="admin-split-content">
       {activeTab === "overview" && (
         <>
 
@@ -785,8 +778,6 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       )}
 
       {activeTab === "events" && <AdminAuditPage embedded />}
-        </div>
-      </div>
     </main>
   );
 }

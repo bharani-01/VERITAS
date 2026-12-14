@@ -344,22 +344,19 @@ export function AdminFilesPage() {
   return (
     <main className="admin-main">
       <BuiPageHeader
-        breadcrumbs={[
-          { label: "Administration", to: "/admin" },
-          { label: "File Explorer" },
-        ]}
         title="File Explorer"
-        subtitle="Host disk browser with live preview. Secret paths (env keys, private keys, shadow) are blocked."
         onOpenMobileNav={outlet?.onOpenMobileNav}
         actions={
           <>
-            <button
-              type="button"
-              className="sec-btn-outline"
-              onClick={() => setShowInspector((v) => !v)}
-            >
-              {showInspector ? "Hide details" : "Show details"}
-            </button>
+            {selectedEntry && (
+              <button
+                type="button"
+                className="sec-btn-outline"
+                onClick={() => setShowInspector((v) => !v)}
+              >
+                {showInspector ? "Hide inspector" : "Show inspector"}
+              </button>
+            )}
             <button type="button" className="sec-btn-outline" onClick={() => void loadMounts()}>
               Refresh drives
             </button>
@@ -373,60 +370,56 @@ export function AdminFilesPage() {
         </div>
       ) : null}
 
-      <div className="admin-split">
-        <aside className="admin-side-nav" aria-label="Drives and quick locations">
-          <div className="admin-side-group">
-            <div className="admin-side-label">My Drives</div>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Drives">
             {mounts.map((m) => {
               const active = m.mountpoint === root;
               const pct = m.percent ?? 0;
               return (
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={active}
                   key={m.mountpoint}
-                  className={`admin-side-item ${active ? "active" : ""}`}
                   onClick={() => setRoot(m.mountpoint)}
-                  style={{ flexDirection: "column", alignItems: "stretch", gap: 5 }}
+                  className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-caption-1-medium transition-colors ${
+                    active
+                      ? "border-accent-500 bg-background-primary-default text-text-primary shadow-card"
+                      : "border-border-table bg-background-secondary-default text-text-secondary hover:text-text-primary"
+                  }`}
                 >
-                  <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span>{m.mountpoint}</span>
-                    <span className="admin-side-count">{pct}%</span>
+                  <span className="font-semibold text-text-primary">{m.mountpoint}</span>
+                  <span className="text-text-tertiary">
+                    {m.used || "—"} / {m.size || "—"} ({pct}%)
                   </span>
-                  <span className="fs-mount-bar" aria-hidden="true" style={{ margin: 0 }}>
-                    <span style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-                  </span>
-                  <small style={{ fontSize: "0.72rem", color: "var(--muted)" }}>
-                    {m.used || "—"} of {m.size || "—"} used
-                  </small>
                 </button>
               );
             })}
           </div>
 
           {root === "/" && (
-            <div className="admin-side-group">
-              <div className="admin-side-label">Quick Access</div>
+            <div className="admin-tabs-bar" aria-label="Quick locations">
               {[
                 { label: "VERITAS App", p: "opt/veritas" },
-                { label: "System Logs", p: "var/log" },
-                { label: "Nginx Config", p: "etc/nginx" },
+                { label: "Logs", p: "var/log" },
+                { label: "Nginx", p: "etc/nginx" },
                 { label: "Temp", p: "tmp" },
               ].map((q) => (
                 <button
                   key={q.p}
                   type="button"
-                  className={`admin-side-item ${path === q.p ? "active" : ""}`}
+                  className={`admin-tab-pill ${path === q.p ? "active" : ""}`}
                   onClick={() => void loadList(root, q.p, true)}
                 >
-                  <span>{q.label}</span>
+                  {q.label}
                 </button>
               ))}
             </div>
           )}
-        </aside>
+        </div>
 
-        <div className="admin-split-content">
-          <div className={`gd-workspace ${showInspector ? "with-inspector" : ""}`}>
+        <div className={`gd-workspace ${showInspector && selectedEntry ? "with-inspector" : ""}`}>
             <section className="fe-shell">
               <div className="fe-toolbar">
                 <div className="fe-nav-btns">
@@ -695,17 +688,9 @@ export function AdminFilesPage() {
               </div>
             </section>
 
-            {showInspector && (
+            {showInspector && selectedEntry && (
               <aside className="gd-inspector" aria-label="File details">
-                {!selectedEntry ? (
-                  <div style={{ textAlign: "center", padding: "24px 8px", color: "var(--muted)" }}>
-                    <EntryIcon type="dir" size={32} />
-                    <p style={{ margin: "10px 0 0", fontSize: "0.86rem" }}>
-                      Select a file or folder to inspect metadata, copy its path, or open live preview.
-                    </p>
-                  </div>
-                ) : (
-                  <div style={{ display: "grid", gap: 12 }}>
+                <div style={{ display: "grid", gap: 12 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                       <EntryIcon type={selectedEntry.type} name={selectedEntry.name} size={28} />
                       <div style={{ minWidth: 0 }}>
@@ -777,15 +762,13 @@ export function AdminFilesPage() {
                       )}
                     </div>
                   </div>
-                )}
               </aside>
             )}
           </div>
 
-          <p className="muted" style={{ marginTop: 12 }}>
-            <Link to="/admin/security?tab=events">Security &amp; Audit</Link> records every list, preview, and download.
+          <p className="muted" style={{ marginTop: 4 }}>
+            <Link to="/admin/security?tab=events">Audit trail</Link> logs all directory reads &amp; downloads.
           </p>
-        </div>
       </div>
 
       {previewTarget && (

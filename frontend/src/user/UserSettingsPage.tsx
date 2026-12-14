@@ -20,22 +20,18 @@ export function UserSettingsPage() {
 
   return (
     <main className="admin-main">
-      <BuiPageHeader
-        breadcrumbs={[
-          { label: "Workspace", to: "/user" },
-          { label: "Settings" },
-        ]}
-        title="Settings"
-        subtitle="Email notification preferences for this browser."
-        onOpenMobileNav={outlet?.onOpenMobileNav}
-        actions={
-          saved ? (
-            <Chip variant="bold" color="lime" role="status">
-              Saved
-            </Chip>
-          ) : undefined
-        }
-      />
+      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-4">
+        <BuiPageHeader
+          title="Settings"
+          onOpenMobileNav={outlet?.onOpenMobileNav}
+          actions={
+            saved ? (
+              <Chip variant="bold" color="lime" role="status">
+                Saved
+              </Chip>
+            ) : undefined
+          }
+        />
 
       <div className="flex flex-col gap-3">
         <section className="settings-section rr-row">
@@ -97,6 +93,7 @@ export function UserSettingsPage() {
             </label>
           </div>
         </section>
+      </div>
       </div>
     </main>
   );

@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
+import Chart from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import {
   RiAddLine,
@@ -13,7 +14,6 @@ import {
   RiGitCommitLine,
   RiGithubFill,
   RiRadarLine,
-  RiShieldCheckLine,
   RiTerminalBoxLine,
 } from "@remixicon/react";
 import { LoadingMark } from "../components/LoadingMark";
@@ -31,16 +31,13 @@ import {
   type BuiStatItem,
 } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
-import type { User } from "../lib/api";
 import { formatStatus } from "../lib/avatars";
 import { scanHeadline, shortCommit } from "../lib/scanDisplay";
 import { useThemeMode } from "../lib/theme";
 import { formatLocalDateTime } from "../lib/time";
 import type { WorkspaceDashboard } from "../lib/workspace";
 
-const Chart = lazy(() => import("react-apexcharts"));
-
-type ShellContext = { user: User; onOpenMobileNav?: () => void };
+type ShellContext = { onOpenMobileNav?: () => void };
 
 const SEV_ORDER = ["critical", "high", "medium", "low", "info"] as const;
 const SEV_COLORS = ["#f43f5e", "#f97316", "#eab308", "#38bdf8", "#a3a3a3"];
@@ -59,7 +56,7 @@ function statusTone(status: string): "green" | "yellow" | "indigo" | "rose" | "n
 
 /** User home — BoardUI Marketing-themed security overview & telemetry. */
 export function UserDashboardPage() {
-  const { user, onOpenMobileNav } = useOutletContext<ShellContext>();
+  const { onOpenMobileNav } = useOutletContext<ShellContext>();
   const themeMode = useThemeMode();
   const isDark = themeMode === "dark";
 
@@ -375,16 +372,10 @@ export function UserDashboardPage() {
       : "0%";
 
   return (
-    <main className="mx-auto flex w-full max-w-[1300px] flex-col gap-4 px-3 py-4 sm:px-6 sm:pt-6">
+    <main className="mx-auto flex w-full max-w-[1360px] flex-col gap-3 px-4 py-4 sm:px-5">
       <BuiPageHeader
         onOpenMobileNav={onOpenMobileNav}
-        breadcrumbs={[
-          { label: "VERITAS", avatarText: "V", to: "/user/" },
-          { label: user.display_name, avatarText: user.display_name.slice(0, 1).toUpperCase(), to: "/user/profile" },
-          { label: "Security Overview", icon: RiShieldCheckLine },
-        ]}
         title="Security Overview"
-        subtitle="Real-time repository risk posture, scan throughput, and vulnerability findings."
         actions={
           <>
             <BuiButtonLink variant="secondary" to="/user/projects" leadingIcon={RiFolderShield2Line}>
@@ -400,49 +391,38 @@ export function UserDashboardPage() {
       {/* Row 1: 4 Marketing-style KPI Stat Cards */}
       <BuiStatRow items={statItems} />
 
-      {/* Setup Banner when onboarding is incomplete */}
+      {/* Compact single-strip setup prompt when onboarding incomplete */}
       {showSetup && (
         <section
           aria-label="Get started"
-          className="grid grid-cols-1 gap-3 rounded-2xl border border-border-table bg-background-secondary-default p-4 md:grid-cols-2"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-table bg-background-secondary-default px-4 py-3"
         >
-          {needsGithub && (
-            <div className="flex items-center justify-between gap-4 rounded-2lg bg-background-inner-default p-3.5 shadow-card">
-              <div className="min-w-0">
-                <p className="m-0 text-body-semibold text-text-primary">Connect GitHub</p>
-                <p className="m-0 text-body-2-regular text-text-secondary">
-                  Import a repository you own to enable automated secrets, SCA, and SAST scans.
-                </p>
-              </div>
+          <span className="text-body-medium text-text-primary">
+            {needsGithub ? "Connect GitHub to import repositories and enable push scans." : "Create your first project to launch a security scan."}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {needsGithub && (
               <BuiButtonLink variant="secondary" size="small" to="/user/projects/new">
-                Connect
+                Connect GitHub
               </BuiButtonLink>
-            </div>
-          )}
-          {needsProject && (
-            <div className="flex items-center justify-between gap-4 rounded-2lg bg-background-inner-default p-3.5 shadow-card">
-              <div className="min-w-0">
-                <p className="m-0 text-body-semibold text-text-primary">Create your first project</p>
-                <p className="m-0 text-body-2-regular text-text-secondary">
-                  Link a repo, pick a branch, and launch a full 12-engine security scan.
-                </p>
-              </div>
+            )}
+            {needsProject && (
               <BuiButtonLink variant="primary" size="small" to="/user/projects/new">
                 New project
               </BuiButtonLink>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       )}
 
-      {/* Row 2: 3-Column Bento Grid (Funnel + Half-Gauge + Tabbed Ranked Progress) */}
-      <section className="grid w-full grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Security breakdown">
+      {/* Row 2: 3-Column Bento Grid */}
+      <section className="grid w-full grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 items-stretch" aria-label="Security breakdown">
         <BuiFunnelCard
-          title="Scan pipeline funnel"
+          title="Scan pipeline"
           headline={recentScans.length}
-          delta={`${completedScans} finished`}
+          delta={`${completedScans} done`}
           deltaColor={completedScans > 0 ? "lime" : "neutral"}
-          periodLabel="Recent runs"
+          periodLabel="Recent"
           stages={[
             { label: "Total runs", value: recentScans.length, color: "var(--color-chart-6)" },
             { label: "Completed", value: completedScans, color: "var(--color-chart-1)" },
@@ -452,18 +432,18 @@ export function UserDashboardPage() {
         />
 
         <BuiHalfGaugeCard
-          title="Open exposure by severity"
+          title="Open exposure"
           headline={openTotals.total}
           delta={openTotals.critical > 0 ? `${openTotals.critical} critical` : "No critical"}
           deltaColor={openTotals.critical > 0 ? "rose" : "lime"}
           periodLabel={scopeLabel}
           centerValue={dominantPct}
-          centerLabel={openTotals.total > 0 ? "Top tier share" : "No open findings"}
+          centerLabel={openTotals.total > 0 ? "Top share" : "Clean"}
           slices={[
             { label: "Critical", value: openTotals.critical, color: "#f43f5e" },
             { label: "High", value: openTotals.high, color: "#f97316" },
             { label: "Medium", value: openTotals.medium, color: "#eab308" },
-            { label: "Low/Info", value: openTotals.low + openTotals.info, color: "#38bdf8" },
+            { label: "Low", value: openTotals.low + openTotals.info, color: "#38bdf8" },
           ]}
         />
 
@@ -535,11 +515,11 @@ export function UserDashboardPage() {
         />
       </section>
 
-      {/* Row 3: 2-Column Deep Analytics Charts */}
-      <Suspense fallback={<LoadingMark label="Loading charts…" />}>
-        <section className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2" aria-label="Scan analytics">
+      {/* Row 3: Deep Analytics Charts (only shown when scans exist to eliminate empty voids) */}
+      {runs.length > 0 && (
+        <section className="grid w-full grid-cols-1 gap-3 lg:grid-cols-2" aria-label="Scan analytics">
           <BuiChartCard
-            title={`Findings by scan run · ${scopeLabel}`}
+            title={`Findings by run · ${scopeLabel}`}
             headline={runTotalsBySev.total}
             delta={`${runs.length} runs`}
             deltaColor="blue"
@@ -549,7 +529,7 @@ export function UserDashboardPage() {
                   aria-label="Filter chart by project"
                   value={scope}
                   onChange={(e) => setScope(e.target.value)}
-                  className="h-8 cursor-pointer rounded-2lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  className="h-7 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default px-2 text-body-2-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                 >
                   <option value="all">All projects</option>
                   {projectOptions.map((p) => (
@@ -560,46 +540,25 @@ export function UserDashboardPage() {
                 </select>
               ) : undefined
             }
-            tiles={[
-              { label: "Total findings across runs", value: runTotalsBySev.total, color: "#3392ff" },
-              { label: "Critical & High hits", value: runTotalsBySev.critHigh, color: "#f43f5e" },
-            ]}
           >
-            {runs.length ? (
-              <Chart options={runOptions} series={runSeries} type="line" height={220} />
-            ) : (
-              <div className="flex h-[220px] items-center justify-center rounded-xl border border-dashed border-separator-border text-body-regular text-text-tertiary">
-                Finish a scan to compare findings across runs.
-              </div>
-            )}
+            <Chart options={runOptions} series={runSeries} type="line" height={168} />
           </BuiChartCard>
 
           <BuiChartCard
-            title="Severity velocity"
+            title="Severity trend"
             headline={runTotalsBySev.critHigh}
-            delta={runTotalsBySev.critHigh === 0 ? "Low exposure" : "High priority"}
+            delta={runTotalsBySev.critHigh === 0 ? "Low exposure" : "High+ priority"}
             deltaColor={runTotalsBySev.critHigh === 0 ? "lime" : "rose"}
             controls={
-              <span className="inline-flex h-8 items-center rounded-2lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-medium text-text-secondary shadow-xs">
+              <span className="inline-flex h-7 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2 text-caption-1-medium text-text-secondary shadow-xs">
                 Last {runs.length} runs
               </span>
             }
-            tiles={[
-              { label: "Critical & High", value: runTotalsBySev.critHigh, color: "#f43f5e" },
-              { label: "Medium", value: runTotalsBySev.med, color: "#eab308" },
-              { label: "Low & Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
-            ]}
           >
-            {runs.length ? (
-              <Chart options={velocityOptions} series={velocitySeries} type="area" height={220} />
-            ) : (
-              <div className="flex h-[220px] items-center justify-center rounded-xl border border-dashed border-separator-border text-body-regular text-text-tertiary">
-                No completed scan history for this filter yet.
-              </div>
-            )}
+            <Chart options={velocityOptions} series={velocitySeries} type="area" height={168} />
           </BuiChartCard>
         </section>
-      </Suspense>
+      )}
 
       {/* Row 4: Bordered Scans Data Table */}
       <BuiTableCard
@@ -611,7 +570,7 @@ export function UserDashboardPage() {
               aria-label="Filter by project"
               value={tableProject}
               onChange={(e) => setTableProject(e.target.value)}
-              className="h-9 cursor-pointer rounded-2lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              className="h-8 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
             >
               <option value="all">All projects</option>
               {projectOptions.map((p) => (
@@ -624,7 +583,7 @@ export function UserDashboardPage() {
               aria-label="Filter by status"
               value={tableStatus}
               onChange={(e) => setTableStatus(e.target.value)}
-              className="h-9 cursor-pointer rounded-2lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              className="h-8 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
             >
               <option value="all">All statuses</option>
               <option value="completed">Completed</option>
@@ -673,19 +632,19 @@ export function UserDashboardPage() {
         <table className="w-full min-w-[780px] border-collapse text-start">
           <thead>
             <tr className="border-y border-separator-border bg-background-secondary-default">
-              <th className="px-4 py-2.5 text-start text-body-medium text-text-tertiary">Scan / Commit</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">Status</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">Project</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">Revision</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">Findings</th>
-              <th className="px-3 py-2.5 text-start text-body-medium text-text-tertiary">Timestamp</th>
-              <th className="w-[100px] px-4 py-2.5 text-end text-body-medium text-text-tertiary">Report</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Scan / Commit</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Status</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Project</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Revision</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Findings</th>
+              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Timestamp</th>
+              <th className="w-[84px] px-3 py-2 text-end text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Report</th>
             </tr>
           </thead>
           <tbody>
             {!pagedScans.length ? (
               <tr>
-                <td colSpan={7} className="px-4 py-10 text-center text-body-regular text-text-tertiary">
+                <td colSpan={7} className="px-4 py-8 text-center text-body-regular text-text-tertiary">
                   No scans match the active filters.{" "}
                   <Link to={needsProject ? "/user/projects/new" : "/user/projects"} className="font-medium text-accent-600">
                     {needsProject ? "Create a project" : "Open projects"}
@@ -700,13 +659,13 @@ export function UserDashboardPage() {
                 const href = `/user/projects/${scan.project_id}/scans/${scan.id}`;
                 return (
                   <tr key={scan.id} className="border-b border-separator-border last:border-b-0 hover:bg-background-primary-hover/50">
-                    <td className="px-4 py-3">
-                      <Link to={href} className="flex min-w-0 items-center gap-2.5 no-underline">
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-background-tertiary-default text-foreground-icon-primary">
-                          <RiTerminalBoxLine className="size-4" aria-hidden />
+                    <td className="px-3 py-2">
+                      <Link to={href} className="flex min-w-0 items-center gap-2 no-underline">
+                        <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-background-tertiary-default text-foreground-icon-primary">
+                          <RiTerminalBoxLine className="size-3.5" aria-hidden />
                         </span>
                         <span className="min-w-0">
-                          <span className="block max-w-[280px] truncate text-body-medium text-text-primary hover:underline">
+                          <span className="block max-w-[260px] truncate text-body-medium text-text-primary hover:underline">
                             {headline}
                           </span>
                           <span className="block truncate text-caption-1-regular text-text-tertiary">
@@ -715,25 +674,25 @@ export function UserDashboardPage() {
                         </span>
                       </Link>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-2">
                       <StatusDot tone={statusTone(scan.status)} label={formatStatus(scan.status)} />
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-2">
                       <Link to={`/user/projects/${scan.project_id}`} className="no-underline">
                         <Chip color="blue">{scan.project_name || "Project"}</Chip>
                       </Link>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-2">
                       {sha ? (
                         <span className="inline-flex items-center gap-1 rounded-md bg-background-secondary-default px-1.5 py-0.5 font-mono text-caption-1-medium text-text-primary">
-                          <RiGitCommitLine className="size-3.5 text-text-tertiary" aria-hidden />
+                          <RiGitCommitLine className="size-3 text-text-tertiary" aria-hidden />
                           {sha}
                         </span>
                       ) : (
                         <span className="text-body-medium text-text-tertiary">—</span>
                       )}
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-2">
                       {typeof findings === "number" ? (
                         <Chip variant="subtle" color={findings === 0 ? "lime" : findings >= 10 ? "rose" : "yellow"}>
                           {findings} finding{findings === 1 ? "" : "s"}
@@ -744,16 +703,16 @@ export function UserDashboardPage() {
                         </Chip>
                       )}
                     </td>
-                    <td className="px-3 py-3 text-body-medium whitespace-nowrap text-text-secondary">
+                    <td className="px-3 py-2 text-body-2-regular whitespace-nowrap text-text-secondary">
                       {formatLocalDateTime(scan.created_at)}
                     </td>
-                    <td className="px-4 py-3 text-end">
+                    <td className="px-3 py-2 text-end">
                       <Link
                         to={href}
                         aria-label={`Open report for ${headline}`}
-                        className="inline-flex size-8 items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-foreground-icon-primary shadow-xs transition-colors hover:bg-background-primary-hover"
+                        className="inline-flex size-7 items-center justify-center rounded-md border border-border-button-default bg-background-primary-default text-foreground-icon-primary shadow-xs transition-colors hover:bg-background-primary-hover"
                       >
-                        <RiExternalLinkLine className="size-4" aria-hidden />
+                        <RiExternalLinkLine className="size-3.5" aria-hidden />
                       </Link>
                     </td>
                   </tr>
