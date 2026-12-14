@@ -21,15 +21,13 @@ Shared reports open the same drawer read-only.
 
 ## AI pipeline (Rules + AI scan mode)
 
-No separate “finding triage” stage. When `scan_mode=rules_plus_ai` (or `code_review=true`):
+No separate “finding triage” or external code-review stage. When `scan_mode=rules_plus_ai`:
 
-1. **Engines** — Gitleaks / OSV / Semgrep (selectable)
-2. **OpenRouter code review** — `ai_code_review.py` sends capped hot files; model returns structured JSON (score / category / risk) → findings with `engine: openrouter_review`. Skip if no `OPENROUTER_API_KEY` (fail-open).
-3. **Groq final report** — `ai_report.py` writes markdown summary + countermeasures → `summary.ai_report` + per-finding remediations. Skip if no `GROQ_API_KEY` (fail-open).
+1. **Engines** — Gitleaks / OSV / Semgrep + deep analyzers (selectable)
+2. **Groq final report** — `ai_report.py` writes markdown summary + countermeasures → `summary.ai_report` + per-finding remediations. Skip if no `GROQ_API_KEY` (fail-open).
 
 Env (server `.env` only — never commit):
 
-- `OPENROUTER_API_KEY` / optional `OPENROUTER_REVIEW_MODEL`
 - `GROQ_API_KEY` / optional `GROQ_MODEL` / `GROQ_REPORT_MODEL`
 
 Legacy `ai_triage.py` remains in tree but is **not** used in the active pipeline.
@@ -44,7 +42,6 @@ Create scan (`POST /workspace/projects/{id}/scans`) accepts:
 | `engines` | subset of `gitleaks`, `osv`, `semgrep`, `trufflehog`, `detect_secrets`, `trivy`, `pip_audit`, `checkov`, `bandit`, `njsscan`, `hadolint`, `shellcheck` (defaults: gitleaks/osv/semgrep) |
 | `path_excludes` | glob-like patterns (capped) for SAST / AI review |
 | `fail_severity` | `off` \| `critical` \| `high` \| `medium` — mark scan `failed` if open finding ≥ gate |
-| `code_review` | enable OpenRouter review when not already Rules + AI |
 | `scan_mode` / `scan_scope` / `ref` | as Phase 3/4 |
 
 Project Advanced UI exposes depth, engines, excludes, severity gate, and Compare latest.

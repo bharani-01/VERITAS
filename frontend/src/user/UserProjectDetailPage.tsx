@@ -446,7 +446,6 @@ export function UserProjectDetailPage() {
           .filter(Boolean)
           .slice(0, 40),
         fail_severity: failSeverity,
-        code_review: scanMode === "rules_plus_ai",
       };
       if (target.trim()) body.target = target.trim();
       if (scanRef.trim()) body.ref = scanRef.trim();
@@ -518,7 +517,6 @@ export function UserProjectDetailPage() {
           fail_severity: failSeverity,
           scan_mode: scanMode,
           scan_scope: scanScope,
-          code_review: scanMode === "rules_plus_ai",
         },
       };
       if (project.github_repo_full_name) {
@@ -950,7 +948,7 @@ export function UserProjectDetailPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-body-medium text-text-primary">Scan mode</span>
                         <span className="text-caption-1-regular text-text-tertiary">
-                          AI triage &amp; executive summary active by default
+                          AI executive summary &amp; remediations active by default
                         </span>
                       </div>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Scan mode">
@@ -958,7 +956,7 @@ export function UserProjectDetailPage() {
                           {
                             id: "rules_plus_ai" as const,
                             label: "Rules + AI",
-                            hint: "Full security modules + AI code review & executive summary",
+                            hint: "Full security modules + AI executive summary & remediations",
                           },
                           {
                             id: "rules_only" as const,

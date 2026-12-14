@@ -45,7 +45,7 @@ Login is blocked unless status is `active`.
 - Separate `http_request_events` table for **metadata-only** live collection of application API routes (`/auth`, `/admin`, `/workspace`, `/webhooks`, `/health`)
 - Middleware classifies path/query/header heuristics for SQLi, XSS, command injection, path traversal, SSRF, SSTI, open redirect, header abuse, CSRF, scanner UA, auth anomalies, and weak response headers; never stores bodies, cookies, passwords, or tokens (query secret params redacted)
 - Admin APIs: `GET /admin/http-requests`, `GET /admin/security-overview` (Safe / Warning / Critical + volume buckets)
-- `POST /admin/security-analyze` — AI agent (Groq preferred, OpenRouter fallback) reviews recent HTTP classifications and returns countermeasure suggestions (fail-open if no key)
+- `POST /admin/security-analyze` — AI agent (Groq) reviews recent HTTP classifications and returns countermeasure suggestions (fail-open if no key)
 - Admin UI: `/admin/security` with ApexCharts live graphs + AI agent panel; retention capped (~7 days / 50k rows)
 - Detection only — does not block requests (not a WAF)
 
@@ -60,7 +60,7 @@ In-memory limiter on signup, login, verify, reset, and profile update endpoints.
 - Resend API key optional locally (emails stay `queued`)
 - Ops alert mailbox via `OPS_ALERT_EMAIL` (missing scan engines / app-side scan failures); not a credential
 - GitHub OAuth client secret and access tokens never returned to the client; tokens encrypted at rest (`TOKEN_ENCRYPTION_SECRET`)
-- Optional `OPENROUTER_API_KEY` for Rules+AI code review; optional `GROQ_API_KEY` for final report/remediations; scans fail-open (engines still complete) when unset or provider errors
+- Optional `GROQ_API_KEY` for Rules+AI final report, remediations, and admin HTTP security analysis; scans fail-open (engines still complete) when unset or provider errors
 - Never commit API keys; rotate any key pasted in chat before production
 - Scan create quotas: `SCAN_RATE_LIMIT` / `SCAN_CONCURRENT_LIMIT` (429 when exceeded)
 - Finding status/suppress and compare APIs enforce project ownership via scan→project

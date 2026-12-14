@@ -661,7 +661,6 @@ def test_scan_create_accepts_quality_options():
                         "engines": ["gitleaks", "semgrep"],
                         "path_excludes": ["node_modules/**", "vendor/**"],
                         "fail_severity": "high",
-                        "code_review": True,
                     },
                 )
         assert res.status_code == 201
@@ -673,7 +672,7 @@ def test_scan_create_accepts_quality_options():
         assert "semgrep" in opts.get("engines", [])
         assert "osv" not in opts.get("engines", [])
         assert opts.get("fail_severity") == "high"
-        assert opts.get("code_review") is True
+        assert "code_review" not in opts
         assert "node_modules/**" in (opts.get("path_excludes") or [])
 
         bad = client.post(
@@ -681,3 +680,18 @@ def test_scan_create_accepts_quality_options():
             json={"engines": [], "fail_severity": "ultra"},
         )
         assert bad.status_code == 400
+
+
+def test_security_ai_uses_groq_only():
+    from app.services.security_ai import analyze_http_security
+
+    with patch.dict(
+        os.environ,
+        {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-unused"},
+        clear=False,
+    ):
+        with patch("app.services.security_ai.GROQ_API_KEY", ""), patch("app.services.security_ai.reload_env"):
+            res = analyze_http_security({"request_count": 10, "by_classification": {}})
+    assert res["status"] == "skipped_no_key"
+    assert "GROQ_API_KEY" in res["summary"]
+    assert "OPENROUTER" not in res["summary"]

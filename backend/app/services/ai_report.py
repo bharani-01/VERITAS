@@ -73,7 +73,6 @@ def generate_final_report(
         "checkov": "Infrastructure as Code",
         "hadolint": "Container Security",
         "shellcheck": "Shell Script Security",
-        "openrouter_review": "VERITAS AI Review",
         "veritas_dast": "Live Web Probe",
     }
 

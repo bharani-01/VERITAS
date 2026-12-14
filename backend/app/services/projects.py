@@ -261,7 +261,6 @@ def project_scan_options(project: Project) -> dict:
         "fail_severity": "off",
         "scan_mode": "rules_plus_ai",
         "scan_scope": "full",
-        "code_review": True,
     }
     raw = getattr(project, "scan_options_json", None)
     if not raw:
@@ -297,7 +296,6 @@ def project_scan_options(project: Project) -> dict:
         "fail_severity": fail,
         "scan_mode": mode,
         "scan_scope": scope,
-        "code_review": bool(data.get("code_review")) if "code_review" in data else (mode == "rules_plus_ai"),
     }
 
 
@@ -309,7 +307,6 @@ def set_project_scan_options(
     fail_severity: str | None = None,
     scan_mode: str | None = None,
     scan_scope: str | None = None,
-    code_review: bool | None = None,
 ) -> dict:
     current = project_scan_options(project)
     allowed = set(ALL_ENGINES)
@@ -335,15 +332,11 @@ def set_project_scan_options(
         if mode not in {"rules_only", "rules_plus_ai"}:
             raise HTTPException(status_code=400, detail="Invalid scan_mode.")
         current["scan_mode"] = mode
-        if code_review is None:
-            current["code_review"] = mode == "rules_plus_ai"
     if scan_scope is not None:
         scope = scan_scope.strip().lower()
         if scope not in {"full", "changed"}:
             raise HTTPException(status_code=400, detail="Invalid scan_scope.")
         current["scan_scope"] = scope
-    if code_review is not None:
-        current["code_review"] = bool(code_review)
     project.scan_options_json = json.dumps(current)
     return current
 
@@ -468,7 +461,6 @@ def _scan_options(scan: Scan) -> dict:
             "engines": list(ALL_ENGINES),
             "path_excludes": [],
             "fail_severity": "off",
-            "code_review": True,
         }
     try:
         data = json.loads(raw)
@@ -838,7 +830,6 @@ def update_project(
             fail_severity=scan_options.get("fail_severity"),
             scan_mode=scan_options.get("scan_mode"),
             scan_scope=scan_options.get("scan_scope"),
-            code_review=scan_options.get("code_review"),
         )
 
     repo_changed = False
@@ -1094,7 +1085,6 @@ def create_scan(
     engines: list[str] | None = None,
     path_excludes: list[str] | None = None,
     fail_severity: str | None = None,
-    code_review: bool | None = None,
     enforce_quota: bool = True,
 ) -> Scan:
     project = get_owned_project(db, user, project_id, require_write=True)
@@ -1175,17 +1165,10 @@ def create_scan(
     if fail not in {"off", "critical", "high", "medium"}:
         raise HTTPException(status_code=400, detail="Invalid fail_severity.")
 
-    if code_review is not None:
-        review = bool(code_review)
-    else:
-        review = bool(saved.get("code_review")) if scan_mode is None else (mode == "rules_plus_ai")
-    if mode == "rules_plus_ai":
-        review = True
     options = {
         "engines": chosen,
         "path_excludes": excludes,
         "fail_severity": fail,
-        "code_review": review,
     }
 
     sha = (commit_sha or "").strip() or None
@@ -1197,8 +1180,6 @@ def create_scan(
         has_github=bool(project.github_repo_full_name),
         engines=chosen,
     )
-    if review:
-        eta += 55
     scan = Scan(
         project_id=project.id,
         created_by_user_id=user.id,

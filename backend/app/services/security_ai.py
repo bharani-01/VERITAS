@@ -1,4 +1,4 @@
-"""AI agent for live HTTP security countermeasures (Groq → OpenRouter fail-open)."""
+"""AI agent for live HTTP security countermeasures (Groq, fail-open)."""
 
 from __future__ import annotations
 
@@ -9,23 +9,17 @@ from typing import Any
 
 import httpx
 
-from app.core.config import GROQ_API_KEY, GROQ_MODEL, OPENROUTER_API_KEY, OPENROUTER_REVIEW_MODEL, reload_env
+from app.core.config import GROQ_API_KEY, GROQ_MODEL, reload_env
 
 logger = logging.getLogger(__name__)
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 _TIMEOUT = 45.0
 
 
 def _groq_key() -> str:
     reload_env()
     return (os.getenv("GROQ_API_KEY") or os.getenv("AI_API_KEY") or GROQ_API_KEY or "").strip()
-
-
-def _openrouter_key() -> str:
-    reload_env()
-    return (os.getenv("OPENROUTER_API_KEY") or OPENROUTER_API_KEY or "").strip()
 
 
 def _provider() -> tuple[str, str, str, dict[str, str]] | None:
@@ -41,33 +35,18 @@ def _provider() -> tuple[str, str, str, dict[str, str]] | None:
             model,
             {"Authorization": f"Bearer {groq}", "Content-Type": "application/json"},
         )
-    or_key = _openrouter_key()
-    if or_key:
-        model = (os.getenv("OPENROUTER_REVIEW_MODEL") or OPENROUTER_REVIEW_MODEL or "openai/gpt-4o-mini").strip()
-        return (
-            "openrouter",
-            OPENROUTER_URL,
-            model,
-            {
-                "Authorization": f"Bearer {or_key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": (os.getenv("PUBLIC_APP_URL") or "https://veritas.trackifyapp.co.in").rstrip("/"),
-                "X-Title": "VERITAS Security Agent",
-            },
-        )
     return None
 
 
 def analyze_http_security(context: dict[str, Any]) -> dict[str, Any]:
     """
-    Analyze recent HTTP telemetry and return countermeasure suggestions.
-    Prefers Groq; falls back to OpenRouter. Never raises.
+    Analyze recent HTTP telemetry and return countermeasure suggestions via Groq. Never raises.
     """
     provider = _provider()
     if not provider:
         return {
             "status": "skipped_no_key",
-            "summary": "AI analysis is unavailable — configure GROQ_API_KEY or OPENROUTER_API_KEY.",
+            "summary": "AI analysis is unavailable — configure GROQ_API_KEY.",
             "suggestions": [],
         }
 

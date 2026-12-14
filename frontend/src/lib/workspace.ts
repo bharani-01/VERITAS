@@ -19,7 +19,6 @@ export type Project = {
     fail_severity?: string;
     scan_mode?: string;
     scan_scope?: string;
-    code_review?: boolean;
   };
   created_at: string;
   updated_at: string;
@@ -99,7 +98,6 @@ export type Scan = {
     engines?: string[];
     path_excludes?: string[];
     fail_severity?: string;
-    code_review?: boolean;
   } | null;
   started_at?: string | null;
   finished_at?: string | null;

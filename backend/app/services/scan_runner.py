@@ -14,7 +14,6 @@ from sqlalchemy import select
 from app.core import database as db
 from app.core.time import ensure_utc, utcnow
 from app.models import AppNotification, Finding, FindingSuppression, Project, Scan, User
-from app.services.ai_code_review import review_repository
 from app.services.ai_report import generate_final_report
 from app.services.compliance import compute_finding_sla
 from app.services.correlator import correlate_findings
@@ -147,7 +146,6 @@ PHASE_LABELS = {
     "nodejs": "Node.js security pass…",
     "docker": "Dockerfile review…",
     "shell": "Shell script review…",
-    "code_review": "AI code review…",
     "reporting": "Writing the security report…",
     "completed": "Done",
     "failed": "Something went wrong",
@@ -163,7 +161,6 @@ def _parse_options(scan: Scan) -> dict:
         "engines": list(DEFAULT_ENGINES),
         "path_excludes": [],
         "fail_severity": "off",
-        "code_review": False,
     }
     if not raw:
         return default
@@ -179,7 +176,6 @@ def _parse_options(scan: Scan) -> dict:
             "engines": engines,
             "path_excludes": list(data.get("path_excludes") or [])[:40],
             "fail_severity": (data.get("fail_severity") or "off"),
-            "code_review": bool(data.get("code_review")),
         }
     except json.JSONDecodeError:
         return default
@@ -558,7 +554,6 @@ def run_scan_job(scan_id: str) -> None:
                 options = _parse_options(scan)
                 enabled = set(options["engines"])
                 excludes = merge_path_excludes(options["path_excludes"])
-                want_review = bool(options["code_review"]) or scan.scan_mode == "rules_plus_ai"
 
                 if repo_path:
                     # Ordered pipeline. Percents are coarse milestones; live ETA uses elapsed/%.
@@ -732,35 +727,6 @@ def run_scan_job(scan_id: str) -> None:
                             findings=e_findings,
                         )
 
-                    if want_review:
-                        _check_cancel(session, scan)
-                        _set_progress(
-                            session,
-                            scan,
-                            phase="code_review",
-                            percent=82,
-                            log="AI code review in progress…",
-                        )
-                        r_findings, r_meta = review_repository(
-                            repo_path,
-                            include_paths=changed_paths,
-                            excludes=excludes,
-                        )
-                        engine_meta.append(r_meta)
-                        findings_out.extend(r_findings)
-                        _log_engine_results(
-                            session,
-                            scan,
-                            phase="code_review",
-                            percent=88,
-                            started_msg="AI review finished",
-                            empty_msg="AI review added no extra findings",
-                            found_msg="AI review flagged {n} issue(s)",
-                            findings=r_findings,
-                        )
-                    else:
-                        engine_meta.append({"engine": "openrouter_review", "skipped": "disabled"})
-
                     # Phase 6A Step 1: Generate CycloneDX 1.5 SBOM & License Governance
                     sbom_res, sbom_meta = run_trivy_sbom(
                         session,
@@ -775,7 +741,7 @@ def run_scan_job(scan_id: str) -> None:
                     for nf in findings_out:
                         nf.file_path = public_repo_path(nf.file_path, repo_root=root)
                 else:
-                    for name in (*ALL_ENGINES, "openrouter_review"):
+                    for name in ALL_ENGINES:
                         engine_meta.append({"engine": name, "skipped": "no repository workspace"})
                     _, sbom_meta = run_trivy_sbom(
                         session,
@@ -849,7 +815,7 @@ def run_scan_job(scan_id: str) -> None:
 
                 ai_status = "skipped"
                 ai_report = None
-                if scan.scan_mode == "rules_plus_ai" or want_review:
+                if scan.scan_mode == "rules_plus_ai":
                     _check_cancel(session, scan)
                     _set_progress(
                         session,

@@ -19,7 +19,6 @@ SAST_IAC_ENGINES = {
     "shellcheck",
     "checkov",
     "hadolint",
-    "openrouter_review",
 }
 
 SEVERITY_RANK: dict[str, int] = {

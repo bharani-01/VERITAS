@@ -43,7 +43,6 @@ class ScanCreate(BaseModel):
     engines: list[str] | None = None
     path_excludes: list[str] | None = None
     fail_severity: str | None = None  # off | critical | high | medium
-    code_review: bool | None = None  # OpenRouter review when Rules+AI
 
 
 class FindingStatusUpdate(BaseModel):

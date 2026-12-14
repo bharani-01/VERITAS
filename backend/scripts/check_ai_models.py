@@ -1,4 +1,4 @@
-"""Ping OpenRouter + Groq models. Never prints secrets."""
+"""Ping Groq model. Never prints secrets."""
 from __future__ import annotations
 
 import os
@@ -73,25 +73,13 @@ def ping(
 
 def main() -> int:
     vals = load_env(ENV)
-    or_key = (vals.get("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY") or "").strip()
-    or_model = (vals.get("OPENROUTER_REVIEW_MODEL") or "openai/gpt-4o-mini").strip()
     groq_key = (vals.get("GROQ_API_KEY") or vals.get("AI_API_KEY") or os.getenv("GROQ_API_KEY") or "").strip()
     groq_model = (
         vals.get("GROQ_REPORT_MODEL") or vals.get("GROQ_MODEL") or "openai/gpt-oss-120b"
     ).strip()
 
     ping(
-        "OpenRouter (Jev-style code review)",
-        "https://openrouter.ai/api/v1/chat/completions",
-        or_key,
-        or_model,
-        {
-            "HTTP-Referer": "https://veritas.trackifyapp.co.in",
-            "X-Title": "VERITAS",
-        },
-    )
-    ping(
-        "Groq (final report)",
+        "Groq (final report & security AI)",
         "https://api.groq.com/openai/v1/chat/completions",
         groq_key,
         groq_model,

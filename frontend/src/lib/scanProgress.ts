@@ -16,7 +16,6 @@ const PHASE_LABELS: Record<string, string> = {
   nodejs: "Node.js security pass…",
   docker: "Dockerfile review…",
   shell: "Shell script review…",
-  code_review: "AI code review…",
   ai_triage: "Reviewing what stands out…",
   reporting: "Putting the report together…",
   completed: "Done",

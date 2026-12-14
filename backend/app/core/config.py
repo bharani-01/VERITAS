@@ -89,10 +89,6 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "") or os.getenv("AI_API_KEY", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_REPORT_MODEL = os.getenv("GROQ_REPORT_MODEL", "") or GROQ_MODEL
 
-# OpenRouter — structured code review (Jev-style). Optional.
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-OPENROUTER_REVIEW_MODEL = os.getenv("OPENROUTER_REVIEW_MODEL", "openai/gpt-4o-mini")
-
 # Phase 4 scan quotas (per user)
 SCAN_RATE_LIMIT = int(os.getenv("SCAN_RATE_LIMIT", "10"))
 SCAN_RATE_WINDOW_SECONDS = int(os.getenv("SCAN_RATE_WINDOW_SECONDS", "3600"))

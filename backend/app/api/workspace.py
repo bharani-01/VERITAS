@@ -234,7 +234,6 @@ def create_project_scan(
         engines=body.engines,
         path_excludes=body.path_excludes,
         fail_severity=body.fail_severity,
-        code_review=body.code_review,
     )
     project = project_svc.get_owned_project(db, user, project_id)
     audit(
