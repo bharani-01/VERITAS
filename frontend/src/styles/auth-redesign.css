@@ -181,7 +181,7 @@
 }
 
 .v-auth-brand-wordmark {
-  font-size: 0.9375rem;
+  font-size: 1rem;
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -192,7 +192,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8125rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   color: var(--color-text-secondary);
   text-decoration: none;
@@ -211,7 +211,7 @@
 
 .v-auth-body {
   width: 100%;
-  max-width: 344px;
+  max-width: 392px;
   margin: 40px auto;
 }
 
@@ -223,21 +223,21 @@
 }
 
 .v-auth-title {
-  margin: 0 0 22px;
-  font-size: 1.75rem;
+  margin: 0 0 24px;
+  font-size: 2.125rem;
   font-weight: 500;
-  line-height: 1.2;
+  line-height: 1.18;
   letter-spacing: -0.025em;
   color: var(--color-text-primary);
 }
 
 .v-auth-title.has-lede {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .v-auth-lede {
-  margin: 0 0 20px;
-  font-size: 0.8125rem;
+  margin: 0 0 22px;
+  font-size: 0.9375rem;
   line-height: 1.5;
   color: var(--color-text-secondary);
 }
@@ -246,10 +246,10 @@
   display: none;
   align-items: flex-start;
   gap: 8px;
-  margin: 0 0 16px;
-  padding: 10px 14px;
+  margin: 0 0 18px;
+  padding: 12px 16px;
   border-radius: 14px;
-  font-size: 0.8125rem;
+  font-size: 0.9375rem;
   line-height: 1.45;
   border: 1px solid var(--color-separator-border);
 }
@@ -288,13 +288,13 @@
 
 .v-auth-input {
   width: 100%;
-  height: 46px;
-  padding: 0 18px;
+  height: 50px;
+  padding: 0 20px;
   border-radius: 9999px;
   border: 1px solid var(--color-border-button-default);
   background: var(--color-background-primary-default);
   color: var(--color-text-primary);
-  font-size: 0.875rem;
+  font-size: 0.96875rem;
   box-shadow: var(--shadow-2xs);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
@@ -365,13 +365,13 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  padding-inline: 10px;
+  padding-inline: 12px;
   margin-top: -2px;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
 
 .v-auth-link {
-  font-size: 0.8125rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   color: var(--color-accent-500);
   text-decoration: none;
@@ -386,7 +386,7 @@
 
 .v-auth-submit {
   width: 100%;
-  height: 46px;
+  height: 50px;
   border: 0;
   border-radius: 9999px;
   display: inline-flex;
@@ -396,7 +396,7 @@
   background-image: var(--gradient-button-primary-default);
   background-color: var(--color-accent-600);
   color: var(--color-text-white);
-  font-size: 0.875rem;
+  font-size: 1rem;
   font-weight: 500;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
@@ -455,9 +455,9 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
-  padding: 8px 14px;
+  padding: 10px 16px;
   border-radius: 9999px;
   background: var(--color-background-secondary-default);
   border: 1px solid var(--color-border-button-default);
@@ -488,7 +488,7 @@
 }
 
 .v-auth-demo-role {
-  font-size: 0.75rem;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--color-text-primary);
 }
@@ -498,7 +498,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.6875rem;
+  font-size: 0.78125rem;
   color: var(--color-text-secondary);
 }
 
@@ -507,7 +507,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--color-text-tertiary);
 }
 
