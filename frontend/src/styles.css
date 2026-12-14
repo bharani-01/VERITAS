@@ -8765,8 +8765,8 @@ tbody tr:last-child td {
 }
 
 .rr-controls .profile-form-grid {
-  grid-template-columns: 1fr;
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.85rem 1rem;
 }
 
 .rr-controls .settings-toggle {
@@ -10483,15 +10483,21 @@ td.col-actions {
 
 .admin-main {
   width: 100%;
-  max-width: 1360px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: 14px 16px 24px;
   background: var(--color-background-full);
 }
 
 @media (min-width: 640px) {
   .admin-main {
-    padding: 16px 20px 28px;
+    padding: 16px 24px 28px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .admin-main {
+    padding: 18px 28px 32px;
   }
 }
 

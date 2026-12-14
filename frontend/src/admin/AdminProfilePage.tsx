@@ -54,7 +54,7 @@ export function AdminProfilePage() {
 
   return (
     <main className="admin-main profile-main">
-      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-3">
+      <div className="flex w-full flex-col gap-3">
         <BuiPageHeader
           title="My account"
           onOpenMobileNav={onOpenMobileNav}

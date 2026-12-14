@@ -238,7 +238,7 @@ export function UserNewProjectPage() {
 
   return (
     <main className="admin-main new-project-page">
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
+      <div className="flex w-full flex-col gap-3.5">
         <BuiPageHeader
           breadcrumbs={[
             { label: "Projects", to: "/user/projects" },

@@ -20,7 +20,7 @@ export function AdminSettingsPage() {
 
   return (
     <main className="admin-main">
-      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-4">
+      <div className="flex w-full flex-col gap-3">
         <BuiPageHeader
           title="Settings"
           onOpenMobileNav={outlet?.onOpenMobileNav}

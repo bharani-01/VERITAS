@@ -95,7 +95,7 @@ export function UserShell() {
                 <RiMenuLine className="size-5" aria-hidden />
               </button>
               <Link to="/user/" className="flex items-center gap-2 no-underline">
-                <img src="/brand/veritas-mark.png" alt="" width={24} height={24} className="size-6 object-contain" />
+                <img src="/brand/veritas-mark.png" alt="" width={24} height={24} className="size-6 rounded-md object-contain dark:bg-white dark:p-0.5" />
                 <span className="text-body-semibold tracking-[0.06em] text-text-primary uppercase">VERITAS</span>
               </Link>
             </div>

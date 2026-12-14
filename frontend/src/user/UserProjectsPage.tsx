@@ -527,17 +527,21 @@ export function UserProjectsPage() {
         {loading ? (
           <LoadingMark label="Loading projects…" />
         ) : !projects.length ? (
-          <section className="mx-auto my-6 flex w-full max-w-[520px] flex-col items-center gap-3 rounded-3xl border border-border-table bg-background-secondary-default p-8 text-center shadow-card">
-            <span className="flex size-12 items-center justify-center rounded-2xl bg-stat-card-icon-background text-accent-500 shadow-card">
-              <RiFolderShield2Line className="size-6" aria-hidden />
-            </span>
-            <h2 className="m-0 text-title-3-medium text-text-primary">No projects yet</h2>
-            <p className="m-0 text-body-regular text-text-secondary">
-              Connect GitHub to import a repository and start scanning.
-            </p>
-            <div className="pt-1">
+          <section className="flex w-full flex-col gap-4 rounded-xl border border-separator-border bg-background-secondary-default p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-separator-border bg-stat-card-icon-background text-accent-500 shadow-xs">
+                <RiFolderShield2Line className="size-5" aria-hidden />
+              </span>
+              <div className="flex flex-col gap-0.5">
+                <h2 className="m-0 text-headline-semibold text-text-primary">No projects connected yet</h2>
+                <p className="m-0 text-body-2-regular text-text-secondary">
+                  Link a GitHub repository or create a scan project to enable SAST, SCA, secrets, and push monitoring.
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0">
               <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
-                New project
+                Create project
               </BuiButtonLink>
             </div>
           </section>

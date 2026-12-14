@@ -1,6 +1,6 @@
 import { useState, type ComponentType, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { RiArrowRightSLine, RiMenuLine, RiSearchLine, RiCloseLine } from "@remixicon/react";
+import { RiArrowRightSLine, RiSearchLine, RiCloseLine } from "@remixicon/react";
 import { useCountUp } from "@/hooks/use-count-up";
 import { cx } from "@/utils/cx";
 import { Chip, type ChipColor } from "./Chip";
@@ -22,7 +22,7 @@ export function BuiPageHeader({
   title,
   subtitle,
   actions,
-  onOpenMobileNav,
+  onOpenMobileNav: _onOpenMobileNav,
   className,
 }: {
   breadcrumbs?: BreadcrumbItem[];
@@ -70,19 +70,9 @@ export function BuiPageHeader({
       )}
       <div className="flex w-full flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          {onOpenMobileNav && (
-            <button
-              type="button"
-              onClick={onOpenMobileNav}
-              aria-label="Open navigation menu"
-              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-2lg border border-border-button-default bg-background-primary-default text-text-primary shadow-xs transition-colors hover:bg-background-primary-hover lg:hidden"
-            >
-              <RiMenuLine className="size-5" aria-hidden />
-            </button>
-          )}
           <div className="flex min-w-0 flex-col gap-0.5">
-            <h1 className="m-0 text-title-2-medium text-text-primary">{title}</h1>
-            {subtitle && <p className="m-0 text-body-regular text-text-secondary">{subtitle}</p>}
+            <h1 className="m-0 text-title-2-semibold text-text-primary">{title}</h1>
+            {subtitle && <p className="m-0 text-body-2-regular text-text-secondary">{subtitle}</p>}
           </div>
         </div>
         {actions && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
@@ -106,20 +96,30 @@ function BuiStatCard({ item }: { item: BuiStatItem }) {
   const animated = useCountUp(numeric ?? 0);
   const Icon = item.icon;
   const content = (
-    <section className="flex min-h-[78px] min-w-0 flex-col items-start justify-between gap-1.5 rounded-xl bg-background-secondary-default p-3 transition-colors duration-150 hover:bg-background-secondary-hover/70">
+    <section
+      className={cx(
+        "group flex min-h-[78px] min-w-0 flex-col items-start justify-between gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-3 transition-all duration-150",
+        item.to && "hover:-translate-y-px hover:border-border-button-hover hover:bg-background-secondary-hover/55 hover:shadow-xs",
+      )}
+    >
       <div className="flex w-full items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="flex shrink-0 items-center rounded-md bg-stat-card-icon-background p-1 shadow-card">
+          <span className="flex shrink-0 items-center rounded-md border border-separator-border/80 bg-stat-card-icon-background p-1 shadow-xs">
             <Icon className="size-3.5 shrink-0 text-foreground-icon-primary" aria-hidden />
           </span>
           <p className="m-0 truncate text-body-2-medium text-text-secondary">{item.label}</p>
         </div>
-        {item.subtitle && (
+        {item.subtitle ? (
           <span className="truncate text-caption-1-medium text-text-tertiary">{item.subtitle}</span>
-        )}
+        ) : item.to ? (
+          <RiArrowRightSLine
+            className="size-3.5 shrink-0 text-text-tertiary transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-text-primary"
+            aria-hidden
+          />
+        ) : null}
       </div>
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
-        <p className="m-0 text-title-1-medium whitespace-nowrap text-text-primary tabular-nums">
+        <p className="m-0 text-title-1-semibold whitespace-nowrap text-text-primary tabular-nums">
           {numeric !== null ? animated.toLocaleString() : item.value}
         </p>
         {item.delta && (
@@ -186,7 +186,7 @@ export function BuiFunnelCard({
   return (
     <section
       className={cx(
-        "flex h-full w-full min-w-0 flex-col justify-between gap-2 rounded-xl bg-background-secondary-default p-3.5",
+        "flex h-full w-full min-w-0 flex-col justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3.5",
         className,
       )}
     >
@@ -194,7 +194,7 @@ export function BuiFunnelCard({
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="m-0 w-full truncate text-body-2-medium text-text-secondary">{title}</p>
           <div className="flex w-full items-center gap-2">
-            <p className="m-0 animate-number-fade text-title-1-medium whitespace-nowrap text-text-primary tabular-nums">
+            <p className="m-0 animate-number-fade text-title-1-semibold whitespace-nowrap text-text-primary tabular-nums">
               {typeof headline === "number" ? headline.toLocaleString() : headline}
             </p>
             {delta && (
@@ -306,7 +306,7 @@ export function BuiHalfGaugeCard({
   return (
     <section
       className={cx(
-        "flex h-full w-full min-w-0 flex-col justify-between gap-2 rounded-xl bg-background-secondary-default p-3.5",
+        "flex h-full w-full min-w-0 flex-col justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3.5",
         className,
       )}
     >
@@ -314,7 +314,7 @@ export function BuiHalfGaugeCard({
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="m-0 w-full truncate text-body-2-medium text-text-secondary">{title}</p>
           <div className="flex w-full items-center gap-2">
-            <p className="m-0 animate-number-fade text-title-1-medium whitespace-nowrap text-text-primary tabular-nums">
+            <p className="m-0 animate-number-fade text-title-1-semibold whitespace-nowrap text-text-primary tabular-nums">
               {typeof headline === "number" ? headline.toLocaleString() : headline}
             </p>
             {delta && (
@@ -423,21 +423,25 @@ export type TabbedProgressTab = {
 
 export function BuiTabbedProgressCard({
   tabs,
+  defaultTab,
   emptyLabel = "No activity recorded yet.",
+  footer,
   className,
 }: {
   tabs: TabbedProgressTab[];
+  defaultTab?: string;
   emptyLabel?: string;
+  footer?: ReactNode;
   className?: string;
 }) {
-  const [activeKey, setActiveKey] = useState(tabs[0]?.key ?? "");
-  const active = tabs.find((t) => t.key === activeKey) ?? tabs[0];
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const active = tabs.find((t) => t.key === (selectedKey ?? defaultTab)) ?? tabs[0];
   if (!active) return null;
 
   return (
     <section
       className={cx(
-        "flex h-full w-full min-w-0 flex-col gap-2 rounded-xl bg-background-secondary-default px-3.5 pt-1 pb-3",
+        "flex h-full w-full min-w-0 flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default px-3.5 pt-1 pb-3",
         className,
       )}
     >
@@ -451,7 +455,7 @@ export function BuiTabbedProgressCard({
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                onClick={() => setActiveKey(tab.key)}
+                onClick={() => setSelectedKey(tab.key)}
                 className={cx(
                   "relative inline-flex shrink-0 cursor-pointer items-center border-b-2 px-2 py-2 whitespace-nowrap outline-none transition-colors duration-150",
                   selected
@@ -512,6 +516,7 @@ export function BuiTabbedProgressCard({
           })
         )}
       </div>
+      {footer && <div className="mt-auto border-t border-separator-border/70 pt-2">{footer}</div>}
     </section>
   );
 }
@@ -544,7 +549,7 @@ export function BuiChartCard({
   return (
     <section
       className={cx(
-        "flex w-full min-w-0 flex-col gap-2.5 rounded-xl bg-background-secondary-default px-3.5 pt-3.5 pb-2.5",
+        "flex w-full min-w-0 flex-col gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default px-3.5 pt-3.5 pb-2.5",
         className,
       )}
     >
@@ -552,7 +557,7 @@ export function BuiChartCard({
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="m-0 w-full truncate text-body-2-medium text-text-secondary">{title}</p>
           <div className="flex w-full items-center gap-2">
-            <p className="m-0 animate-number-fade text-title-1-medium whitespace-nowrap text-text-primary tabular-nums">
+            <p className="m-0 animate-number-fade text-title-1-semibold whitespace-nowrap text-text-primary tabular-nums">
               {typeof headline === "number" ? headline.toLocaleString() : headline}
             </p>
             {delta && (
@@ -570,14 +575,14 @@ export function BuiChartCard({
       {tiles && tiles.length > 0 && (
         <div
           className={cx(
-            "-mx-1 -mb-0.5 grid gap-1.5",
+            "-mx-0.5 -mb-0.5 grid gap-1.5",
             tiles.length === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-3",
           )}
         >
           {tiles.map((tile) => (
             <div
               key={tile.label}
-              className="flex min-w-0 flex-col items-start gap-px rounded-lg bg-background-inner-default px-2.5 py-1.5 shadow-card"
+              className="flex min-w-0 flex-col items-start gap-px rounded-lg border border-separator-border/70 bg-background-inner-default px-2.5 py-1.5 shadow-xs"
             >
               <div className="flex min-w-0 max-w-full items-center gap-1.5">
                 <span className="size-2.5 shrink-0 rounded-[3px]" style={{ backgroundColor: tile.color }} />

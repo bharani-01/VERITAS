@@ -39,8 +39,8 @@
 
 ## Conventions
 
-1. All `/user/*` and `/admin/*` views use `BuiPageHeader` with title, contextual actions, and mobile navigation trigger (`onOpenMobileNav`). Admin multi-view pages use horizontal `.admin-tabs-bar` / `.admin-tab-pill` controls rather than secondary nested sidebars.
-2. Dashboards compose `BuiStatRow`, `BuiFunnelCard`, `BuiHalfGaugeCard`, `BuiTabbedProgressCard`, `BuiChartCard` (ApexCharts at `168px` height, reactive to `useThemeMode()`), and `BuiTableCard` / `.bui-table`, conditionally omitting redundant analytics charts when `0` runs exist.
+1. All `/user/*` and `/admin/*` views use full fluid container widths (`w-full`, edge gutters `px-4 sm:px-6 lg:px-7`) paired with `BuiPageHeader` so content spans widescreen displays smoothly without dead side margins. Admin multi-view pages use horizontal `.admin-tabs-bar` / `.admin-tab-pill` controls rather than secondary nested sidebars, and `UserShell`/`AdminShell` own the sticky `< lg` mobile menu header to avoid duplicate triggers.
+2. Dashboards compose crisp hairline-bordered `BuiStatRow`, `BuiFunnelCard`, `BuiHalfGaugeCard`, `BuiTabbedProgressCard`, `BuiChartCard` (ApexCharts reactive to `useThemeMode()`, adapting cleanly to bar charts for single-run scopes and inset summary `tiles`), and `BuiTableCard` / `.bui-table`.
 3. Search inputs inside tables and toolbars use pill styling (`BuiSearchPill`).
 4. Scan findings visualizations (`FindingsToolbar`, `RiskMatrixCard`, `Phase6AFindingBadges`, `ScanSbomTab`, `ScanReportModal`) rely exclusively on BoardUI CSS variables so contrast holds in both light and dark modes.
 5. CSS cascade order in `frontend/src/main.tsx` imports `./styles/boardui-globals.css` before `./styles.css`; legacy rules in `styles.css` sit inside `@layer components` and base resets inside `@layer base`.

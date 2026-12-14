@@ -121,7 +121,11 @@ export function AdminDashboardPage() {
       chart: { type: "bar", toolbar: { show: false }, fontFamily: "inherit", background: "transparent" },
       theme: { mode: isDark ? "dark" : "light" },
       plotOptions: { bar: { horizontal: true, borderRadius: 6, distributed: true, barHeight: "55%" } },
-      dataLabels: { enabled: totalSevCount > 0, style: { fontSize: "11px" } },
+      dataLabels: {
+        enabled: totalSevCount > 0,
+        formatter: (val) => (Number(val) > 0 ? String(val) : ""),
+        style: { fontSize: "11px", fontWeight: 600 },
+      },
       colors: ["#f43f5e", "#f97316", "#eab308", "#38bdf8", "#a3a3a3"],
       xaxis: {
         min: 0,
@@ -148,8 +152,8 @@ export function AdminDashboardPage() {
 
   if (error) {
     return (
-      <main className="mx-auto w-full max-w-[1300px] px-4 py-6 sm:px-6">
-        <div className="rounded-2xl border border-border-error-default bg-background-tertiary-error p-4 text-body-medium text-text-error-primary" role="alert">
+      <main className="w-full px-4 py-4 sm:px-6 lg:px-7">
+        <div className="rounded-xl border border-border-error-default bg-background-tertiary-error p-4 text-body-medium text-text-error-primary" role="alert">
           {error}
         </div>
       </main>
@@ -158,7 +162,7 @@ export function AdminDashboardPage() {
 
   if (!data) {
     return (
-      <main className="mx-auto w-full max-w-[1300px] px-4 py-6 sm:px-6">
+      <main className="w-full px-4 py-4 sm:px-6 lg:px-7">
         <LoadingMark label="Loading overview…" />
       </main>
     );
@@ -192,9 +196,10 @@ export function AdminDashboardPage() {
     {
       label: "Projects & scans",
       value: data.totals.projects ?? 0,
-      delta: `${data.totals.scans ?? 0} scans`,
+      delta: `${data.totals.scans ?? 0} ${(data.totals.scans ?? 0) === 1 ? "scan" : "scans"}`,
       deltaColor: "blue",
       icon: RiFolderShield2Line,
+      to: "/admin/audit",
     },
     {
       label: "Active sessions",
@@ -210,7 +215,7 @@ export function AdminDashboardPage() {
   const activeSharePct = data.totals.users > 0 ? `${Math.round((data.totals.active / data.totals.users) * 100)}%` : "0%";
 
   return (
-    <main className="mx-auto flex w-full max-w-[1360px] flex-col gap-3 px-4 py-4 sm:px-5">
+    <main className="flex w-full flex-col gap-3.5 px-4 py-4 sm:px-6 lg:px-7">
       <BuiPageHeader
         onOpenMobileNav={ctx?.onOpenMobileNav}
         title="Platform Analytics"
@@ -302,8 +307,13 @@ export function AdminDashboardPage() {
         <BuiChartCard
           title="7-day activity"
           headline={total7dScans + total7dEvents}
-          delta={`${total7dScans} scans · ${total7dSignups} signups`}
+          delta={`${total7dScans} ${total7dScans === 1 ? "scan" : "scans"} · ${total7dSignups} ${total7dSignups === 1 ? "signup" : "signups"}`}
           deltaColor="blue"
+          tiles={[
+            { label: "Scans run", value: total7dScans, color: "#3392ff" },
+            { label: "New signups", value: total7dSignups, color: "#10b981" },
+            { label: "Audit events", value: total7dEvents, color: "#a855f7" },
+          ]}
         >
           <Chart options={activityOptions} series={activitySeries} type="area" height={168} />
         </BuiChartCard>
@@ -321,6 +331,11 @@ export function AdminDashboardPage() {
               Inspect telemetry
             </Link>
           }
+          tiles={[
+            { label: "Crit & High", value: sev.critical + sev.high, color: "#f43f5e" },
+            { label: "Medium", value: sev.medium, color: "#eab308" },
+            { label: "Low & Info", value: sev.low + sev.info, color: "#38bdf8" },
+          ]}
         >
           <Chart options={severityOptions} series={severitySeries} type="bar" height={168} />
         </BuiChartCard>
@@ -339,7 +354,7 @@ export function AdminDashboardPage() {
           </Link>
         }
       >
-        <table className="w-full min-w-[600px] border-collapse text-start">
+        <table className="w-full border-collapse text-start">
           <thead>
             <tr className="border-y border-separator-border bg-background-secondary-default">
               <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Date</th>

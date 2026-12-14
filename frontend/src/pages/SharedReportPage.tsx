@@ -151,7 +151,7 @@ export function SharedReportPage() {
 
   return (
     <main className="shared-report-page min-h-screen bg-background-canvas text-text-primary px-4 py-5 sm:px-6 lg:px-8">
-      <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-background-secondary-default px-4 py-3 border border-border-table/60">
           <div className="flex flex-wrap items-center gap-3">
             <Link

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import Chart from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import {
@@ -7,9 +7,9 @@ import {
   RiAlertLine,
   RiArrowLeftSLine,
   RiArrowRightSLine,
+  RiArrowRightUpLine,
   RiBugLine,
   RiCheckDoubleLine,
-  RiExternalLinkLine,
   RiFolderShield2Line,
   RiGitCommitLine,
   RiGithubFill,
@@ -57,6 +57,7 @@ function statusTone(status: string): "green" | "yellow" | "indigo" | "rose" | "n
 /** User home — BoardUI Marketing-themed security overview & telemetry. */
 export function UserDashboardPage() {
   const { onOpenMobileNav } = useOutletContext<ShellContext>();
+  const navigate = useNavigate();
   const themeMode = useThemeMode();
   const isDark = themeMode === "dark";
 
@@ -211,6 +212,66 @@ export function UserDashboardPage() {
     return { critHigh, med, lowInfo, total: critHigh + med + lowInfo };
   }, [runs]);
 
+  const singleRun = runs.length === 1 ? runs[0] : null;
+  const isSingleRun = runs.length === 1;
+
+  const singleRunSevSeries = useMemo(
+    () =>
+      singleRun
+        ? [
+            {
+              name: "Findings",
+              data: SEV_ORDER.map((sev) => Number(singleRun.by_severity?.[sev] || 0)),
+            },
+          ]
+        : [],
+    [singleRun],
+  );
+
+  const singleRunSevOptions: ApexOptions = useMemo(
+    () => ({
+      chart: {
+        type: "bar",
+        toolbar: { show: false },
+        fontFamily: "inherit",
+        background: "transparent",
+      },
+      theme: { mode: isDark ? "dark" : "light" },
+      plotOptions: {
+        bar: {
+          horizontal: true,
+          distributed: true,
+          borderRadius: 6,
+          barHeight: "56%",
+        },
+      },
+      colors: [...SEV_COLORS],
+      dataLabels: {
+        enabled: true,
+        formatter: (val) => (Number(val) > 0 ? String(val) : ""),
+        style: { fontSize: "11px", fontWeight: 600 },
+      },
+      legend: { show: false },
+      grid: { borderColor: gridBorderColor, strokeDashArray: 4, xaxis: { lines: { show: true } }, yaxis: { lines: { show: false } } },
+      xaxis: {
+        categories: [...SEV_LABELS],
+        min: 0,
+        forceNiceScale: true,
+        labels: {
+          style: { colors: axisTextColor, fontSize: "11px" },
+          formatter: (v) => String(Math.round(Number(v))),
+        },
+      },
+      yaxis: {
+        labels: {
+          style: { colors: isDark ? "#d4d4d4" : "#404040", fontSize: "11px", fontWeight: 500 },
+        },
+      },
+      tooltip: { theme: isDark ? "dark" : "light" },
+    }),
+    [isDark, axisTextColor, gridBorderColor],
+  );
+
   const velocitySeries = useMemo(
     () => [
       {
@@ -241,6 +302,7 @@ export function UserDashboardPage() {
       theme: { mode: isDark ? "dark" : "light" },
       colors: ["#f43f5e", "#eab308", "#38bdf8"],
       stroke: { curve: "smooth", width: 2 },
+      markers: { size: runs.length <= 6 ? 4 : 0, strokeWidth: 0, hover: { size: 6 } },
       fill: { type: "gradient", gradient: { opacityFrom: 0.28, opacityTo: 0.02 } },
       dataLabels: { enabled: false },
       legend: { show: false },
@@ -265,7 +327,60 @@ export function UserDashboardPage() {
       },
       tooltip: { theme: isDark ? "dark" : "light" },
     }),
-    [runCategories, isDark, axisTextColor, gridBorderColor],
+    [runCategories, runs.length, isDark, axisTextColor, gridBorderColor],
+  );
+
+  const singleTierSeries = useMemo(
+    () => [
+      {
+        name: "Open count",
+        data: [runTotalsBySev.critHigh, runTotalsBySev.med, runTotalsBySev.lowInfo],
+      },
+    ],
+    [runTotalsBySev],
+  );
+
+  const singleTierOptions: ApexOptions = useMemo(
+    () => ({
+      chart: {
+        type: "bar",
+        toolbar: { show: false },
+        fontFamily: "inherit",
+        background: "transparent",
+      },
+      theme: { mode: isDark ? "dark" : "light" },
+      plotOptions: {
+        bar: {
+          distributed: true,
+          borderRadius: 6,
+          columnWidth: "44%",
+        },
+      },
+      colors: ["#f43f5e", "#eab308", "#38bdf8"],
+      dataLabels: {
+        enabled: true,
+        formatter: (val) => (Number(val) > 0 ? String(val) : ""),
+        style: { fontSize: "11px", fontWeight: 600 },
+      },
+      legend: { show: false },
+      grid: { borderColor: gridBorderColor, strokeDashArray: 4 },
+      xaxis: {
+        categories: ["Critical & High", "Medium", "Low & Info"],
+        labels: { style: { colors: isDark ? "#d4d4d4" : "#404040", fontSize: "11px", fontWeight: 500 } },
+        axisBorder: { show: false },
+        axisTicks: { show: false },
+      },
+      yaxis: {
+        min: 0,
+        forceNiceScale: true,
+        labels: {
+          style: { colors: axisTextColor, fontSize: "11px" },
+          formatter: (v) => String(Math.round(v)),
+        },
+      },
+      tooltip: { theme: isDark ? "dark" : "light" },
+    }),
+    [isDark, axisTextColor, gridBorderColor],
   );
 
   const filteredScans = useMemo(() => {
@@ -294,8 +409,8 @@ export function UserDashboardPage() {
 
   if (error) {
     return (
-      <main className="mx-auto w-full max-w-[1300px] px-4 py-6 sm:px-6">
-        <div className="rounded-2xl border border-border-error-default bg-background-tertiary-error p-4 text-body-medium text-text-error-primary" role="alert">
+      <main className="w-full px-4 py-4 sm:px-6 lg:px-7">
+        <div className="rounded-xl border border-border-error-default bg-background-tertiary-error p-4 text-body-medium text-text-error-primary" role="alert">
           {error}
         </div>
       </main>
@@ -304,7 +419,7 @@ export function UserDashboardPage() {
 
   if (!data) {
     return (
-      <main className="mx-auto w-full max-w-[1300px] px-4 py-6 sm:px-6">
+      <main className="w-full px-4 py-4 sm:px-6 lg:px-7">
         <LoadingMark label="Loading workspace…" />
       </main>
     );
@@ -344,6 +459,9 @@ export function UserDashboardPage() {
       delta: openFindings === 0 ? "All clear" : `${openTotals.critical + openTotals.high} high+`,
       deltaColor: openFindings === 0 ? "lime" : "rose",
       icon: RiBugLine,
+      to: recentScans[0]
+        ? `/user/projects/${recentScans[0].project_id}/scans/${recentScans[0].id}`
+        : "/user/projects",
     },
     {
       label: "GitHub connection",
@@ -372,7 +490,7 @@ export function UserDashboardPage() {
       : "0%";
 
   return (
-    <main className="mx-auto flex w-full max-w-[1360px] flex-col gap-3 px-4 py-4 sm:px-5">
+    <main className="flex w-full flex-col gap-3.5 px-4 py-4 sm:px-6 lg:px-7">
       <BuiPageHeader
         onOpenMobileNav={onOpenMobileNav}
         title="Security Overview"
@@ -395,7 +513,7 @@ export function UserDashboardPage() {
       {showSetup && (
         <section
           aria-label="Get started"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-table bg-background-secondary-default px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default px-4 py-2.5"
         >
           <span className="text-body-medium text-text-primary">
             {needsGithub ? "Connect GitHub to import repositories and enable push scans." : "Create your first project to launch a security scan."}
@@ -449,6 +567,18 @@ export function UserDashboardPage() {
 
         <BuiTabbedProgressCard
           className="md:col-span-2 xl:col-span-1"
+          defaultTab={projects.length >= 3 ? "projects" : "severity"}
+          footer={
+            <div className="flex items-center justify-between gap-2 text-caption-1-medium text-text-secondary">
+              <span>
+                {projects.length} repo{projects.length === 1 ? "" : "s"} · {recentScans.length} run{recentScans.length === 1 ? "" : "s"}
+              </span>
+              <Link to="/user/projects" className="inline-flex items-center gap-1 font-medium text-accent-600 no-underline hover:underline">
+                View projects
+                <RiArrowRightSLine className="size-3.5" aria-hidden />
+              </Link>
+            </div>
+          }
           tabs={[
             {
               key: "projects",
@@ -460,7 +590,7 @@ export function UserDashboardPage() {
                   id: p.id,
                   label: p.name,
                   value: count,
-                  displayValue: `${count}`,
+                  displayValue: `${count} run${count === 1 ? "" : "s"}`,
                   percent: (count / maxProjScans) * 100,
                   icon: RiFolderShield2Line,
                   tint: "var(--color-accent-100)",
@@ -515,13 +645,13 @@ export function UserDashboardPage() {
         />
       </section>
 
-      {/* Row 3: Deep Analytics Charts (only shown when scans exist to eliminate empty voids) */}
+      {/* Row 3: Deep Analytics Charts (adaptive for single run vs multi-run trend) */}
       {runs.length > 0 && (
         <section className="grid w-full grid-cols-1 gap-3 lg:grid-cols-2" aria-label="Scan analytics">
           <BuiChartCard
-            title={`Findings by run · ${scopeLabel}`}
+            title={isSingleRun ? `Findings breakdown · ${scopeLabel}` : `Findings by run · ${scopeLabel}`}
             headline={runTotalsBySev.total}
-            delta={`${runs.length} runs`}
+            delta={`${runs.length} ${runs.length === 1 ? "run" : "runs"}`}
             deltaColor="blue"
             controls={
               projectOptions.length > 0 ? (
@@ -540,22 +670,40 @@ export function UserDashboardPage() {
                 </select>
               ) : undefined
             }
+            tiles={[
+              { label: "Critical & High", value: runTotalsBySev.critHigh, color: "#f43f5e" },
+              { label: "Medium", value: runTotalsBySev.med, color: "#eab308" },
+              { label: "Low & Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
+            ]}
           >
-            <Chart options={runOptions} series={runSeries} type="line" height={168} />
+            {isSingleRun ? (
+              <Chart key="single-bar" options={singleRunSevOptions} series={singleRunSevSeries} type="bar" height={172} />
+            ) : (
+              <Chart key="multi-line" options={runOptions} series={runSeries} type="line" height={172} />
+            )}
           </BuiChartCard>
 
           <BuiChartCard
-            title="Severity trend"
+            title={isSingleRun ? "Exposure tiers" : "Severity trend"}
             headline={runTotalsBySev.critHigh}
             delta={runTotalsBySev.critHigh === 0 ? "Low exposure" : "High+ priority"}
             deltaColor={runTotalsBySev.critHigh === 0 ? "lime" : "rose"}
             controls={
               <span className="inline-flex h-7 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2 text-caption-1-medium text-text-secondary shadow-xs">
-                Last {runs.length} runs
+                {runs.length === 1 ? `Latest run${singleRun?.label ? ` · ${singleRun.label}` : ""}` : `Last ${runs.length} runs`}
               </span>
             }
+            tiles={[
+              { label: "Immediate focus", value: runTotalsBySev.critHigh, color: "#f43f5e" },
+              { label: "Scheduled fix", value: runTotalsBySev.med, color: "#eab308" },
+              { label: "Low / Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
+            ]}
           >
-            <Chart options={velocityOptions} series={velocitySeries} type="area" height={168} />
+            {isSingleRun ? (
+              <Chart key="single-col" options={singleTierOptions} series={singleTierSeries} type="bar" height={172} />
+            ) : (
+              <Chart key="multi-area" options={velocityOptions} series={velocitySeries} type="area" height={172} />
+            )}
           </BuiChartCard>
         </section>
       )}
@@ -629,16 +777,16 @@ export function UserDashboardPage() {
           ) : undefined
         }
       >
-        <table className="w-full min-w-[780px] border-collapse text-start">
+        <table className="w-full border-collapse text-start">
           <thead>
             <tr className="border-y border-separator-border bg-background-secondary-default">
               <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Scan / Commit</th>
               <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Status</th>
-              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Project</th>
-              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Revision</th>
+              <th className="hidden sm:table-cell px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Project</th>
+              <th className="hidden md:table-cell px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Revision</th>
               <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Findings</th>
-              <th className="px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Timestamp</th>
-              <th className="w-[84px] px-3 py-2 text-end text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Report</th>
+              <th className="hidden lg:table-cell px-3 py-2 text-start text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Timestamp</th>
+              <th className="w-[100px] px-3 py-2 text-end text-caption-1-semibold uppercase tracking-[0.04em] text-text-tertiary">Report</th>
             </tr>
           </thead>
           <tbody>
@@ -658,14 +806,18 @@ export function UserDashboardPage() {
                 const findings = scan.summary?.findings_count;
                 const href = `/user/projects/${scan.project_id}/scans/${scan.id}`;
                 return (
-                  <tr key={scan.id} className="border-b border-separator-border last:border-b-0 hover:bg-background-primary-hover/50">
+                  <tr
+                    key={scan.id}
+                    onClick={() => navigate(href)}
+                    className="cursor-pointer border-b border-separator-border last:border-b-0 hover:bg-background-primary-hover/65"
+                  >
                     <td className="px-3 py-2">
-                      <Link to={href} className="flex min-w-0 items-center gap-2 no-underline">
+                      <Link to={href} onClick={(e) => e.stopPropagation()} className="flex min-w-0 items-center gap-2.5 no-underline">
                         <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-background-tertiary-default text-foreground-icon-primary">
                           <RiTerminalBoxLine className="size-3.5" aria-hidden />
                         </span>
                         <span className="min-w-0">
-                          <span className="block max-w-[260px] truncate text-body-medium text-text-primary hover:underline">
+                          <span className="block max-w-[190px] sm:max-w-[300px] lg:max-w-[420px] xl:max-w-[540px] truncate text-body-medium text-text-primary hover:underline">
                             {headline}
                           </span>
                           <span className="block truncate text-caption-1-regular text-text-tertiary">
@@ -677,12 +829,12 @@ export function UserDashboardPage() {
                     <td className="px-3 py-2">
                       <StatusDot tone={statusTone(scan.status)} label={formatStatus(scan.status)} />
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="hidden sm:table-cell px-3 py-2" onClick={(e) => e.stopPropagation()}>
                       <Link to={`/user/projects/${scan.project_id}`} className="no-underline">
                         <Chip color="blue">{scan.project_name || "Project"}</Chip>
                       </Link>
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="hidden md:table-cell px-3 py-2">
                       {sha ? (
                         <span className="inline-flex items-center gap-1 rounded-md bg-background-secondary-default px-1.5 py-0.5 font-mono text-caption-1-medium text-text-primary">
                           <RiGitCommitLine className="size-3 text-text-tertiary" aria-hidden />
@@ -703,16 +855,17 @@ export function UserDashboardPage() {
                         </Chip>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-body-2-regular whitespace-nowrap text-text-secondary">
+                    <td className="hidden lg:table-cell px-3 py-2 text-body-2-regular whitespace-nowrap text-text-secondary">
                       {formatLocalDateTime(scan.created_at)}
                     </td>
-                    <td className="px-3 py-2 text-end">
+                    <td className="px-3 py-2 text-end" onClick={(e) => e.stopPropagation()}>
                       <Link
                         to={href}
                         aria-label={`Open report for ${headline}`}
-                        className="inline-flex size-7 items-center justify-center rounded-md border border-border-button-default bg-background-primary-default text-foreground-icon-primary shadow-xs transition-colors hover:bg-background-primary-hover"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border-button-default bg-background-primary-default px-2 text-body-2-medium text-text-primary no-underline shadow-xs transition-colors hover:bg-background-primary-hover"
                       >
-                        <RiExternalLinkLine className="size-3.5" aria-hidden />
+                        <span className="hidden sm:inline">View</span>
+                        <RiArrowRightUpLine className="size-3.5" aria-hidden />
                       </Link>
                     </td>
                   </tr>
