@@ -24,11 +24,11 @@ Shared reports open the same drawer read-only.
 No separate “finding triage” or external code-review stage. When `scan_mode=rules_plus_ai`:
 
 1. **Engines** — Gitleaks / OSV / Semgrep + deep analyzers (selectable)
-2. **Groq final report** — `ai_report.py` writes markdown summary + countermeasures → `summary.ai_report` + per-finding remediations. Skip if no `GROQ_API_KEY` (fail-open).
+2. **AI final report** — `ai_report.py` writes markdown summary + countermeasures → `summary.ai_report` + per-finding remediations (Groq primary via `GROQ_API_KEY`, optional OpenRouter fallback via `OPENROUTER_API_KEY`, skip if unset). Completed/prior scans can also generate or refresh an AI summary on demand via `POST /workspace/projects/{id}/scans/{scan_id}/ai-summary`.
 
 Env (server `.env` only — never commit):
 
-- `GROQ_API_KEY` / optional `GROQ_MODEL` / `GROQ_REPORT_MODEL`
+- `GROQ_API_KEY` / optional `GROQ_MODEL` / `GROQ_REPORT_MODEL` (or fallback `OPENROUTER_API_KEY` + free OpenRouter models defaulting to `nvidia/nemotron-3-ultra-550b-a55b:free` with failover)
 
 Legacy `ai_triage.py` remains in tree but is **not** used in the active pipeline.
 

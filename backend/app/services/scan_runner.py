@@ -834,9 +834,8 @@ def run_scan_job(scan_id: str) -> None:
                     ai_report = report_meta.get("report_markdown")
                     engine_meta.append(
                         {
-                            "engine": "groq_report",
+                            "engine": "veritas_ai_report",
                             "status": ai_status,
-                            "model": report_meta.get("model"),
                             "findings_in_report": report_meta.get("findings_in_report"),
                         }
                     )

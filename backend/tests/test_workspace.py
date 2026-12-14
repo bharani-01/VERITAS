@@ -695,3 +695,189 @@ def test_security_ai_uses_groq_only():
     assert res["status"] == "skipped_no_key"
     assert "GROQ_API_KEY" in res["summary"]
     assert "OPENROUTER" not in res["summary"]
+
+
+def test_ai_report_uses_groq_primary_and_openrouter_fallback():
+    from app.services.ai_report import generate_final_report
+    from app.services.engines.normalize import NormalizedFinding
+
+    finding = NormalizedFinding(
+        engine="semgrep",
+        title="SQL injection",
+        severity="high",
+        file_path="app.py",
+        line_start=12,
+        message="Use parameterized SQL",
+    )
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": '{"summary_markdown":"# VERITAS Scan Executive Summary\\n\\n## Prioritized Fixes\\n\\n- **P1**: Parameterize queries.","fixes":[{"i":0,"steps":["Bind parameters cleanly."]}]}'
+                }
+            }
+        ]
+    }
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.return_value = mock_resp
+
+    # 1. Neither key configured -> skipped_no_key
+    with patch.dict(
+        os.environ,
+        {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": ""},
+        clear=False,
+    ):
+        with (
+            patch("app.services.ai_report.GROQ_API_KEY", ""),
+            patch("app.services.ai_report.OPENROUTER_API_KEY", ""),
+            patch("app.services.ai_report.reload_env"),
+        ):
+            res_none = generate_final_report([finding], project_name="Demo", target="demo/repo")
+    assert res_none["status"] == "skipped_no_key"
+
+    # 2. Only OPENROUTER_API_KEY configured -> top free OpenRouter models run & failover cleanly on 429
+    rate_limit_resp = MagicMock()
+    rate_limit_resp.status_code = 429
+    rate_limit_resp.text = "rate limited"
+    failover_client = MagicMock()
+    failover_client.__enter__.return_value.post.side_effect = [rate_limit_resp, mock_resp]
+
+    with patch.dict(
+        os.environ,
+        {
+            "GROQ_API_KEY": "",
+            "AI_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "OPENROUTER_REPORT_MODEL": "",
+        },
+        clear=False,
+    ):
+        with (
+            patch("app.services.ai_report.GROQ_API_KEY", ""),
+            patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
+            patch("app.services.ai_report.reload_env"),
+            patch("app.services.ai_report.httpx.Client", return_value=failover_client) as client_cls,
+        ):
+            res_or = generate_final_report([finding], project_name="Demo", target="demo/repo")
+            post_calls = failover_client.__enter__.return_value.post.call_args_list
+            assert client_cls.called
+            assert len(post_calls) == 2
+            assert post_calls[0].kwargs["json"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
+            assert post_calls[1].kwargs["json"]["model"] == "meta/muse-ember-1.1:free"
+            called_url = post_calls[1].args[0]
+    assert res_or["status"] == "ok"
+    assert res_or["provider"] == "openrouter"
+    assert "openrouter.ai" in called_url
+    assert "# VERITAS Scan Executive Summary" in (res_or["report_markdown"] or "")
+
+    # 3. GROQ_API_KEY takes precedence when both keys exist
+    with patch.dict(
+        os.environ,
+        {"GROQ_API_KEY": "gsk-primary", "OPENROUTER_API_KEY": "sk-or-test-key"},
+        clear=False,
+    ):
+        with (
+            patch("app.services.ai_report.GROQ_API_KEY", "gsk-primary"),
+            patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
+            patch("app.services.ai_report.reload_env"),
+            patch("app.services.ai_report.httpx.Client", return_value=mock_client),
+        ):
+            res_groq = generate_final_report([finding], project_name="Demo", target="demo/repo")
+            called_groq_url = mock_client.__enter__.return_value.post.call_args.args[0]
+    assert res_groq["status"] == "ok"
+    assert res_groq["provider"] == "groq"
+    assert "api.groq.com" in called_groq_url
+
+
+def test_generate_scan_ai_summary_endpoint():
+    import json as pyjson
+    from app.models import Finding, Scan
+
+    with fresh_client() as client:
+        _activate_student(client)
+        created = client.post("/workspace/projects", json={"name": "ReportAI", "description": ""})
+        project_id = created.json()["project"]["id"]
+        with patch("app.services.projects.run_scan_job"):
+            with patch("app.services.projects.enqueue_scan"):
+                sc = client.post(
+                    f"/workspace/projects/{project_id}/scans",
+                    json={"target": "example/repo", "scan_mode": "rules_only"},
+                )
+        scan_id = sc.json()["scan"]["id"]
+
+        with db.SessionLocal() as session:
+            scan_row = session.get(Scan, scan_id)
+            assert scan_row is not None
+            scan_row.status = "completed"
+            scan_row.summary_json = pyjson.dumps({"findings_count": 1, "ai_status": "skipped", "ai_report": None})
+            session.add(scan_row)
+            session.add(
+                Finding(
+                    scan_id=scan_id,
+                    engine="semgrep",
+                    rule_id="sqli",
+                    vuln_family="sqli",
+                    severity="high",
+                    title="SQL injection risk",
+                    message="Parameterized query required",
+                    file_path="api.py",
+                    line_start=20,
+                    risk_score=8.0,
+                )
+            )
+            session.commit()
+
+        # Without keys -> 503 clear message
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": ""},
+            clear=False,
+        ):
+            with (
+                patch("app.services.ai_report.GROQ_API_KEY", ""),
+                patch("app.services.ai_report.OPENROUTER_API_KEY", ""),
+                patch("app.services.ai_report.reload_env"),
+            ):
+                missing = client.post(f"/workspace/projects/{project_id}/scans/{scan_id}/ai-summary")
+        assert missing.status_code == 503
+
+        # With OpenRouter fallback mocked -> generates & saves summary + countermeasures
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"summary_markdown":"# VERITAS Scan Executive Summary\\n\\n## Critical Issues\\n\\n- **P1**: Fix SQL injection in `api.py:20`.","fixes":[{"i":0,"steps":["Use prepared SQL placeholders."]}]}'
+                    }
+                }
+            ]
+        }
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value.post.return_value = mock_resp
+
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-test-key"},
+            clear=False,
+        ):
+            with (
+                patch("app.services.ai_report.GROQ_API_KEY", ""),
+                patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
+                patch("app.services.ai_report.reload_env"),
+                patch("app.services.ai_report.httpx.Client", return_value=mock_client),
+            ):
+                ok = client.post(f"/workspace/projects/{project_id}/scans/{scan_id}/ai-summary")
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["ai_status"] == "ok"
+        assert "Fix SQL injection" in (body["ai_report"] or "")
+        assert body["scan"]["summary"]["ai_report"] == body["ai_report"]
+
+        findings_res = client.get(f"/workspace/scans/{scan_id}/findings")
+        assert findings_res.status_code == 200
+        cm = findings_res.json()["items"][0]["countermeasures"]
+        assert cm and cm[0]["title"] == "AI recommended fix"

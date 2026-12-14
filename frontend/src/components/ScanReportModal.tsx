@@ -17,6 +17,7 @@ import {
   RiGitPullRequestLine,
   RiPulseLine,
   RiRadarLine,
+  RiRefreshLine,
   RiShareLine,
   RiShieldCheckLine,
   RiSparklingLine,
@@ -67,6 +68,7 @@ type Props = {
   githubRepoFullName?: string | null;
   onClose: () => void;
   onShared?: (scan: Scan) => void;
+  onScanUpdated?: (scan: Scan) => void;
   onFindingsChange?: (items: Finding[]) => void;
   variant?: "modal" | "page";
   onCancelScan?: () => void;
@@ -187,7 +189,8 @@ export function ScanReportModal({
   githubRepoFullName,
   onClose,
   onShared,
-  onFindingsChange: _onFindingsChange,
+  onScanUpdated,
+  onFindingsChange,
   variant = "modal",
   onCancelScan,
   cancelBusy = false,
@@ -223,6 +226,9 @@ export function ScanReportModal({
     unified_diff: string;
   } | null>(null);
   const [fixPlanBusy, setFixPlanBusy] = useState(false);
+  const [aiReportOverride, setAiReportOverride] = useState<string | null | undefined>(undefined);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const exportWrapRef = useRef<HTMLDivElement>(null);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
@@ -230,20 +236,25 @@ export function ScanReportModal({
   const liveLogRef = useRef<HTMLDivElement>(null);
 
   const scanning = scan.status === "queued" || scan.status === "running";
+  const canGenerateAi = !scanning && scan.status !== "cancelled";
   const progressPct = Math.max(0, Math.min(100, Number(scan.progress?.percent ?? (scanning ? 2 : 100))));
   const progressLabel = scanProgressLabel(scan.progress, scan.status);
   const liveLogs = scan.progress?.logs || [];
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
 
-  const aiReport = scan.summary?.ai_report?.trim()
-    ? sanitizeFindingText(scan.summary.ai_report.trim())
-    : null;
+  useEffect(() => {
+    setAiReportOverride(undefined);
+    setAiError(null);
+  }, [scan.id]);
+
+  const rawAiReport = aiReportOverride !== undefined ? aiReportOverride : scan.summary?.ai_report;
+  const aiReport = rawAiReport?.trim() ? sanitizeFindingText(rawAiReport.trim()) : null;
 
   useEffect(() => {
-    if (activeTab === "ai" && !aiReport) {
+    if (activeTab === "ai" && !aiReport && !canGenerateAi) {
       setActiveTab("findings");
     }
-  }, [activeTab, aiReport]);
+  }, [activeTab, aiReport, canGenerateAi]);
 
   useEffect(() => {
     if (
@@ -610,6 +621,36 @@ export function ScanReportModal({
       setShareError((err as Error).message);
     } finally {
       setShareBusy(false);
+    }
+  }
+
+  async function generateAiSummary() {
+    if (aiBusy || !canGenerateAi) return;
+    setAiBusy(true);
+    setAiError(null);
+    try {
+      const res = await api<{ scan: Scan; ai_report?: string | null }>(
+        `/workspace/projects/${scan.project_id}/scans/${scan.id}/ai-summary`,
+        { method: "POST" },
+      );
+      const nextMd = res.ai_report ?? res.scan?.summary?.ai_report ?? null;
+      setAiReportOverride(nextMd);
+      if (res.scan) {
+        onScanUpdated?.(res.scan);
+      }
+      if (onFindingsChange) {
+        try {
+          const fRes = await api<{ items: Finding[] }>(`/workspace/scans/${scan.id}/findings`);
+          onFindingsChange(fRes.items);
+        } catch {
+          // keep current findings if refresh fails
+        }
+      }
+      setActiveTab("ai");
+    } catch (err) {
+      setAiError((err as Error).message || "Could not generate AI Executive Summary.");
+    } finally {
+      setAiBusy(false);
     }
   }
 
@@ -1043,7 +1084,7 @@ export function ScanReportModal({
             <Counter color={activeTab === "findings" ? "primary" : "neutral"}>{findings.length}</Counter>
           </button>
 
-          {aiReport ? (
+          {aiReport || canGenerateAi ? (
             <button
               type="button"
               role="tab"
@@ -1110,13 +1151,67 @@ export function ScanReportModal({
                 </span>
               </div>
             </div>
-            <Chip variant="caption" color="purple">
-              VERITAS AI
-            </Chip>
+            <div className="flex items-center gap-2">
+              {canGenerateAi ? (
+                <BuiButton
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  disabled={aiBusy}
+                  onClick={() => void generateAiSummary()}
+                >
+                  {aiBusy ? "Refreshing…" : "Regenerate"}
+                </BuiButton>
+              ) : null}
+              <Chip variant="caption" color="purple">
+                VERITAS AI
+              </Chip>
+            </div>
           </div>
+          {aiError ? (
+            <p className="notice error m-0" role="alert">
+              {aiError}
+            </p>
+          ) : null}
           <div className="rounded-xl border border-separator-border bg-background-primary-default p-4 sm:p-5">
             <MarkdownReport source={aiReport} className="md-report max-w-none" />
           </div>
+        </section>
+      ) : activeTab === "ai" && canGenerateAi ? (
+        <section className="flex flex-col gap-3.5 rounded-xl border border-separator-border bg-background-secondary-default p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-separator-border bg-stat-card-icon-background text-accent-500 shadow-xs">
+                <RiSparklingLine className="size-4" aria-hidden />
+              </span>
+              <div className="flex flex-col gap-1">
+                <h2 className="m-0 text-body-semibold text-text-primary">AI Executive Security Report</h2>
+                <p className="m-0 max-w-2xl text-body-2-regular text-text-secondary">
+                  {scan.scan_mode === "rules_only"
+                    ? "This scan ran in Rules-only mode before Rules + AI was enabled, so no AI summary was created."
+                    : scan.summary?.ai_status === "skipped_no_key"
+                      ? "AI summary generation was skipped when this scan ran because no cloud AI provider key was configured at the time."
+                      : "Generate an executive security summary and prioritized remediation guidance from these scan findings."}
+                </p>
+              </div>
+            </div>
+            <BuiButton
+              type="button"
+              variant="primary"
+              size="small"
+              leadingIcon={RiSparklingLine}
+              disabled={aiBusy}
+              onClick={() => void generateAiSummary()}
+            >
+              {aiBusy ? "Generating summary…" : "Generate AI Summary"}
+            </BuiButton>
+          </div>
+          {aiError ? (
+            <p className="notice error m-0" role="alert">
+              {aiError}
+            </p>
+          ) : null}
         </section>
       ) : activeTab === "compliance" ? (
         <section className="flex flex-col gap-3.5">
@@ -1324,6 +1419,30 @@ export function ScanReportModal({
                         onClick={() => setActiveTab("ai")}
                       >
                         Full AI summary
+                      </BuiButton>
+                    </div>
+                  ) : canGenerateAi ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <RiSparklingLine className="size-4 shrink-0 text-accent-500" aria-hidden />
+                        <p className="m-0 line-clamp-1 text-body-2-regular text-text-secondary">
+                          <strong className="font-semibold text-text-primary">AI Summary:</strong>{" "}
+                          {aiError
+                            ? aiError
+                            : scan.scan_mode === "rules_only"
+                              ? "Not generated yet (this scan ran in Rules-only mode)."
+                              : "Executive summary not generated for this scan yet."}
+                        </p>
+                      </div>
+                      <BuiButton
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        leadingIcon={RiSparklingLine}
+                        disabled={aiBusy}
+                        onClick={() => void generateAiSummary()}
+                      >
+                        {aiBusy ? "Generating…" : "Generate AI summary"}
                       </BuiButton>
                     </div>
                   ) : undefined;

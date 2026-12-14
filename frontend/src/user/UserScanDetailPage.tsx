@@ -145,6 +145,7 @@ export function UserScanDetailPage() {
       githubRepoFullName={project.github_repo_full_name}
       onClose={() => navigate(`/user/projects/${projectId}`)}
       onShared={(updated) => setScan((prev) => (prev ? { ...prev, ...updated } : updated))}
+      onScanUpdated={(updated) => setScan((prev) => (prev ? { ...prev, ...updated } : updated))}
       onFindingsChange={setFindings}
       onCancelScan={isActive(scan.status) ? () => void cancelScan() : undefined}
       cancelBusy={cancelBusy}

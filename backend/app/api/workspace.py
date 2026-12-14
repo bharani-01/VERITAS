@@ -516,6 +516,63 @@ def unshare_scan(scan_id: str, user: User = Depends(get_current_user), db: Sessi
     return {"shared": False, "scan": project_svc.public_scan(scan)}
 
 
+@router.post("/projects/{project_id}/scans/{scan_id}/ai-summary")
+@router.post("/scans/{scan_id}/ai-summary")
+def generate_scan_ai_summary_endpoint(
+    scan_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+    project_id: str | None = None,
+):
+    from app.services.ai_report import generate_scan_ai_summary
+
+    scan, project = project_svc.get_owned_scan(db, user, scan_id, require_write=True)
+    if project_id and scan.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    if scan.status in {"queued", "running"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Wait for the scan to finish before generating an AI summary.",
+        )
+    if scan.status == "cancelled":
+        raise HTTPException(status_code=409, detail="Cancelled scans cannot generate an AI summary.")
+
+    meta = generate_scan_ai_summary(db, scan.id)
+    status = meta.get("status")
+    if status == "skipped_no_key":
+        raise HTTPException(
+            status_code=503,
+            detail="AI Executive Summary is unavailable because no AI provider API key is configured on the server.",
+        )
+    if status not in {"ok", "ok_empty"}:
+        raise HTTPException(
+            status_code=502,
+            detail="AI Executive Summary generation could not be completed right now. Please try again.",
+        )
+
+    db.refresh(scan)
+    audit(
+        db,
+        request,
+        "scan_ai_summary_generated",
+        actor=user,
+        target=user,
+        after={
+            "scan_id": scan.id,
+            "project_id": project.id,
+            "ai_status": status,
+        },
+        status_code=200,
+    )
+    db.commit()
+    return {
+        "scan": project_svc.public_scan(scan, project.name),
+        "ai_status": status,
+        "ai_report": meta.get("report_markdown"),
+    }
+
+
 @router.get("/github/status")
 def github_status(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
     return github_svc.connection_status(db, user)

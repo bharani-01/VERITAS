@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import GROQ_API_KEY, GROQ_MODEL, reload_env
+from app.core.config import GROQ_API_KEY, GROQ_MODEL, OPENROUTER_FREE_MODELS, OPENROUTER_REPORT_MODEL, reload_env
 from app.models.identity import User
 from app.models.workspace import Finding
 from app.services.projects import get_owned_scan
@@ -134,14 +134,35 @@ def generate_finding_fix_plan(
 
     reload_env()
     groq_key = (os.getenv("GROQ_API_KEY") or GROQ_API_KEY or "").strip()
-    if groq_key and os.getenv("APP_ENV") != "test" and finding.snippet:
+    or_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    endpoint = None
+    headers: dict[str, str] = {}
+    model = ""
+    if groq_key:
+        endpoint = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"}
+        model = (os.getenv("GROQ_MODEL") or GROQ_MODEL or "openai/gpt-oss-120b").strip()
+    elif or_key:
+        endpoint = "https://openrouter.ai/api/v1/chat/completions"
+        public_url = (os.getenv("PUBLIC_APP_URL") or "https://veritas.trackifyapp.co.in").rstrip("/")
+        headers = {
+            "Authorization": f"Bearer {or_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": public_url,
+            "X-Title": "VERITAS",
+        }
+        model = (
+            os.getenv("OPENROUTER_REPORT_MODEL") or OPENROUTER_REPORT_MODEL or OPENROUTER_FREE_MODELS[0]
+        ).strip()
+
+    if endpoint and os.getenv("APP_ENV") != "test" and finding.snippet:
         try:
             with httpx.Client(timeout=12.0) as client:
                 resp = client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    endpoint,
+                    headers=headers,
                     json={
-                        "model": os.getenv("GROQ_MODEL") or GROQ_MODEL or "openai/gpt-oss-120b",
+                        "model": model,
                         "temperature": 0.1,
                         "response_format": {"type": "json_object"},
                         "messages": [
@@ -170,7 +191,7 @@ def generate_finding_fix_plan(
                     if isinstance(parsed.get("unified_diff"), str) and "--- " in parsed["unified_diff"]:
                         unified_diff = parsed["unified_diff"]
         except Exception as exc:
-            logger.debug("Groq diff refinement skipped (fail-open): %s", str(exc)[:160])
+            logger.debug("AI diff refinement skipped (fail-open): %s", str(exc)[:160])
 
     epss_str = f"{(finding.epss_score * 100):.1f}%" if finding.epss_score is not None else "N/A"
     kev_badge = "YES (CISA KEV Active Exploit)" if getattr(finding, "is_kev", False) else "No"

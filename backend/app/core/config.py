@@ -84,10 +84,20 @@ TOKEN_ENCRYPTION_SECRET = os.getenv("TOKEN_ENCRYPTION_SECRET", "") or os.getenv(
     "VERITAS_BOOTSTRAP_ADMIN_PASSWORD", "veritas-dev-token-secret-change-me"
 )
 
-# Optional Phase 3 AI (fail-open when unset).
+# Optional Phase 3/4 AI (Groq primary, top free OpenRouter models fallback; fail-open when unset).
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "") or os.getenv("AI_API_KEY", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_REPORT_MODEL = os.getenv("GROQ_REPORT_MODEL", "") or GROQ_MODEL
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENROUTER_FREE_MODELS = (
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "meta/muse-ember-1.1:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "z-ai/glm-5.3:free",
+    "google/gemma-4-31b-it:free",
+    "openrouter/free",
+)
+OPENROUTER_REPORT_MODEL = os.getenv("OPENROUTER_REPORT_MODEL", "").strip() or OPENROUTER_FREE_MODELS[0]
 
 # Phase 4 scan quotas (per user)
 SCAN_RATE_LIMIT = int(os.getenv("SCAN_RATE_LIMIT", "10"))
