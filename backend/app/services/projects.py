@@ -256,12 +256,12 @@ def public_project(project: Project) -> dict:
 def project_scan_options(project: Project) -> dict:
     """Saved Advanced defaults for this project (engines, excludes, gates, mode)."""
     default = {
-        "engines": list(DEFAULT_ENGINES),
+        "engines": list(ALL_ENGINES),
         "path_excludes": ["node_modules/**", "vendor/**", "dist/**"],
         "fail_severity": "off",
-        "scan_mode": "rules_only",
+        "scan_mode": "rules_plus_ai",
         "scan_scope": "full",
-        "code_review": False,
+        "code_review": True,
     }
     raw = getattr(project, "scan_options_json", None)
     if not raw:
@@ -285,9 +285,9 @@ def project_scan_options(project: Project) -> dict:
     fail = (data.get("fail_severity") or "off").strip().lower()
     if fail not in {"off", "critical", "high", "medium"}:
         fail = "off"
-    mode = (data.get("scan_mode") or "rules_only").strip().lower()
+    mode = (data.get("scan_mode") or "rules_plus_ai").strip().lower()
     if mode not in {"rules_only", "rules_plus_ai"}:
-        mode = "rules_only"
+        mode = "rules_plus_ai"
     scope = (data.get("scan_scope") or "full").strip().lower()
     if scope not in {"full", "changed"}:
         scope = "full"
@@ -465,10 +465,10 @@ def _scan_options(scan: Scan) -> dict:
     raw = getattr(scan, "options_json", None)
     if not raw:
         return {
-            "engines": list(DEFAULT_ENGINES),
+            "engines": list(ALL_ENGINES),
             "path_excludes": [],
             "fail_severity": "off",
-            "code_review": False,
+            "code_review": True,
         }
     try:
         data = json.loads(raw)
@@ -1141,7 +1141,7 @@ def create_scan(
     if scan_mode is not None:
         mode = scan_mode
     else:
-        mode = saved.get("scan_mode") or ("rules_plus_ai" if level == "strict" else "rules_only")
+        mode = saved.get("scan_mode") or "rules_plus_ai"
     if mode not in {"rules_only", "rules_plus_ai"}:
         raise HTTPException(status_code=400, detail="Invalid scan_mode.")
     if scan_scope is not None:

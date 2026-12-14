@@ -1,12 +1,26 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import {
+  RiArrowDownSLine,
+  RiArrowRightLine,
+  RiCheckLine,
+  RiCloseLine,
+  RiDeleteBinLine,
+  RiEqualizerLine,
+  RiGitBranchLine,
+  RiNotification3Line,
+  RiPlayFill,
+  RiShieldCheckLine,
+} from "@remixicon/react";
 import { LoadingMark } from "../components/LoadingMark";
+import { BuiButton } from "../components/boardui/Button";
 import { Chip } from "../components/boardui/Chip";
 import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { useDocumentTitle } from "../lib/documentTitle";
+import { cx } from "@/utils/cx";
 import type {
   FindingSuppressionItem,
   GitRef,
@@ -17,7 +31,95 @@ import type {
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ScanHistoryList } from "./ScanHistoryList";
 
-/** Project-scoped scans — flat layout, inline Advanced (no gear modal). */
+const ALL_ENGINE_CATALOG = [
+  { key: "gitleaks", label: "Gitleaks", category: "Secrets" },
+  { key: "osv", label: "OSV", category: "Dependencies" },
+  { key: "semgrep", label: "Semgrep", category: "SAST" },
+  { key: "trufflehog", label: "TruffleHog", category: "Deep secrets" },
+  { key: "detect_secrets", label: "detect-secrets", category: "Entropy" },
+  { key: "trivy", label: "Trivy", category: "Deep SCA" },
+  { key: "pip_audit", label: "pip-audit", category: "Python pkgs" },
+  { key: "checkov", label: "Checkov", category: "IaC" },
+  { key: "bandit", label: "Bandit", category: "Python SAST" },
+  { key: "njsscan", label: "njsscan", category: "Node SAST" },
+  { key: "hadolint", label: "Hadolint", category: "Dockerfile" },
+  { key: "shellcheck", label: "ShellCheck", category: "Shell" },
+] as const;
+
+type EngineKey = (typeof ALL_ENGINE_CATALOG)[number]["key"];
+type EnginesMap = Record<EngineKey, boolean>;
+
+const CORE_ENGINE_KEYS = new Set<EngineKey>(["gitleaks", "osv", "semgrep"]);
+
+function buildEnginesMap(enabledKeys?: Iterable<string> | null): EnginesMap {
+  const chosen = enabledKeys ? new Set(enabledKeys) : null;
+  const result = {} as EnginesMap;
+  for (const item of ALL_ENGINE_CATALOG) {
+    result[item.key] = chosen ? chosen.has(item.key) : true;
+  }
+  return result;
+}
+
+function selectedEngineNames(map: EnginesMap): EngineKey[] {
+  return ALL_ENGINE_CATALOG.filter((item) => map[item.key]).map((item) => item.key);
+}
+
+type OptionsSnapshot = {
+  securityLevel: "basic" | "standard" | "strict";
+  scanScope: "full" | "changed";
+  scanMode: "rules_only" | "rules_plus_ai";
+  engines: EngineKey[];
+  pathExcludes: string;
+  failSeverity: "off" | "critical" | "high" | "medium";
+  notifyInApp: boolean;
+  notifyEmail: boolean;
+  autoScan: boolean;
+  autoBranch: string;
+  baseUrl: string;
+  requireSuppressionApproval: boolean;
+  slaCriticalDays: number;
+  slaHighDays: number;
+};
+
+type OptionDiff = {
+  label: string;
+  from: string;
+  to: string;
+};
+
+function formatDepth(v: "basic" | "standard" | "strict") {
+  return v[0].toUpperCase() + v.slice(1);
+}
+
+function formatScope(v: "full" | "changed") {
+  return v === "changed" ? "Changed files only" : "Full repository";
+}
+
+function formatMode(v: "rules_only" | "rules_plus_ai") {
+  return v === "rules_plus_ai" ? "Rules + AI" : "Rules only";
+}
+
+function formatNotify(inApp: boolean, email: boolean) {
+  const parts: string[] = [];
+  if (inApp) parts.push("In-app");
+  if (email) parts.push("Email");
+  return parts.length ? parts.join(" + ") : "Disabled";
+}
+
+function formatFailPolicy(v: "off" | "critical" | "high" | "medium") {
+  return v === "off" ? "Off" : `Fail ≥ ${v}`;
+}
+
+function normalizeExcludes(text: string): string {
+  return text
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 40)
+    .join(", ");
+}
+
+/** Project-scoped scans — BoardUI options panel with Save confirmation. */
 export function UserProjectDetailPage() {
   const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const { projectId } = useParams();
@@ -26,43 +128,33 @@ export function UserProjectDetailPage() {
   const [scans, setScans] = useState<Scan[]>([]);
   const [enteringScanIds, setEnteringScanIds] = useState<string[]>([]);
   const [target, setTarget] = useState("");
-  const [scanMode, setScanMode] = useState<"rules_only" | "rules_plus_ai">("rules_only");
+  const [scanMode, setScanMode] = useState<"rules_only" | "rules_plus_ai">("rules_plus_ai");
   const [scanScope, setScanScope] = useState<"full" | "changed">("full");
   const [securityLevel, setSecurityLevel] = useState<"basic" | "standard" | "strict">("standard");
-  const [engines, setEngines] = useState({
-    gitleaks: true,
-    osv: true,
-    semgrep: true,
-    trufflehog: false,
-    trivy: false,
-    bandit: false,
-    detect_secrets: false,
-    pip_audit: false,
-    checkov: false,
-    njsscan: false,
-    hadolint: false,
-    shellcheck: false,
-  });
+  const [engines, setEngines] = useState<EnginesMap>(() => buildEnginesMap());
   const [pathExcludes, setPathExcludes] = useState("node_modules/**\nvendor/**\ndist/**");
   const [failSeverity, setFailSeverity] = useState<"off" | "critical" | "high" | "medium">("off");
   const [scanRef, setScanRef] = useState("");
   const [gitRefs, setGitRefs] = useState<GitRef[]>([]);
   const [notifyEmail, setNotifyEmail] = useState(true);
   const [notifyInApp, setNotifyInApp] = useState(true);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
+  const [showDeepAdvanced, setShowDeepAdvanced] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
   const [autoScan, setAutoScan] = useState(false);
   const [autoBranch, setAutoBranch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ghNeedsReauth, setGhNeedsReauth] = useState(false);
-  const [advancedBusy, setAdvancedBusy] = useState(false);
-  const [advancedSaved, setAdvancedSaved] = useState(false);
+  const [optionsBusy, setOptionsBusy] = useState(false);
+  const [optionsSaved, setOptionsSaved] = useState(false);
   const [refsLoading, setRefsLoading] = useState(false);
   const [baseUrl, setBaseUrl] = useState("");
   const [requireSuppressionApproval, setRequireSuppressionApproval] = useState(false);
   const [slaCriticalDays, setSlaCriticalDays] = useState(7);
   const [slaHighDays, setSlaHighDays] = useState(14);
+  const [savedSnapshot, setSavedSnapshot] = useState<OptionsSnapshot | null>(null);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [suppressions, setSuppressions] = useState<FindingSuppressionItem[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
@@ -73,6 +165,66 @@ export function UserProjectDetailPage() {
   const enterTimersRef = useRef<number[]>([]);
 
   useDocumentTitle(project ? `${project.name} · Scans` : "Scans");
+
+  function hydrateOptionsFromProject(p: Project) {
+    const nextBaseUrl = p.base_url || "";
+    const nextRequireApproval = Boolean((p as Record<string, unknown>).require_suppression_approval);
+    const nextSlaCritical = Number((p as Record<string, unknown>).sla_critical_days ?? 7);
+    const nextSlaHigh = Number((p as Record<string, unknown>).sla_high_days ?? 14);
+    const nextNotifyEmail = p.notify_email_default != null ? !!p.notify_email_default : true;
+    const nextNotifyInApp = p.notify_in_app_default != null ? !!p.notify_in_app_default : true;
+    const nextAutoScan = !!p.auto_scan_on_push;
+    const nextAutoBranch = p.auto_scan_branch || p.github_default_branch || "";
+    const nextLevel: "basic" | "standard" | "strict" =
+      p.security_level === "basic" || p.security_level === "strict" ? p.security_level : "standard";
+
+    const opts = p.scan_options;
+    const nextEnginesMap = buildEnginesMap(opts?.engines?.length ? opts.engines : null);
+    const nextPathExcludes = opts?.path_excludes?.length
+      ? opts.path_excludes.join("\n")
+      : "node_modules/**\nvendor/**\ndist/**";
+    const nextFail: "off" | "critical" | "high" | "medium" =
+      opts?.fail_severity === "critical" || opts?.fail_severity === "high" || opts?.fail_severity === "medium"
+        ? opts.fail_severity
+        : "off";
+    const nextMode: "rules_only" | "rules_plus_ai" = opts?.scan_mode === "rules_only" ? "rules_only" : "rules_plus_ai";
+    const nextScope: "full" | "changed" = opts?.scan_scope === "changed" ? "changed" : "full";
+
+    setBaseUrl(nextBaseUrl);
+    setRequireSuppressionApproval(nextRequireApproval);
+    setSlaCriticalDays(nextSlaCritical);
+    setSlaHighDays(nextSlaHigh);
+    setNotifyEmail(nextNotifyEmail);
+    setNotifyInApp(nextNotifyInApp);
+    setAutoScan(nextAutoScan);
+    setAutoBranch(nextAutoBranch);
+    setSecurityLevel(nextLevel);
+    setEngines(nextEnginesMap);
+    setPathExcludes(nextPathExcludes);
+    setFailSeverity(nextFail);
+    setScanMode(nextMode);
+    setScanScope(nextScope);
+    if (p.github_default_branch && !scanRef) {
+      setScanRef(p.github_default_branch);
+    }
+
+    setSavedSnapshot({
+      securityLevel: nextLevel,
+      scanScope: nextScope,
+      scanMode: nextMode,
+      engines: selectedEngineNames(nextEnginesMap),
+      pathExcludes: normalizeExcludes(nextPathExcludes),
+      failSeverity: nextFail,
+      notifyInApp: nextNotifyInApp,
+      notifyEmail: nextNotifyEmail,
+      autoScan: nextAutoScan,
+      autoBranch: nextAutoBranch,
+      baseUrl: nextBaseUrl.trim(),
+      requireSuppressionApproval: nextRequireApproval,
+      slaCriticalDays: nextSlaCritical,
+      slaHighDays: nextSlaHigh,
+    });
+  }
 
   async function load(opts?: { hydrateForm?: boolean }) {
     if (!projectId) return;
@@ -104,55 +256,10 @@ export function UserProjectDetailPage() {
       }
     }
     setGhNeedsReauth(!!gh.needs_reauth);
-    // Only hydrate editable Advanced / notify fields on first load (or after save).
-    // Polling must not wipe in-progress form edits.
+    // Only hydrate editable options fields on initial load (or after save).
+    // Background updates must not wipe in-progress edits.
     if (hydrateForm) {
-      setBaseUrl(proj.project.base_url || "");
-      setRequireSuppressionApproval(Boolean((proj.project as Record<string, unknown>).require_suppression_approval));
-      setSlaCriticalDays(Number((proj.project as Record<string, unknown>).sla_critical_days ?? 7));
-      setSlaHighDays(Number((proj.project as Record<string, unknown>).sla_high_days ?? 14));
-      if (proj.project.notify_email_default != null) setNotifyEmail(!!proj.project.notify_email_default);
-      if (proj.project.notify_in_app_default != null) setNotifyInApp(!!proj.project.notify_in_app_default);
-      setAutoScan(!!proj.project.auto_scan_on_push);
-      setAutoBranch(proj.project.auto_scan_branch || proj.project.github_default_branch || "");
-      if (proj.project.security_level === "basic" || proj.project.security_level === "strict") {
-        setSecurityLevel(proj.project.security_level);
-      } else {
-        setSecurityLevel("standard");
-      }
-      const opts = proj.project.scan_options;
-      if (opts) {
-        const enabled = new Set(opts.engines || ["gitleaks", "osv", "semgrep"]);
-        setEngines({
-          gitleaks: enabled.has("gitleaks"),
-          osv: enabled.has("osv"),
-          semgrep: enabled.has("semgrep"),
-          trufflehog: enabled.has("trufflehog"),
-          trivy: enabled.has("trivy"),
-          bandit: enabled.has("bandit"),
-          detect_secrets: enabled.has("detect_secrets"),
-          pip_audit: enabled.has("pip_audit"),
-          checkov: enabled.has("checkov"),
-          njsscan: enabled.has("njsscan"),
-          hadolint: enabled.has("hadolint"),
-          shellcheck: enabled.has("shellcheck"),
-        });
-        if (opts.path_excludes?.length) {
-          setPathExcludes(opts.path_excludes.join("\n"));
-        }
-        if (opts.fail_severity === "critical" || opts.fail_severity === "high" || opts.fail_severity === "medium") {
-          setFailSeverity(opts.fail_severity);
-        } else {
-          setFailSeverity("off");
-        }
-        if (opts.scan_mode === "rules_plus_ai") setScanMode("rules_plus_ai");
-        else setScanMode("rules_only");
-        if (opts.scan_scope === "changed") setScanScope("changed");
-        else setScanScope("full");
-      }
-      if (proj.project.github_default_branch && !scanRef) {
-        setScanRef(proj.project.github_default_branch);
-      }
+      hydrateOptionsFromProject(proj.project);
     }
     api<{ items: ProjectMember[] }>(`/workspace/projects/${projectId}/members`)
       .then((m) => setMembers(m.items || []))
@@ -187,7 +294,7 @@ export function UserProjectDetailPage() {
   });
 
   useEffect(() => {
-    if (!showAdvanced || !projectId || !project?.github_repo_full_name) return;
+    if (!showOptions || !projectId || !project?.github_repo_full_name) return;
     let cancelled = false;
     setRefsLoading(true);
     api<{ branches: GitRef[]; tags: GitRef[] }>(`/workspace/projects/${projectId}/git-refs`)
@@ -203,7 +310,117 @@ export function UserProjectDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [showAdvanced, projectId, project?.github_repo_full_name]);
+  }, [showOptions, projectId, project?.github_repo_full_name]);
+
+  const activeEnginesList = useMemo(() => selectedEngineNames(engines), [engines]);
+
+  const pendingChanges = useMemo<OptionDiff[]>(() => {
+    if (!savedSnapshot) return [];
+    const diffs: OptionDiff[] = [];
+    if (savedSnapshot.securityLevel !== securityLevel) {
+      diffs.push({
+        label: "Scan depth",
+        from: formatDepth(savedSnapshot.securityLevel),
+        to: formatDepth(securityLevel),
+      });
+    }
+    if (savedSnapshot.scanScope !== scanScope) {
+      diffs.push({
+        label: "Scan scope",
+        from: formatScope(savedSnapshot.scanScope),
+        to: formatScope(scanScope),
+      });
+    }
+    if (savedSnapshot.notifyInApp !== notifyInApp || savedSnapshot.notifyEmail !== notifyEmail) {
+      diffs.push({
+        label: "Notifications",
+        from: formatNotify(savedSnapshot.notifyInApp, savedSnapshot.notifyEmail),
+        to: formatNotify(notifyInApp, notifyEmail),
+      });
+    }
+    if (project?.github_repo_full_name) {
+      const prevAuto = savedSnapshot.autoScan
+        ? `Enabled (${savedSnapshot.autoBranch || project.github_default_branch || "default"})`
+        : "Off";
+      const nextAuto = autoScan
+        ? `Enabled (${autoBranch || project.github_default_branch || "default"})`
+        : "Off";
+      if (prevAuto !== nextAuto) {
+        diffs.push({ label: "Auto-scan on push", from: prevAuto, to: nextAuto });
+      }
+    }
+    if (savedSnapshot.scanMode !== scanMode) {
+      diffs.push({
+        label: "Scan mode",
+        from: formatMode(savedSnapshot.scanMode),
+        to: formatMode(scanMode),
+      });
+    }
+    if (savedSnapshot.engines.join(",") !== activeEnginesList.join(",")) {
+      diffs.push({
+        label: "Engines",
+        from: `${savedSnapshot.engines.length} of ${ALL_ENGINE_CATALOG.length} active`,
+        to: `${activeEnginesList.length} of ${ALL_ENGINE_CATALOG.length} active`,
+      });
+    }
+    if (savedSnapshot.failSeverity !== failSeverity) {
+      diffs.push({
+        label: "Severity gate",
+        from: formatFailPolicy(savedSnapshot.failSeverity),
+        to: formatFailPolicy(failSeverity),
+      });
+    }
+    const nextExcludes = normalizeExcludes(pathExcludes);
+    if (savedSnapshot.pathExcludes !== nextExcludes) {
+      diffs.push({
+        label: "Path excludes",
+        from: savedSnapshot.pathExcludes || "None",
+        to: nextExcludes || "None",
+      });
+    }
+    const nextBaseUrl = baseUrl.trim();
+    if (savedSnapshot.baseUrl !== nextBaseUrl) {
+      diffs.push({
+        label: "Live Web URL (DAST)",
+        from: savedSnapshot.baseUrl || "Not configured",
+        to: nextBaseUrl || "Cleared",
+      });
+    }
+    if (
+      savedSnapshot.requireSuppressionApproval !== requireSuppressionApproval ||
+      savedSnapshot.slaCriticalDays !== slaCriticalDays ||
+      savedSnapshot.slaHighDays !== slaHighDays
+    ) {
+      diffs.push({
+        label: "Governance & SLA",
+        from: `${savedSnapshot.requireSuppressionApproval ? "2-person approval" : "Standard"} · ${savedSnapshot.slaCriticalDays}d/${savedSnapshot.slaHighDays}d`,
+        to: `${requireSuppressionApproval ? "2-person approval" : "Standard"} · ${slaCriticalDays}d/${slaHighDays}d`,
+      });
+    }
+    return diffs;
+  }, [
+    savedSnapshot,
+    securityLevel,
+    scanScope,
+    notifyInApp,
+    notifyEmail,
+    autoScan,
+    autoBranch,
+    project,
+    scanMode,
+    activeEnginesList,
+    failSeverity,
+    pathExcludes,
+    baseUrl,
+    requireSuppressionApproval,
+    slaCriticalDays,
+    slaHighDays,
+  ]);
+
+  function resetUncommittedOptions() {
+    if (project) hydrateOptionsFromProject(project);
+    setOptionsSaved(false);
+  }
 
   async function startScan() {
     if (!projectId) return;
@@ -211,23 +428,7 @@ export function UserProjectDetailPage() {
     setBusy(true);
     setError(null);
     try {
-      const selectedEngines = (
-        [
-          "gitleaks",
-          "osv",
-          "semgrep",
-          "trufflehog",
-          "trivy",
-          "bandit",
-          "detect_secrets",
-          "pip_audit",
-          "checkov",
-          "njsscan",
-          "hadolint",
-          "shellcheck",
-        ] as const
-      ).filter((e) => engines[e]);
-      if (!selectedEngines.length) {
+      if (!activeEnginesList.length) {
         setError("Select at least one engine.");
         setBusy(false);
         return;
@@ -238,7 +439,7 @@ export function UserProjectDetailPage() {
         security_level: securityLevel,
         notify_email: notifyEmail,
         notify_in_app: notifyInApp,
-        engines: selectedEngines,
+        engines: activeEnginesList,
         path_excludes: pathExcludes
           .split(/[\n,]+/)
           .map((s) => s.trim())
@@ -278,31 +479,25 @@ export function UserProjectDetailPage() {
     setConfirmOpen(true);
   }
 
-  async function saveAdvanced() {
-    if (!projectId || !project) return;
-    setAdvancedBusy(true);
+  function onAskSaveOptions() {
     setError(null);
-    setAdvancedSaved(false);
+    if (!activeEnginesList.length) {
+      setError("Select at least one engine before saving.");
+      setShowDeepAdvanced(true);
+      return;
+    }
+    setSaveConfirmOpen(true);
+  }
+
+  async function saveOptions() {
+    if (!projectId || !project) return;
+    setOptionsBusy(true);
+    setError(null);
+    setOptionsSaved(false);
     try {
-      const selectedEngines = (
-        [
-          "gitleaks",
-          "osv",
-          "semgrep",
-          "trufflehog",
-          "trivy",
-          "bandit",
-          "detect_secrets",
-          "pip_audit",
-          "checkov",
-          "njsscan",
-          "hadolint",
-          "shellcheck",
-        ] as const
-      ).filter((e) => engines[e]);
-      if (!selectedEngines.length) {
+      if (!activeEnginesList.length) {
         setError("Select at least one engine before saving.");
-        setAdvancedBusy(false);
+        setOptionsBusy(false);
         return;
       }
       const patch: Record<string, unknown> = {
@@ -314,7 +509,7 @@ export function UserProjectDetailPage() {
         notify_email_default: notifyEmail,
         notify_in_app_default: notifyInApp,
         scan_options: {
-          engines: selectedEngines,
+          engines: activeEnginesList,
           path_excludes: pathExcludes
             .split(/[\n,]+/)
             .map((s) => s.trim())
@@ -335,41 +530,15 @@ export function UserProjectDetailPage() {
         body: JSON.stringify(patch),
       });
       setProject(res.project);
-      setBaseUrl(res.project.base_url || "");
-      setRequireSuppressionApproval(Boolean((res.project as Record<string, unknown>).require_suppression_approval));
-      setSlaCriticalDays(Number((res.project as Record<string, unknown>).sla_critical_days ?? 7));
-      setSlaHighDays(Number((res.project as Record<string, unknown>).sla_high_days ?? 14));
-      setAutoScan(!!res.project.auto_scan_on_push);
-      setAutoBranch(res.project.auto_scan_branch || res.project.github_default_branch || "");
-      if (res.project.security_level === "basic" || res.project.security_level === "strict") {
-        setSecurityLevel(res.project.security_level);
-      } else {
-        setSecurityLevel("standard");
-      }
-      const opts = res.project.scan_options;
-      if (opts?.engines) {
-        const enabled = new Set(opts.engines);
-        setEngines({
-          gitleaks: enabled.has("gitleaks"),
-          osv: enabled.has("osv"),
-          semgrep: enabled.has("semgrep"),
-          trufflehog: enabled.has("trufflehog"),
-          trivy: enabled.has("trivy"),
-          bandit: enabled.has("bandit"),
-          detect_secrets: enabled.has("detect_secrets"),
-          pip_audit: enabled.has("pip_audit"),
-          checkov: enabled.has("checkov"),
-          njsscan: enabled.has("njsscan"),
-          hadolint: enabled.has("hadolint"),
-          shellcheck: enabled.has("shellcheck"),
-        });
-      }
-      setAdvancedSaved(true);
-      window.setTimeout(() => setAdvancedSaved(false), 2500);
+      hydrateOptionsFromProject(res.project);
+      setSaveConfirmOpen(false);
+      setOptionsSaved(true);
+      window.setTimeout(() => setOptionsSaved(false), 3000);
     } catch (err) {
       setError((err as Error).message);
+      setSaveConfirmOpen(false);
     } finally {
-      setAdvancedBusy(false);
+      setOptionsBusy(false);
     }
   }
 
@@ -446,197 +615,188 @@ export function UserProjectDetailPage() {
           </div>
         ) : null}
 
-        <section className="np-block rr-row scan-start-block">
-          <div className="rr-meta">
-            <h2 className="rr-title">Start scan</h2>
-            <p className="scan-start-summary">
-              {securityLevel}
-              {" · "}
-              {scanMode === "rules_plus_ai" ? "Rules + AI" : "Rules only"}
-              {" · "}
-              {scanScope === "changed" ? "Changed files" : "Full tree"}
-              {" · "}
-              <code>{scanRef.trim() || defaultBranch}</code>
-              {failSeverity !== "off" ? ` · Fail ≥ ${failSeverity}` : ""}
-              {target.trim() ? (
-                <>
-                  {" · "}
-                  {target.trim()}
-                </>
-              ) : null}
-            </p>
+        <section className="mb-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5 sm:px-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="m-0 text-headline-semibold text-text-primary">Launch security scan</h2>
+              {optionsSaved && (
+                <Chip variant="bold" color="lime">
+                  Options saved
+                </Chip>
+              )}
+              {pendingChanges.length > 0 && (
+                <Chip variant="bold" color="yellow">
+                  {pendingChanges.length} unsaved change{pendingChanges.length === 1 ? "" : "s"}
+                </Chip>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Chip variant="caption" color="neutral">
+                {formatDepth(securityLevel)}
+              </Chip>
+              <Chip variant="caption" color="blue">
+                {formatMode(scanMode)}
+              </Chip>
+              <Chip variant="caption" color="neutral">
+                {formatScope(scanScope)}
+              </Chip>
+              <Chip variant="caption" color="neutral">
+                <span className="inline-flex items-center gap-1 font-mono">
+                  <RiGitBranchLine className="size-3" aria-hidden />
+                  {scanRef.trim() || defaultBranch}
+                </span>
+              </Chip>
+              <Chip variant="caption" color="neutral">
+                {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} engines
+              </Chip>
+              {autoScan && (
+                <Chip variant="caption" color="lime">
+                  Auto-scan · {autoBranch || defaultBranch}
+                </Chip>
+              )}
+              {failSeverity !== "off" && (
+                <Chip variant="caption" color="orange">
+                  Fail ≥ {failSeverity}
+                </Chip>
+              )}
+            </div>
           </div>
-          <div className="rr-controls">
-            <form className="scan-actions" onSubmit={onAskScan}>
-              <button className="btn" type="submit" disabled={busy || ghNeedsReauth}>
-                {busy ? "Starting…" : "Scan now"}
-              </button>
-              <button
-                type="button"
-                className="btn ghost"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((v) => !v)}
-              >
-                {showAdvanced ? "Hide advanced" : "Advanced"}
-              </button>
-            </form>
-          </div>
+
+          <form className="flex shrink-0 flex-wrap items-center gap-2" onSubmit={onAskScan}>
+            <BuiButton
+              type="button"
+              variant="secondary"
+              leadingIcon={RiEqualizerLine}
+              aria-expanded={showOptions}
+              onClick={() => setShowOptions((v) => !v)}
+            >
+              {showOptions ? "Hide options" : "Edit options"}
+            </BuiButton>
+            <BuiButton type="submit" variant="primary" leadingIcon={RiPlayFill} disabled={busy || ghNeedsReauth}>
+              {busy ? "Starting…" : "Scan now"}
+            </BuiButton>
+          </form>
         </section>
 
-        {showAdvanced ? (
-          <>
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Scan depth</h2>
-                <p>Controls Semgrep rule packs (Basic faster, Strict deepest).</p>
-              </div>
-              <div className="rr-controls">
-                <div className="np-choice-row" role="radiogroup" aria-label="Scan depth">
-                  {(["basic", "standard", "strict"] as const).map((level) => (
-                    <label key={level} className={`np-choice ${securityLevel === level ? "is-selected" : ""}`}>
-                      <input
-                        type="radio"
-                        name="security-level"
-                        checked={securityLevel === level}
-                        onChange={() => setSecurityLevel(level)}
-                      />
-                      <span>
-                        <strong>{level[0].toUpperCase() + level.slice(1)}</strong>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Engines</h2>
-                <p>
-                  Core engines on by default. Deep modules add coverage and time — enable when you want
-                  the fullest pass. At least one required.
+        {showOptions ? (
+          <section
+            aria-label="Project and scan options"
+            className="mb-4 overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default shadow-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-4 py-3">
+              <div className="flex flex-col gap-0.5">
+                <h2 className="m-0 text-body-semibold text-text-primary">Scan &amp; project options</h2>
+                <p className="m-0 text-caption-1-regular text-text-secondary">
+                  Configure core scan defaults below, or expand advanced engines and policies.
                 </p>
               </div>
-              <div className="rr-controls">
-                <div className="np-check-row">
-                  {(
-                    [
-                      ["gitleaks", "Secrets (Gitleaks)"],
-                      ["osv", "Dependencies (OSV)"],
-                      ["semgrep", "Code (Semgrep)"],
-                      ["trufflehog", "Deep secrets (TruffleHog)"],
-                      ["detect_secrets", "Entropy secrets (detect-secrets)"],
-                      ["trivy", "Deep SCA (Trivy)"],
-                      ["pip_audit", "Python pkgs (pip-audit)"],
-                      ["checkov", "IaC (Checkov)"],
-                      ["bandit", "Python SAST (Bandit)"],
-                      ["njsscan", "Node SAST (njsscan)"],
-                      ["hadolint", "Dockerfile (Hadolint)"],
-                      ["shellcheck", "Shell (ShellCheck)"],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <label className="np-check" key={key}>
-                      <input
-                        type="checkbox"
-                        checked={engines[key]}
-                        onChange={(e) => setEngines((v) => ({ ...v, [key]: e.target.checked }))}
-                      />
-                      <span>{label}</span>
+              <div className="flex items-center gap-2">
+                {pendingChanges.length > 0 && (
+                  <Chip variant="caption" color="blue">
+                    {pendingChanges.length} modified
+                  </Chip>
+                )}
+                <button
+                  type="button"
+                  aria-label="Close options"
+                  onClick={() => setShowOptions(false)}
+                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-text-secondary hover:text-text-primary"
+                >
+                  <RiCloseLine className="size-4" aria-hidden />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3.5 p-4">
+              {/* Primary / Important Options Grid */}
+              <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+                {/* 1. Scan depth */}
+                <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-body-medium text-text-primary">Scan depth</span>
+                    <span className="text-caption-1-regular text-text-tertiary">Rule pack coverage</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Scan depth">
+                    {(
+                      [
+                        { id: "basic", label: "Basic", hint: "Fast pass" },
+                        { id: "standard", label: "Standard", hint: "Balanced" },
+                        { id: "strict", label: "Strict", hint: "Deepest" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = securityLevel === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setSecurityLevel(opt.id)}
+                          className={cx(
+                            "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                            active
+                              ? "border-accent-500 bg-accent-50/40 text-text-primary shadow-xs dark:bg-accent-950/25"
+                              : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover hover:text-text-primary",
+                          )}
+                        >
+                          <span className="text-body-medium text-text-primary">{opt.label}</span>
+                          <span className="text-caption-1-regular text-text-tertiary">{opt.hint}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Scope */}
+                <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-body-medium text-text-primary">Scan scope</span>
+                    <span className="text-caption-1-regular text-text-tertiary">Files analyzed</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Scan scope">
+                    {(
+                      [
+                        { id: "full", label: "Full repository", hint: "Entire codebase at ref" },
+                        { id: "changed", label: "Changed files only", hint: "Faster diff-scoped pass" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = scanScope === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setScanScope(opt.id)}
+                          className={cx(
+                            "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                            active
+                              ? "border-accent-500 bg-accent-50/40 text-text-primary shadow-xs dark:bg-accent-950/25"
+                              : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover hover:text-text-primary",
+                          )}
+                        >
+                          <span className="text-body-medium text-text-primary">{opt.label}</span>
+                          <span className="text-caption-1-regular text-text-tertiary">{opt.hint}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Branch or tag */}
+                <div className="flex flex-col justify-between gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="scan-ref-select" className="text-body-medium text-text-primary">
+                      Branch or tag
                     </label>
-                  ))}
-                </div>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Scan mode</h2>
-                <p>Rules only runs selected engines. Rules + AI adds OpenRouter code review and a Groq final report.</p>
-              </div>
-              <div className="rr-controls">
-                <div className="np-choice-row" role="radiogroup" aria-label="Scan mode">
-                  <label className={`np-choice ${scanMode === "rules_only" ? "is-selected" : ""}`}>
-                    <input
-                      type="radio"
-                      name="scan-mode"
-                      checked={scanMode === "rules_only"}
-                      onChange={() => setScanMode("rules_only")}
-                    />
-                    <span>
-                      <strong>Rules only</strong>
-                      <span className="np-check-sub">Engines only</span>
-                    </span>
-                  </label>
-                  <label className={`np-choice ${scanMode === "rules_plus_ai" ? "is-selected" : ""}`}>
-                    <input
-                      type="radio"
-                      name="scan-mode"
-                      checked={scanMode === "rules_plus_ai"}
-                      onChange={() => setScanMode("rules_plus_ai")}
-                    />
-                    <span>
-                      <strong>Rules + AI</strong>
-                      <span className="np-check-sub">OpenRouter review + Groq report</span>
-                    </span>
-                  </label>
-                </div>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Path excludes</h2>
-                <p>One pattern per line (e.g. node_modules/**). Applied to SAST / AI review.</p>
-              </div>
-              <div className="rr-controls">
-                <label className="np-field">
-                  <span className="sr-only">Path excludes</span>
-                  <textarea
-                    className="np-input np-textarea"
-                    rows={3}
-                    value={pathExcludes}
-                    onChange={(e) => setPathExcludes(e.target.value)}
-                    placeholder={"node_modules/**\nvendor/**"}
-                  />
-                </label>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Severity policy</h2>
-                <p>Mark the scan failed if any open finding meets or exceeds this severity.</p>
-              </div>
-              <div className="rr-controls">
-                <label className="np-field">
-                  <span className="sr-only">Fail severity</span>
+                    <span className="text-caption-1-regular text-text-tertiary">Used for next scan</span>
+                  </div>
                   <select
-                    className="np-input"
-                    value={failSeverity}
-                    onChange={(e) => setFailSeverity(e.target.value as typeof failSeverity)}
-                  >
-                    <option value="off">Off</option>
-                    <option value="critical">Fail if ≥ critical</option>
-                    <option value="high">Fail if ≥ high</option>
-                    <option value="medium">Fail if ≥ medium</option>
-                  </select>
-                </label>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Branch or tag</h2>
-                <p>Applies to the next Scan now — not a project default.</p>
-              </div>
-              <div className="rr-controls">
-                <label className="np-field">
-                  <span className="sr-only">Branch or tag</span>
-                  <select
-                    className="np-input"
+                    id="scan-ref-select"
                     value={scanRef || defaultBranch}
                     disabled={refsLoading}
                     onChange={(e) => setScanRef(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                   >
                     <option value={defaultBranch}>{defaultBranch} (default)</option>
                     {gitRefs
@@ -647,241 +807,480 @@ export function UserProjectDetailPage() {
                         </option>
                       ))}
                   </select>
-                </label>
-              </div>
-            </section>
+                </div>
 
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Scope</h2>
-                <p>Full tree or only files changed vs the default branch.</p>
-              </div>
-              <div className="rr-controls">
-                <div className="np-choice-row" role="radiogroup" aria-label="Scan scope">
-                  <label className={`np-choice ${scanScope === "full" ? "is-selected" : ""}`}>
-                    <input
-                      type="radio"
-                      name="scan-scope"
-                      checked={scanScope === "full"}
-                      onChange={() => setScanScope("full")}
-                    />
-                    <span>
-                      <strong>Full repository</strong>
-                      <span className="np-check-sub">Entire tree at the selected ref</span>
+                {/* 4. Notifications */}
+                <div className="flex flex-col justify-between gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-body-medium text-text-primary">
+                      <RiNotification3Line className="size-3.5 text-text-tertiary" aria-hidden />
+                      Notify when finished
                     </span>
-                  </label>
-                  <label className={`np-choice ${scanScope === "changed" ? "is-selected" : ""}`}>
-                    <input
-                      type="radio"
-                      name="scan-scope"
-                      checked={scanScope === "changed"}
-                      onChange={() => setScanScope("changed")}
-                    />
-                    <span>
-                      <strong>Changed files only</strong>
-                      <span className="np-check-sub">Faster diff-scoped pass</span>
-                    </span>
-                  </label>
+                    <span className="text-caption-1-regular text-text-tertiary">Delivery channels</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { key: "inapp", label: "In-app alerts", checked: notifyInApp, toggle: () => setNotifyInApp((v) => !v) },
+                      { key: "email", label: "Email summary", checked: notifyEmail, toggle: () => setNotifyEmail((v) => !v) },
+                    ].map((ch) => (
+                      <button
+                        key={ch.key}
+                        type="button"
+                        role="switch"
+                        aria-checked={ch.checked}
+                        onClick={ch.toggle}
+                        className={cx(
+                          "flex cursor-pointer items-center justify-between rounded-lg border px-2.5 py-2 text-body-2-medium transition-all",
+                          ch.checked
+                            ? "border-accent-500 bg-accent-50/40 text-text-primary dark:bg-accent-950/25"
+                            : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover",
+                        )}
+                      >
+                        <span>{ch.label}</span>
+                        <span
+                          className={cx(
+                            "flex size-4 items-center justify-center rounded border",
+                            ch.checked
+                              ? "border-accent-500 bg-accent-500 text-white"
+                              : "border-border-button-default bg-background-primary-default text-transparent",
+                          )}
+                        >
+                          <RiCheckLine className="size-3" aria-hidden />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </section>
 
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Target override</h2>
-                <p>Leave blank to scan the linked repository.</p>
+                {/* 5. Auto-scan on push */}
+                {project.github_repo_full_name ? (
+                  <div className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-background-primary-default p-3.5 lg:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-body-medium text-text-primary">Auto-scan on push</span>
+                        <span className="text-caption-1-regular text-text-tertiary">
+                          Automatically trigger webhook scans when commits land on the watched branch.
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoScan}
+                          disabled={ghNeedsReauth}
+                          onClick={() => setAutoScan((v) => !v)}
+                          className={cx(
+                            "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-body-2-medium transition-all disabled:cursor-not-allowed disabled:opacity-50",
+                            autoScan
+                              ? "border-accent-500 bg-accent-50/40 text-text-primary dark:bg-accent-950/25"
+                              : "border-separator-border bg-background-secondary-default/60 text-text-secondary hover:border-border-button-hover",
+                          )}
+                        >
+                          <span
+                            className={cx(
+                              "flex size-4 items-center justify-center rounded border",
+                              autoScan
+                                ? "border-accent-500 bg-accent-500 text-white"
+                                : "border-border-button-default bg-background-primary-default text-transparent",
+                            )}
+                          >
+                            <RiCheckLine className="size-3" aria-hidden />
+                          </span>
+                          <span>{autoScan ? "Enabled" : "Off"}</span>
+                        </button>
+                        <select
+                          aria-label="Watched branch"
+                          value={autoBranch || defaultBranch}
+                          disabled={!autoScan || ghNeedsReauth || refsLoading}
+                          onChange={(e) => setAutoBranch(e.target.value)}
+                          className="h-8 min-w-[160px] rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-2-medium text-text-primary outline-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        >
+                          <option value={defaultBranch}>{defaultBranch} (default)</option>
+                          {branchOptions
+                            .filter((r) => r.name !== defaultBranch)
+                            .map((r) => (
+                              <option key={`auto:${r.name}`} value={r.name}>
+                                {r.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-              <div className="rr-controls">
-                <label className="np-field">
-                  <span className="sr-only">Target</span>
-                  <input
-                    className="np-input"
-                    value={target}
-                    onChange={(e) => setTarget(e.target.value)}
-                    placeholder={project.github_repo_full_name || "Optional path or URL"}
-                    maxLength={512}
-                  />
-                </label>
-              </div>
-            </section>
 
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Live Web Application URL (DAST Target)</h2>
-                <p>Configures automated non-destructive web application vulnerability probes.</p>
-              </div>
-              <div className="rr-controls">
-                <label className="np-field">
-                  <span className="sr-only">Live Web Application URL</span>
-                  <input
-                    className="np-input"
-                    type="url"
-                    placeholder="https://app.example.com"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                  />
-                </label>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Governance &amp; SLA Policy</h2>
-                <p>Two-person approval and finding SLA thresholds.</p>
-              </div>
-              <div className="rr-controls">
-                <label className="np-check" style={{ marginBottom: 10 }}>
-                  <input
-                    type="checkbox"
-                    checked={requireSuppressionApproval}
-                    onChange={(e) => setRequireSuppressionApproval(e.target.checked)}
-                  />
-                  <span>
-                    <strong>Require two-person suppression approval</strong>
-                    <span className="np-check-sub">Lead review required for false-positive / risk-acceptance</span>
-                  </span>
-                </label>
-                <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
-                  <label className="np-field" style={{ flex: 1 }}>
-                    <span className="muted small">Critical SLA (days)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={90}
-                      className="np-input"
-                      value={slaCriticalDays}
-                      onChange={(e) => setSlaCriticalDays(Number(e.target.value))}
-                    />
-                  </label>
-                  <label className="np-field" style={{ flex: 1 }}>
-                    <span className="muted small">High SLA (days)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={180}
-                      className="np-input"
-                      value={slaHighDays}
-                      onChange={(e) => setSlaHighDays(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Notify when finished</h2>
-                <p>Choose how you hear about scan completion.</p>
-              </div>
-              <div className="rr-controls">
-                <div className="np-check-row">
-                  <label className="np-check">
-                    <input
-                      type="checkbox"
-                      checked={notifyInApp}
-                      onChange={(e) => setNotifyInApp(e.target.checked)}
-                    />
-                    <span>In-app</span>
-                  </label>
-                  <label className="np-check">
-                    <input
-                      type="checkbox"
-                      checked={notifyEmail}
-                      onChange={(e) => setNotifyEmail(e.target.checked)}
-                    />
-                    <span>Email</span>
-                  </label>
-                </div>
-              </div>
-            </section>
-
-            {project.github_repo_full_name ? (
-              <section className="np-block rr-row">
-                <div className="rr-meta">
-                  <h2 className="rr-title">Auto-scan on push</h2>
-                  <p>Webhook scans when commits land on the watched branch.</p>
-                </div>
-                <div className="rr-controls">
-                  <label className="np-check">
-                    <input
-                      type="checkbox"
-                      checked={autoScan}
-                      disabled={ghNeedsReauth}
-                      onChange={(e) => setAutoScan(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Enable auto-scan</strong>
-                      <span className="np-check-sub">Included when you save advanced settings below</span>
-                    </span>
-                  </label>
-                  <label className={`np-field ${autoScan ? "" : "is-dimmed"}`}>
-                    <span>Watched branch</span>
-                    <select
-                      className="np-input"
-                      value={autoBranch || defaultBranch}
-                      disabled={!autoScan || ghNeedsReauth || refsLoading}
-                      onChange={(e) => setAutoBranch(e.target.value)}
-                    >
-                      <option value={defaultBranch}>{defaultBranch} (default)</option>
-                      {branchOptions
-                        .filter((r) => r.name !== defaultBranch)
-                        .map((r) => (
-                          <option key={`auto:${r.name}`} value={r.name}>
-                            {r.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                </div>
-              </section>
-            ) : null}
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title">Save</h2>
-              </div>
-              <div className="rr-controls">
-                <div className="np-advanced-foot">
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={advancedBusy}
-                    onClick={() => void saveAdvanced()}
-                  >
-                    {advancedBusy ? "Saving…" : advancedSaved ? "Saved" : "Save advanced settings"}
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            <section className="np-block rr-row">
-              <div className="rr-meta">
-                <h2 className="rr-title text-text-destructive">Danger zone</h2>
-                <p className="rr-desc">Permanently remove this project and all associated scan history.</p>
-              </div>
-              <div className="rr-controls">
+              {/* Hidden Tier 2: Collapsible Advanced options */}
+              <div className="rounded-xl border border-separator-border bg-background-primary-default overflow-hidden">
                 <button
                   type="button"
-                  className="btn ghost danger"
-                  onClick={async () => {
-                    if (!project) return;
-                    if (!confirm(`Delete project "${project.name}" and all its scans? This cannot be undone.`)) {
-                      return;
-                    }
-                    try {
-                      await api(`/workspace/projects/${project.id}`, { method: "DELETE" });
-                      navigate("/user/projects");
-                    } catch (err) {
-                      setError((err as Error).message);
-                    }
+                  aria-expanded={showDeepAdvanced}
+                  onClick={() => setShowDeepAdvanced((v) => !v)}
+                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-start transition-colors hover:bg-background-primary-hover/60"
+                >
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-body-medium text-text-primary">Advanced options</span>
+                    <span className="text-caption-1-regular text-text-tertiary">
+                      Scan mode ({formatMode(scanMode)}), engines ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} active), excludes, severity gate, DAST &amp; SLA
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Chip variant="caption" color="blue">
+                      {formatMode(scanMode)}
+                    </Chip>
+                    <Chip variant="caption" color="neutral">
+                      {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} engines
+                    </Chip>
+                    <RiArrowDownSLine
+                      className={cx(
+                        "size-4 text-text-secondary transition-transform duration-200",
+                        showDeepAdvanced && "rotate-180",
+                      )}
+                      aria-hidden
+                    />
+                  </div>
+                </button>
+
+                {showDeepAdvanced ? (
+                  <div className="flex flex-col gap-4 border-t border-separator-border p-3.5 sm:p-4">
+                    {/* Scan mode */}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-body-medium text-text-primary">Scan mode</span>
+                        <span className="text-caption-1-regular text-text-tertiary">
+                          AI triage &amp; executive summary active by default
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Scan mode">
+                        {[
+                          {
+                            id: "rules_plus_ai" as const,
+                            label: "Rules + AI",
+                            hint: "Selected engines + OpenRouter review & Groq report",
+                          },
+                          {
+                            id: "rules_only" as const,
+                            label: "Rules only",
+                            hint: "Static/SCA/Secrets engines without LLM analysis",
+                          },
+                        ].map((m) => {
+                          const active = scanMode === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => setScanMode(m.id)}
+                              className={cx(
+                                "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-start transition-all",
+                                active
+                                  ? "border-accent-500 bg-accent-50/40 text-text-primary shadow-xs dark:bg-accent-950/25"
+                                  : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover hover:text-text-primary",
+                              )}
+                            >
+                              <span className="text-body-medium text-text-primary">{m.label}</span>
+                              <span className="text-caption-1-regular text-text-tertiary">{m.hint}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Engines */}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-body-medium text-text-primary">
+                          Security engines ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length})
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEngines(buildEnginesMap())}
+                            className="cursor-pointer rounded-md border border-border-button-default bg-background-secondary-default px-2 py-0.5 text-caption-1-medium text-text-primary hover:bg-background-primary-hover"
+                          >
+                            Select all
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEngines(buildEnginesMap(CORE_ENGINE_KEYS))}
+                            className="cursor-pointer rounded-md border border-border-button-default bg-background-secondary-default px-2 py-0.5 text-caption-1-medium text-text-secondary hover:text-text-primary"
+                          >
+                            Core only (3)
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
+                        {ALL_ENGINE_CATALOG.map((item) => {
+                          const checked = engines[item.key];
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              role="checkbox"
+                              aria-checked={checked}
+                              onClick={() => setEngines((v) => ({ ...v, [item.key]: !v[item.key] }))}
+                              className={cx(
+                                "flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-start transition-colors",
+                                checked
+                                  ? "border-accent-500/70 bg-accent-50/35 text-text-primary dark:bg-accent-950/20"
+                                  : "border-separator-border bg-background-secondary-default/45 text-text-tertiary hover:border-border-button-hover hover:text-text-secondary",
+                              )}
+                            >
+                              <span className="min-w-0 truncate">
+                                <span className="block truncate text-body-2-medium text-text-primary">{item.label}</span>
+                                <span className="block truncate text-caption-2-regular text-text-tertiary">{item.category}</span>
+                              </span>
+                              <span
+                                className={cx(
+                                  "flex size-4 shrink-0 items-center justify-center rounded border",
+                                  checked
+                                    ? "border-accent-500 bg-accent-500 text-white"
+                                    : "border-border-button-default bg-background-primary-default text-transparent",
+                                )}
+                              >
+                                <RiCheckLine className="size-3" aria-hidden />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Excludes, Severity Gate, Target, DAST */}
+                    <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-body-2-medium text-text-primary">Severity gate policy</span>
+                        <select
+                          value={failSeverity}
+                          onChange={(e) => setFailSeverity(e.target.value as typeof failSeverity)}
+                          className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        >
+                          <option value="off">Off (always report)</option>
+                          <option value="critical">Fail if ≥ critical</option>
+                          <option value="high">Fail if ≥ high</option>
+                          <option value="medium">Fail if ≥ medium</option>
+                        </select>
+                      </label>
+
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-body-2-medium text-text-primary">Target override (next scan)</span>
+                        <input
+                          value={target}
+                          onChange={(e) => setTarget(e.target.value)}
+                          placeholder={project.github_repo_full_name || "Optional path or URL"}
+                          maxLength={512}
+                          className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-body-2-medium text-text-primary">Live Web Application URL (DAST Target)</span>
+                        <input
+                          type="url"
+                          placeholder="https://app.example.com"
+                          value={baseUrl}
+                          onChange={(e) => setBaseUrl(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-body-2-medium text-text-primary">Path excludes (one per line)</span>
+                        <textarea
+                          rows={2}
+                          value={pathExcludes}
+                          onChange={(e) => setPathExcludes(e.target.value)}
+                          placeholder={"node_modules/**\nvendor/**"}
+                          className="w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 py-1.5 font-mono text-caption-1-regular text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Governance & SLA Policy */}
+                    <div className="flex flex-col gap-2.5 rounded-lg border border-separator-border bg-background-secondary-default/45 p-3">
+                      <span className="inline-flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+                        <RiShieldCheckLine className="size-4 text-accent-500" aria-hidden />
+                        Governance &amp; SLA Policy
+                      </span>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+                        <label className="flex cursor-pointer items-center gap-2 text-body-2-regular text-text-primary">
+                          <input
+                            type="checkbox"
+                            checked={requireSuppressionApproval}
+                            onChange={(e) => setRequireSuppressionApproval(e.target.checked)}
+                            className="size-4 accent-accent-600"
+                          />
+                          <span>Require two-person suppression approval</span>
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-caption-1-medium text-text-secondary">Critical SLA (days)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={90}
+                            value={slaCriticalDays}
+                            onChange={(e) => setSlaCriticalDays(Number(e.target.value))}
+                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-caption-1-medium text-text-secondary">High SLA (days)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={180}
+                            value={slaHighDays}
+                            onChange={(e) => setSlaHighDays(Number(e.target.value))}
+                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Danger zone */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-rose-background bg-status-rose-background/25 px-3 py-2.5">
+                      <div className="flex flex-col">
+                        <span className="text-body-2-semibold text-text-error-primary">Danger zone</span>
+                        <span className="text-caption-1-regular text-text-secondary">
+                          Permanently delete this project and its full scan history.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-error-default bg-background-primary-default px-3 text-body-2-medium text-text-error-primary hover:bg-background-tertiary-error"
+                        onClick={async () => {
+                          if (!project) return;
+                          if (!confirm(`Delete project "${project.name}" and all its scans? This cannot be undone.`)) {
+                            return;
+                          }
+                          try {
+                            await api(`/workspace/projects/${project.id}`, { method: "DELETE" });
+                            navigate("/user/projects");
+                          } catch (err) {
+                            setError((err as Error).message);
+                          }
+                        }}
+                      >
+                        <RiDeleteBinLine className="size-3.5" aria-hidden />
+                        Delete project
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Footer Save / Cancel Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border bg-background-primary-default/70 px-4 py-2.5">
+              <span className="text-caption-1-regular text-text-secondary">
+                {pendingChanges.length > 0
+                  ? `${pendingChanges.length} setting${pendingChanges.length === 1 ? "" : "s"} modified — review before saving.`
+                  : "All options match your saved project configuration."}
+              </span>
+              <div className="flex items-center gap-2">
+                <BuiButton
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  onClick={() => {
+                    resetUncommittedOptions();
+                    setShowOptions(false);
                   }}
                 >
-                  Delete project
-                </button>
+                  Cancel
+                </BuiButton>
+                <BuiButton
+                  type="button"
+                  variant="primary"
+                  size="small"
+                  disabled={optionsBusy}
+                  onClick={onAskSaveOptions}
+                >
+                  {optionsBusy ? "Saving…" : "Save changes"}
+                </BuiButton>
               </div>
-            </section>
-          </>
+            </div>
+          </section>
         ) : null}
+
+        {saveConfirmOpen
+          ? createPortal(
+              <div className="modal-root" role="presentation">
+                <button
+                  type="button"
+                  className="modal-backdrop"
+                  aria-label="Close confirmation dialog"
+                  onClick={() => setSaveConfirmOpen(false)}
+                />
+                <div className="modal-panel !max-w-[520px]" role="dialog" aria-modal="true" aria-labelledby="save-options-title">
+                  <div className="modal-head">
+                    <div>
+                      <p className="modal-kicker">Project options</p>
+                      <h2 id="save-options-title">Confirm option changes?</h2>
+                    </div>
+                    <button
+                      type="button"
+                      className="modal-close"
+                      aria-label="Close"
+                      onClick={() => setSaveConfirmOpen(false)}
+                    >
+                      <RiCloseLine className="size-4" aria-hidden />
+                    </button>
+                  </div>
+                  <div className="flex flex-col gap-3 py-2">
+                    {pendingChanges.length === 0 ? (
+                      <p className="m-0 rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2.5 text-body-2-regular text-text-secondary">
+                        No fields differ from your current saved configuration. Saving will re-apply these project defaults.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-2.5">
+                        {pendingChanges.map((diff) => (
+                          <div
+                            key={diff.label}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background-primary-default px-2.5 py-2 text-body-2-regular"
+                          >
+                            <span className="font-medium text-text-primary">{diff.label}</span>
+                            <span className="inline-flex flex-wrap items-center gap-1.5 text-caption-1-medium">
+                              <span className="rounded bg-background-tertiary-default px-1.5 py-0.5 text-text-tertiary line-through">
+                                {diff.from}
+                              </span>
+                              <RiArrowRightLine className="size-3.5 text-accent-500" aria-hidden />
+                              <span className="rounded bg-status-blue-background px-1.5 py-0.5 text-status-blue-text">
+                                {diff.to}
+                              </span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <p className="m-0 text-caption-1-regular text-text-tertiary">
+                      Active defaults: {formatDepth(securityLevel)} depth · {formatScope(scanScope)} · {formatMode(scanMode)} · {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} engines.
+                    </p>
+                  </div>
+                  <div className="modal-actions">
+                    <BuiButton
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setSaveConfirmOpen(false)}
+                      disabled={optionsBusy}
+                    >
+                      Cancel
+                    </BuiButton>
+                    <BuiButton
+                      type="button"
+                      variant="primary"
+                      onClick={() => void saveOptions()}
+                      disabled={optionsBusy}
+                    >
+                      {optionsBusy ? "Saving…" : "Confirm & save"}
+                    </BuiButton>
+                  </div>
+                </div>
+              </div>,
+              document.body,
+            )
+          : null}
 
         {confirmOpen
           ? createPortal(
@@ -904,14 +1303,11 @@ export function UserProjectDetailPage() {
                       aria-label="Close"
                       onClick={() => setConfirmOpen(false)}
                     >
-                      <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M18 6 6 18M6 6l12 12" />
-                      </svg>
+                      <RiCloseLine className="size-4" aria-hidden />
                     </button>
                   </div>
                   <p className="modal-copy">
-                    Run {scanMode === "rules_plus_ai" ? "rules + AI" : "rules-only"} (
-                    {scanScope === "changed" ? "changed files" : "full tree"}) on{" "}
+                    Run {formatMode(scanMode)} ({scanScope === "changed" ? "changed files" : "full tree"} · {activeEnginesList.length} engines) on{" "}
                     <strong>{target.trim() || project.github_repo_full_name || "the project target"}</strong>
                     {scanRef.trim() ? (
                       <>

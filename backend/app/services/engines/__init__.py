@@ -37,7 +37,7 @@ ALL_ENGINES = (
     "hadolint",
     "shellcheck",
 )
-DEFAULT_ENGINES = ("gitleaks", "osv", "semgrep")
+DEFAULT_ENGINES = ALL_ENGINES
 
 __all__ = [
     "ALL_ENGINES",
