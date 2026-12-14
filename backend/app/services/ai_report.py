@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 _MAX_FINDINGS = 40
-_TIMEOUT = 90.0
+_TIMEOUT = 52.0
 _SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
 
@@ -208,10 +208,21 @@ def generate_final_report(
                         {"role": "user", "content": user_msg},
                     ],
                 }
+                if provider_name == "openrouter":
+                    body_json["reasoning"] = {"effort": "low"}
                 resp = client.post(endpoint_url, headers=headers, json=body_json)
-                if resp.status_code == 400 and "response_format" in (resp.text or "").lower():
-                    fallback_json = {k: v for k, v in body_json.items() if k != "response_format"}
-                    resp = client.post(endpoint_url, headers=headers, json=fallback_json)
+                if resp.status_code == 400:
+                    err_low = (resp.text or "").lower()
+                    retry_json = dict(body_json)
+                    changed = False
+                    if "response_format" in err_low and "response_format" in retry_json:
+                        retry_json.pop("response_format", None)
+                        changed = True
+                    if "reasoning" in err_low and "reasoning" in retry_json:
+                        retry_json.pop("reasoning", None)
+                        changed = True
+                    if changed:
+                        resp = client.post(endpoint_url, headers=headers, json=retry_json)
                 if resp.status_code >= 400:
                     last_status = "failed_http"
                     last_code = resp.status_code

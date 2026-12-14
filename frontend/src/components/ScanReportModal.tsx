@@ -30,6 +30,7 @@ import {
   BuiPageHeader,
   BuiRingChartCard,
   BuiStatRow,
+  ProjectEmblem,
   type BuiStatItem,
   type FlowFunnelStage,
   type RingSegment,
@@ -121,6 +122,12 @@ function shareCaption(scan: Scan, projectName?: string) {
   const name = projectName || scan.project_name || scan.target;
   const version = shortCommit(scan.commit_short, scan.commit_sha);
   return version ? `${name} · ${version}` : name;
+}
+
+function formatAuthorName(author?: string | null): string | null {
+  if (!author) return null;
+  const cleaned = author.replace(/\s*<[^>]*>/g, "").trim();
+  return cleaned || author.trim() || null;
 }
 
 function extractAiPreview(md: string): string {
@@ -667,6 +674,7 @@ export function ScanReportModal({
   const caption = shareCaption(scan, projectName);
   const resolvedProjectName = projectName || scan.project_name || "Scan report";
   const commitDisplay = shortCommit(scan.commit_short, scan.commit_sha);
+  const authorDisplay = formatAuthorName(scan.commit_author);
   const commitHref = commitDisplay ? githubCommitUrl(githubRepoFullName, scan.commit_sha || commitDisplay) : null;
   const blobHref = selected
     ? githubBlobUrl(githubRepoFullName, scan.commit_sha || scan.commit_short, selected.file_path, selected.line_start)
@@ -895,7 +903,7 @@ export function ScanReportModal({
   );
 
   const reportContent = (
-    <div className="flex w-full flex-col gap-3.5">
+    <div className="flex w-full flex-col gap-5">
       <BuiPageHeader
         breadcrumbs={
           variant === "page"
@@ -906,8 +914,8 @@ export function ScanReportModal({
               ]
             : undefined
         }
-        title={
-          <span className="inline-flex flex-wrap items-center gap-3">
+        leading={
+          <div className="flex items-center gap-2.5">
             {variant === "modal" && (
               <BuiButton
                 type="button"
@@ -919,12 +927,11 @@ export function ScanReportModal({
                 Close
               </BuiButton>
             )}
-            <span
-              aria-hidden="true"
-              className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-body-semibold text-white shadow-xs"
-            >
-              {resolvedProjectName.slice(0, 1).toUpperCase()}
-            </span>
+            <ProjectEmblem name={resolvedProjectName} size="lg" />
+          </div>
+        }
+        title={
+          <>
             <span id="scan-report-title">{resolvedProjectName}</span>
             {scan.status !== "completed" && scan.status !== "succeeded" && (
               <StatusDot tone={scanStatusTone(scan.status)} label={scan.status.toLowerCase()} />
@@ -934,15 +941,16 @@ export function ScanReportModal({
                 Policy failed ≥ {scan.summary.fail_severity}
               </Chip>
             )}
-          </span>
+          </>
         }
         subtitle={
-          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span>{scan.target}</span>
-            <span>· {scanTriggerLabel(scan)}</span>
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-medium text-text-primary/85">{scan.target}</span>
+            <span aria-hidden className="text-text-tertiary">·</span>
+            <span>{scanTriggerLabel(scan)}</span>
             {commitDisplay && (
               <>
-                <span>·</span>
+                <span aria-hidden className="text-text-tertiary">·</span>
                 <span className="inline-flex items-center gap-1">
                   <RiGitCommitLine className="size-3.5 text-text-tertiary" aria-hidden />
                   {commitHref ? (
@@ -950,13 +958,22 @@ export function ScanReportModal({
                       {commitDisplay}
                     </a>
                   ) : (
-                    <code className="font-mono">{commitDisplay}</code>
+                    <code className="font-mono text-text-primary/85">{commitDisplay}</code>
                   )}
                 </span>
               </>
             )}
-            {scan.commit_message && <span className="max-w-[52ch] truncate">— {scan.commit_message}</span>}
-            {scan.commit_author && <span className="text-text-tertiary">({scan.commit_author})</span>}
+            {scan.commit_message && (
+              <span className="max-w-[44ch] truncate text-text-secondary" title={scan.commit_message}>
+                — {scan.commit_message}
+              </span>
+            )}
+            {authorDisplay && (
+              <>
+                <span aria-hidden className="text-text-tertiary">·</span>
+                <span className="text-text-tertiary">{authorDisplay}</span>
+              </>
+            )}
           </span>
         }
         actions={

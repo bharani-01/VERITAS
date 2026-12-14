@@ -17,8 +17,40 @@ export type BreadcrumbItem = {
   icon?: IconComponent;
 };
 
+export function ProjectEmblem({
+  name,
+  size = "md",
+  className,
+}: {
+  name: string;
+  size?: "sm" | "md" | "lg";
+  className?: string;
+}) {
+  const initial = (name.trim() || "P").slice(0, 1).toUpperCase();
+  const sizing =
+    size === "sm"
+      ? "size-7 rounded-lg text-caption-1-semibold"
+      : size === "lg"
+        ? "size-11 rounded-xl text-[1.125rem] font-semibold tracking-[-0.02em]"
+        : "size-9 rounded-xl text-body-semibold";
+
+  return (
+    <span
+      aria-hidden="true"
+      className={cx(
+        "relative inline-flex shrink-0 items-center justify-center border border-accent-500/25 bg-accent-500/12 text-accent-600 shadow-2xs ring-1 ring-inset ring-accent-500/10 dark:text-accent-400",
+        sizing,
+        className,
+      )}
+    >
+      {initial}
+    </span>
+  );
+}
+
 export function BuiPageHeader({
   breadcrumbs,
+  leading,
   title,
   subtitle,
   actions,
@@ -26,6 +58,7 @@ export function BuiPageHeader({
   className,
 }: {
   breadcrumbs?: BreadcrumbItem[];
+  leading?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
@@ -33,7 +66,7 @@ export function BuiPageHeader({
   className?: string;
 }) {
   return (
-    <header className={cx("flex w-full flex-col gap-1.5 pb-1", className)}>
+    <header className={cx("flex w-full flex-col gap-3.5 pb-1.5", className)}>
       {breadcrumbs && breadcrumbs.length > 0 && (
         <nav aria-label="Breadcrumb" className="flex w-full items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ol className="flex items-center gap-1.5 px-0.5">
@@ -68,10 +101,11 @@ export function BuiPageHeader({
           </ol>
         </nav>
       )}
-      <div className="flex w-full flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex min-w-0 flex-col gap-1">
-            <h1 className="m-0 text-[1.625rem] leading-[1.2] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
+      <div className="flex w-full flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
+          {leading}
+          <div className="flex min-w-0 flex-col gap-2">
+            <h1 className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[1.625rem] leading-[1.18] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
               {title}
             </h1>
             {subtitle && (

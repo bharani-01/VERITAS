@@ -8,6 +8,7 @@ import {
   RiSearchLine,
 } from "@remixicon/react";
 import { cx } from "@/utils/cx";
+import { ProjectEmblem } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import type { Project } from "../lib/workspace";
 
@@ -105,7 +106,6 @@ export function ProjectSwitcher({
   }, [items, query]);
 
   const label = current?.name || "All projects";
-  const initial = (current?.name || "P").slice(0, 1).toUpperCase();
 
   function selectProject(id: string) {
     setOpen(false);
@@ -117,7 +117,7 @@ export function ProjectSwitcher({
       ref={wrapRef}
       className={cx(
         "relative inline-flex max-w-full",
-        variant === "heading" && "-ml-1.5",
+        variant === "heading" && "-ml-2",
         className,
       )}
     >
@@ -129,19 +129,14 @@ export function ProjectSwitcher({
           aria-label={`Switch project, current ${label}`}
           onClick={() => setOpen((v) => !v)}
           className={cx(
-            "group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-2xl px-1.5 py-1 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+            "group inline-flex max-w-full cursor-pointer items-center gap-3.5 rounded-2xl px-2 py-1.5 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
             open
               ? "bg-background-secondary-default"
               : "hover:bg-background-secondary-default/80",
           )}
         >
-          <span
-            aria-hidden="true"
-            className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-body-semibold text-white shadow-xs"
-          >
-            {initial}
-          </span>
-          <span className="truncate text-[1.625rem] leading-[1.2] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
+          <ProjectEmblem name={label} size="lg" />
+          <span className="truncate text-[1.625rem] leading-[1.18] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
             {label}
           </span>
           <RiArrowDownSLine
@@ -166,12 +161,7 @@ export function ProjectSwitcher({
               : "hover:border-border-button-hover hover:bg-background-primary-hover",
           )}
         >
-          <span
-            aria-hidden="true"
-            className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent-500/12 text-caption-1-semibold text-accent-600 dark:bg-accent-500/20 dark:text-accent-300"
-          >
-            {initial}
-          </span>
+          <ProjectEmblem name={label} size="sm" />
           <span className="min-w-0 flex-1">
             {!compact && (
               <span className="block text-[10px] font-semibold tracking-wider text-text-tertiary uppercase">

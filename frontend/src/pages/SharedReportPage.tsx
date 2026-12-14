@@ -20,7 +20,7 @@ import { LoadingMark } from "../components/LoadingMark";
 import { MarkdownReport } from "../components/MarkdownReport";
 import { BuiButton, BuiButtonLink } from "../components/boardui/Button";
 import { Chip, type ChipColor } from "../components/boardui/Chip";
-import { BuiSearchPill, BuiStatRow, BuiTableCard } from "../components/boardui/MarketingWidgets";
+import { BuiSearchPill, BuiStatRow, BuiTableCard, ProjectEmblem } from "../components/boardui/MarketingWidgets";
 import { ThemeToggle } from "../components/boardui/ThemeToggle";
 import {
   detectionCategoryLabel,
@@ -215,34 +215,30 @@ export function SharedReportPage() {
           </div>
         </div>
 
-        <header className="flex flex-col gap-1 px-0.5">
-          <div className="flex items-center gap-3">
-            <span
-              aria-hidden="true"
-              className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-body-semibold text-white shadow-xs"
-            >
-              {project.name.slice(0, 1).toUpperCase()}
-            </span>
-            <h1 className="m-0 text-[1.625rem] leading-[1.2] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
+        <header className="flex items-center gap-4 px-0.5 pb-1.5">
+          <ProjectEmblem name={project.name} size="lg" />
+          <div className="flex min-w-0 flex-col gap-2">
+            <h1 className="m-0 text-[1.625rem] leading-[1.18] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
               {project.name}
             </h1>
+            <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.875rem] leading-[1.45] text-text-secondary">
+              <span className="font-medium text-text-primary/85">{scan.target}</span>
+              {headShort ? (
+                <>
+                  <span aria-hidden className="text-text-tertiary">·</span>
+                  <span>Git</span>
+                  {headHref ? (
+                    <a className="scan-git-link font-mono text-accent-500" href={headHref} target="_blank" rel="noreferrer">
+                      <code>{headShort}</code>
+                    </a>
+                  ) : (
+                    <code className="font-mono text-text-primary/85">{headShort}</code>
+                  )}
+                  {scan.commit_message ? <span className="max-w-[44ch] truncate">— {scan.commit_message}</span> : null}
+                </>
+              ) : null}
+            </p>
           </div>
-          <p className="m-0 flex flex-wrap items-center gap-1.5 text-[0.875rem] leading-[1.45] text-text-secondary">
-            <span>{scan.target}</span>
-            {headShort ? (
-              <>
-                <span>· Git</span>
-                {headHref ? (
-                  <a className="scan-git-link font-mono text-accent-500" href={headHref} target="_blank" rel="noreferrer">
-                    <code>{headShort}</code>
-                  </a>
-                ) : (
-                  <code className="font-mono">{headShort}</code>
-                )}
-                {scan.commit_message ? <span>— {scan.commit_message}</span> : null}
-              </>
-            ) : null}
-          </p>
         </header>
 
         <BuiStatRow

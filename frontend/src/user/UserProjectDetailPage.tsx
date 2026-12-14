@@ -671,7 +671,7 @@ export function UserProjectDetailPage() {
 
   return (
     <main className="admin-main project-detail-page">
-      <div className="projects-wrap flex flex-col gap-3.5">
+      <div className="projects-wrap flex flex-col gap-5">
         <BuiPageHeader
           breadcrumbs={[
             { label: "Projects", to: "/user/projects" },
