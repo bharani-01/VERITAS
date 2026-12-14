@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { RiArrowRightSLine, RiSearchLine, RiCloseLine } from "@remixicon/react";
 import { useCountUp } from "@/hooks/use-count-up";
@@ -478,9 +478,9 @@ export function BuiRingChartCard({
                 const origIdx = segments.indexOf(seg);
                 const share = seg.value / total;
                 const segLen = share * circumference;
-                const gap = nonZero.length > 1 ? 6 : 0;
-                const drawLen = Math.max(4, segLen - gap);
-                const offset = -accumulated;
+                const gap = nonZero.length > 1 ? 5 : 0;
+                const drawLen = Math.max(3, segLen - gap);
+                const offset = -(accumulated + gap / 2);
                 accumulated += segLen;
                 const dimmed = hoveredIdx !== null && hoveredIdx !== origIdx;
                 const active = hoveredIdx === origIdx || seg.active;
@@ -494,7 +494,7 @@ export function BuiRingChartCard({
                       stroke={seg.color}
                       strokeOpacity={dimmed ? 0.08 : 0.22}
                       strokeWidth={26}
-                      strokeLinecap="round"
+                      strokeLinecap={nonZero.length === 1 ? "round" : "butt"}
                       strokeDasharray={`${drawLen} ${circumference * 2}`}
                       strokeDashoffset={offset}
                       style={{ transition: "stroke-opacity 160ms ease" }}
@@ -507,7 +507,7 @@ export function BuiRingChartCard({
                       stroke={seg.color}
                       strokeOpacity={dimmed ? 0.52 : 0.96}
                       strokeWidth={active ? 20 : 17}
-                      strokeLinecap="round"
+                      strokeLinecap={nonZero.length === 1 ? "round" : "butt"}
                       strokeDasharray={`${drawLen} ${circumference * 2}`}
                       strokeDashoffset={offset}
                       style={{
@@ -704,6 +704,7 @@ export function BuiHalfGaugeCard({
   className?: string;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const maskId = useId();
   const total = slices.reduce((acc, s) => acc + s.value, 0);
 
   // Build SVG semi-circle arc segments (radius = 84, center = (110, 102))
@@ -749,6 +750,17 @@ export function BuiHalfGaugeCard({
 
       <div className="relative flex w-full flex-1 items-center justify-center py-0.5">
         <svg viewBox="0 0 220 116" className="w-full max-w-[168px] overflow-visible" aria-hidden="true">
+          <defs>
+            <mask id={maskId}>
+              <path
+                d={`M ${cxPos - r} ${cyPos} A ${r} ${r} 0 0 1 ${cxPos + r} ${cyPos}`}
+                fill="none"
+                stroke="white"
+                strokeWidth={24}
+                strokeLinecap="round"
+              />
+            </mask>
+          </defs>
           {/* Background track arc */}
           <path
             d={`M ${cxPos - r} ${cyPos} A ${r} ${r} 0 0 1 ${cxPos + r} ${cyPos}`}
@@ -757,36 +769,41 @@ export function BuiHalfGaugeCard({
             strokeWidth={18}
             strokeLinecap="round"
           />
-          {total > 0 &&
-            nonZero.map((slice) => {
-              const origIdx = slices.indexOf(slice);
-              const share = slice.value / total;
-              const segLen = share * circumference;
-              const gap = nonZero.length > 1 ? 4 : 0;
-              const drawLen = Math.max(2, segLen - gap);
-              const offset = -accumulated;
-              accumulated += segLen;
-              const dimmed = hoveredIdx !== null && hoveredIdx !== origIdx;
-              return (
-                <path
-                  key={slice.label}
-                  d={`M ${cxPos - r} ${cyPos} A ${r} ${r} 0 0 1 ${cxPos + r} ${cyPos}`}
-                  fill="none"
-                  stroke={slice.color}
-                  strokeWidth={hoveredIdx === origIdx ? 21 : 18}
-                  strokeLinecap="round"
-                  strokeDasharray={`${drawLen} ${circumference * 2}`}
-                  strokeDashoffset={offset}
-                  style={{
-                    opacity: dimmed ? 0.35 : 1,
-                    transition: "opacity 160ms ease, stroke-width 160ms ease",
-                    cursor: "pointer",
-                  }}
-                  onMouseEnter={() => setHoveredIdx(origIdx)}
-                  onMouseLeave={() => setHoveredIdx(null)}
-                />
-              );
-            })}
+          {total > 0 && (
+            <g mask={`url(#${maskId})`}>
+              {nonZero.map((slice, nzIdx) => {
+                const origIdx = slices.indexOf(slice);
+                const share = slice.value / total;
+                const segLen = share * circumference;
+                const gap = nonZero.length > 1 ? 4 : 0;
+                const leftTrim = nzIdx === 0 ? 0 : gap / 2;
+                const rightTrim = nzIdx === nonZero.length - 1 ? 0 : gap / 2;
+                const drawLen = Math.max(2, segLen - leftTrim - rightTrim);
+                const offset = -(accumulated + leftTrim);
+                accumulated += segLen;
+                const dimmed = hoveredIdx !== null && hoveredIdx !== origIdx;
+                return (
+                  <path
+                    key={slice.label}
+                    d={`M ${cxPos - r} ${cyPos} A ${r} ${r} 0 0 1 ${cxPos + r} ${cyPos}`}
+                    fill="none"
+                    stroke={slice.color}
+                    strokeWidth={hoveredIdx === origIdx ? 21 : 18}
+                    strokeLinecap={nonZero.length === 1 ? "round" : "butt"}
+                    strokeDasharray={`${drawLen} ${circumference * 2}`}
+                    strokeDashoffset={offset}
+                    style={{
+                      opacity: dimmed ? 0.5 : 1,
+                      transition: "opacity 160ms ease, stroke-width 160ms ease",
+                      cursor: "pointer",
+                    }}
+                    onMouseEnter={() => setHoveredIdx(origIdx)}
+                    onMouseLeave={() => setHoveredIdx(null)}
+                  />
+                );
+              })}
+            </g>
+          )}
         </svg>
         <div className="pointer-events-none absolute inset-x-0 bottom-2.5 flex flex-col items-center justify-end">
           <span className="animate-number-fade text-title-1-semibold text-text-primary tabular-nums">
