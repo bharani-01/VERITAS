@@ -17,37 +17,6 @@ export type BreadcrumbItem = {
   icon?: IconComponent;
 };
 
-export function ProjectEmblem({
-  name,
-  size = "md",
-  className,
-}: {
-  name: string;
-  size?: "sm" | "md" | "lg";
-  className?: string;
-}) {
-  const initial = (name.trim() || "P").slice(0, 1).toUpperCase();
-  const sizing =
-    size === "sm"
-      ? "size-7 rounded-lg text-caption-1-semibold"
-      : size === "lg"
-        ? "size-11 rounded-xl text-[1.125rem] font-semibold tracking-[-0.02em]"
-        : "size-9 rounded-xl text-body-semibold";
-
-  return (
-    <span
-      aria-hidden="true"
-      className={cx(
-        "relative inline-flex shrink-0 items-center justify-center border border-accent-500/25 bg-accent-500/12 text-accent-600 shadow-2xs ring-1 ring-inset ring-accent-500/10 dark:text-accent-400",
-        sizing,
-        className,
-      )}
-    >
-      {initial}
-    </span>
-  );
-}
-
 export function BuiPageHeader({
   breadcrumbs,
   leading,

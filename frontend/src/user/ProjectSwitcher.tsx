@@ -8,7 +8,6 @@ import {
   RiSearchLine,
 } from "@remixicon/react";
 import { cx } from "@/utils/cx";
-import { ProjectEmblem } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import type { Project } from "../lib/workspace";
 
@@ -129,13 +128,12 @@ export function ProjectSwitcher({
           aria-label={`Switch project, current ${label}`}
           onClick={() => setOpen((v) => !v)}
           className={cx(
-            "group inline-flex max-w-full cursor-pointer items-center gap-3.5 rounded-2xl px-2 py-1.5 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+            "group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
             open
               ? "bg-background-secondary-default"
               : "hover:bg-background-secondary-default/80",
           )}
         >
-          <ProjectEmblem name={label} size="lg" />
           <span className="truncate text-[1.625rem] leading-[1.18] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
             {label}
           </span>
@@ -161,7 +159,7 @@ export function ProjectSwitcher({
               : "hover:border-border-button-hover hover:bg-background-primary-hover",
           )}
         >
-          <ProjectEmblem name={label} size="sm" />
+          <RiFolderLine className="size-4 shrink-0 text-accent-500" aria-hidden />
           <span className="min-w-0 flex-1">
             {!compact && (
               <span className="block text-[10px] font-semibold tracking-wider text-text-tertiary uppercase">

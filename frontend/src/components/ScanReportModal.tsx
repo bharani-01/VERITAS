@@ -30,7 +30,6 @@ import {
   BuiPageHeader,
   BuiRingChartCard,
   BuiStatRow,
-  ProjectEmblem,
   type BuiStatItem,
   type FlowFunnelStage,
   type RingSegment,
@@ -915,20 +914,17 @@ export function ScanReportModal({
             : undefined
         }
         leading={
-          <div className="flex items-center gap-2.5">
-            {variant === "modal" && (
-              <BuiButton
-                type="button"
-                variant="secondary"
-                size="small"
-                leadingIcon={RiArrowLeftSLine}
-                onClick={onClose}
-              >
-                Close
-              </BuiButton>
-            )}
-            <ProjectEmblem name={resolvedProjectName} size="lg" />
-          </div>
+          variant === "modal" ? (
+            <BuiButton
+              type="button"
+              variant="secondary"
+              size="small"
+              leadingIcon={RiArrowLeftSLine}
+              onClick={onClose}
+            >
+              Close
+            </BuiButton>
+          ) : undefined
         }
         title={
           <>
