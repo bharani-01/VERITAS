@@ -1,3 +1,4 @@
+import json
 import os
 from unittest.mock import MagicMock, patch
 
@@ -697,6 +698,144 @@ def test_security_ai_uses_groq_only():
     assert "OPENROUTER" not in res["summary"]
 
 
+def _fake_sse_stream(lines: list[str], *, status_code: int = 200, error_text: str = ""):
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.headers = {"content-type": "text/event-stream"}
+    resp.read.return_value = error_text.encode("utf-8")
+    resp.iter_lines.return_value = iter(lines)
+    cm = MagicMock()
+    cm.__enter__.return_value = resp
+    cm.__exit__.return_value = False
+    return cm
+
+
+def _sse_data(payload: dict) -> str:
+    return f"data: {json.dumps(payload)}"
+
+
+def test_ai_tools_full_corpus_pagination_and_sanitizer():
+    from app.services.ai_tools import ListFindingsArgs, ScanFindingToolbox
+    from app.services.engines.normalize import NormalizedFinding
+
+    findings = []
+    for i in range(65):
+        engine = ["semgrep", "gitleaks", "trivy", "checkov"][i % 4]
+        sev = ["critical", "high", "medium", "low"][i % 4]
+        findings.append(
+            NormalizedFinding(
+                engine=engine,
+                title=f"{engine} flagged issue #{i + 1}",
+                severity=sev,
+                vuln_family="sast" if engine == "semgrep" else "other",
+                cwe=f"CWE-{79 + (i % 5)}",
+                file_path=f"src/mod_{i % 6}/file_{i}.py",
+                line_start=10 + i,
+                message=f"OpenRouter / Groq test note: {engine} detected vulnerability {i + 1}.",
+                raw={"effective_priority_score": float(65 - i), "is_kev": i == 0, "cve_id": "CVE-2026-0001" if i == 0 else None},
+            )
+        )
+
+    tb = ScanFindingToolbox(findings, project_name="FullScan", target="org/app")
+    stats = tb.overview_stats()
+    assert stats["total_findings"] == 65
+    assert stats["total_pages"] == 3
+    assert len(stats["kev_highlights"]) == 1
+
+    # Walk all pages cleanly (0, 25, 50)
+    p1 = tb.list_findings_page(ListFindingsArgs(offset=0, limit=25))
+    p2 = tb.list_findings_page(ListFindingsArgs(offset=25, limit=25))
+    p3 = tb.list_findings_page(ListFindingsArgs(offset=50, limit=25))
+    assert len(p1["items"]) == 25 and p1["has_more"] is True
+    assert len(p2["items"]) == 25 and p2["has_more"] is True
+    assert len(p3["items"]) == 15 and p3["has_more"] is False
+    assert p3["inspected_total"] == 65
+
+    # Confirm third-party vendor words are stripped from tool outputs
+    serialized = json.dumps(p1) + json.dumps(tb.cluster_digests())
+    for banned in ("semgrep", "gitleaks", "trivy", "openrouter", "groq"):
+        assert banned not in serialized.lower()
+
+    # Save remediation & verify Pydantic validation error recovery
+    out_ok, meta_ok = tb.execute_tool(
+        "save_finding_remediations",
+        json.dumps({"items": [{"finding_id": "F1", "steps": ["Upgrade vulnerable package cleanly."]}]}),
+    )
+    assert meta_ok["saved_fixes"] == 1
+    assert json.loads(out_ok)["saved_count"] == 1
+    assert tb.ranked[0].raw["ai_fix_steps"] == ["Upgrade vulnerable package cleanly."]
+    assert tb.countermeasures[0] == ["Upgrade vulnerable package cleanly."]
+
+    out_bad, meta_bad = tb.execute_tool("save_finding_remediations", "{not-json")
+    assert meta_bad["error"] is True
+    assert "error" in json.loads(out_bad)
+
+
+def test_ai_report_large_scan_map_reduce_and_plain_fallback():
+    from app.services.ai_report import generate_final_report
+    from app.services.engines.normalize import NormalizedFinding
+
+    findings = [
+        NormalizedFinding(
+            engine="semgrep" if i % 2 == 0 else "checkov",
+            title=f"Large repo pattern #{i + 1}",
+            severity="high" if i < 20 else "medium",
+            cwe=f"CWE-{200 + (i % 4)}",
+            file_path=f"services/svc_{i % 5}/handler_{i}.py",
+            line_start=i + 1,
+            message="Security posture issue across module.",
+            raw={"effective_priority_score": float(200 - i)},
+        )
+        for i in range(165)
+    ]
+
+    def _side_effect(method, url, **kwargs):
+        model = kwargs["json"]["model"]
+        msgs = kwargs["json"]["messages"]
+        has_tools = "tools" in kwargs["json"]
+        # Simulate Map batch summaries succeeding (no tools), tool-capable route failing 429, and plain fallback succeeding!
+        if not has_tools and len(msgs) >= 2 and "batch" in msgs[1]["content"]:
+            return _fake_sse_stream(
+                [_sse_data({"model": model, "choices": [{"delta": {"content": "- Cluster digest: high/medium service issues."}, "finish_reason": "stop"}]}), "data: [DONE]"]
+            )
+        if has_tools:
+            return _fake_sse_stream([], status_code=429, error_text="rate limited")
+        return _fake_sse_stream(
+            [
+                _sse_data({"model": "openrouter/free", "choices": [{"delta": {"content": "# VERITAS Scan Executive Summary\n\nCovered all 165 findings."}, "finish_reason": "stop"}]}),
+                "data: [DONE]",
+            ]
+        )
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.stream.side_effect = _side_effect
+    events: list[dict] = []
+
+    with patch.dict(
+        os.environ,
+        {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-test-key"},
+        clear=False,
+    ):
+        with (
+            patch("app.services.ai_report.GROQ_API_KEY", ""),
+            patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
+            patch("app.services.ai_report.reload_env"),
+            patch("app.services.ai_report.httpx.Client", return_value=mock_client),
+        ):
+            res = generate_final_report(
+                findings,
+                project_name="MegaRepo",
+                target="org/mega",
+                on_event=events.append,
+            )
+
+    assert res["status"] == "ok"
+    assert res["findings_in_report"] == 165
+    assert "Covered all 165 findings" in (res["report_markdown"] or "")
+    assert any(e.get("stage") == "map_clusters" for e in events if e.get("event") == "status")
+    assert any(e.get("stage") == "fallback" for e in events if e.get("event") == "status")
+
+
 def test_ai_report_uses_groq_primary_and_openrouter_fallback():
     from app.services.ai_report import generate_final_report
     from app.services.engines.normalize import NormalizedFinding
@@ -710,19 +849,46 @@ def test_ai_report_uses_groq_primary_and_openrouter_fallback():
         message="Use parameterized SQL",
     )
 
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.json.return_value = {
-        "choices": [
+    tool_turn_sse = [
+        ": OPENROUTER PROCESSING",
+        "",
+        _sse_data({"model": "nvidia/nemotron-3.5-super-vl:free", "choices": [{"delta": {"reasoning": "Inspecting top issue..."}}]}),
+        _sse_data(
             {
-                "message": {
-                    "content": '{"summary_markdown":"# VERITAS Scan Executive Summary\\n\\n## Prioritized Fixes\\n\\n- **P1**: Parameterize queries.","fixes":[{"i":0,"steps":["Bind parameters cleanly."]}]}'
-                }
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {"index": 0, "id": "call_1", "function": {"name": "save_finding_", "arguments": '{"items":[{"finding_id":"F1",'}}
+                            ]
+                        }
+                    }
+                ]
             }
-        ]
-    }
-    mock_client = MagicMock()
-    mock_client.__enter__.return_value.post.return_value = mock_resp
+        ),
+        _sse_data(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {"index": 0, "function": {"name": "remediations", "arguments": '"steps":["Bind SQL parameters cleanly."]}] }'}}
+                            ]
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+        ),
+        "data: [DONE]",
+    ]
+    markdown_turn_sse = [
+        ": OPENROUTER PROCESSING",
+        _sse_data({"model": "nvidia/nemotron-3.5-super-vl:free", "choices": [{"delta": {"content": "# VERITAS Scan "}}]}),
+        _sse_data({"choices": [{"delta": {"content": "Executive Summary\n\n## Prioritized Fixes\n\n- **P1**: "}}]}),
+        _sse_data({"choices": [{"delta": {"content": "Bind SQL parameters cleanly."}, "finish_reason": "stop"}]}),
+        "data: [DONE]",
+    ]
 
     # 1. Neither key configured -> skipped_no_key
     with patch.dict(
@@ -738,12 +904,14 @@ def test_ai_report_uses_groq_primary_and_openrouter_fallback():
             res_none = generate_final_report([finding], project_name="Demo", target="demo/repo")
     assert res_none["status"] == "skipped_no_key"
 
-    # 2. Only OPENROUTER_API_KEY configured -> top free OpenRouter models run & failover cleanly on 429
-    rate_limit_resp = MagicMock()
-    rate_limit_resp.status_code = 429
-    rate_limit_resp.text = "rate limited"
+    # 2. Only OPENROUTER_API_KEY configured -> 429 fails over from muse-ember to nemotron, streams tools + tokens
+    events: list[dict] = []
     failover_client = MagicMock()
-    failover_client.__enter__.return_value.post.side_effect = [rate_limit_resp, mock_resp]
+    failover_client.__enter__.return_value.stream.side_effect = [
+        _fake_sse_stream([], status_code=429, error_text="rate limited"),
+        _fake_sse_stream(tool_turn_sse),
+        _fake_sse_stream(markdown_turn_sse),
+    ]
 
     with patch.dict(
         os.environ,
@@ -761,19 +929,37 @@ def test_ai_report_uses_groq_primary_and_openrouter_fallback():
             patch("app.services.ai_report.reload_env"),
             patch("app.services.ai_report.httpx.Client", return_value=failover_client) as client_cls,
         ):
-            res_or = generate_final_report([finding], project_name="Demo", target="demo/repo")
-            post_calls = failover_client.__enter__.return_value.post.call_args_list
+            res_or = generate_final_report(
+                [finding],
+                project_name="Demo",
+                target="demo/repo",
+                on_event=events.append,
+            )
+            stream_calls = failover_client.__enter__.return_value.stream.call_args_list
             assert client_cls.called
-            assert len(post_calls) == 2
-            assert post_calls[0].kwargs["json"]["model"] == "meta/muse-ember-1.1:free"
-            assert post_calls[1].kwargs["json"]["model"] == "nvidia/nemotron-3.5-super-vl:free"
-            called_url = post_calls[1].args[0]
+            assert len(stream_calls) == 3
+            assert stream_calls[0].kwargs["json"]["model"] == "meta/muse-ember-1.1:free"
+            assert stream_calls[1].kwargs["json"]["model"] == "nvidia/nemotron-3.5-super-vl:free"
+            assert stream_calls[1].kwargs["json"]["stream"] is True
+            assert all(c.kwargs["json"]["model"] != "openrouter/free" for c in stream_calls)
+            called_url = stream_calls[1].args[1]
     assert res_or["status"] == "ok"
     assert res_or["provider"] == "openrouter"
     assert "openrouter.ai" in called_url
     assert "# VERITAS Scan Executive Summary" in (res_or["report_markdown"] or "")
+    assert res_or["countermeasures"].get(0) == ["Bind SQL parameters cleanly."]
+    delta_chunks = [e["chunk"] for e in events if e.get("event") == "delta" and e.get("chunk")]
+    assert len(delta_chunks) >= 2
+    assert any(e.get("tool_name") == "save_finding_remediations" for e in events if e.get("event") == "status")
 
     # 3. GROQ_API_KEY takes precedence when both keys exist
+    groq_client = MagicMock()
+    groq_client.__enter__.return_value.stream.return_value = _fake_sse_stream(
+        [
+            _sse_data({"model": "openai/gpt-oss-120b", "choices": [{"delta": {"content": "# VERITAS Scan Executive Summary\n\n- **P1**: Parameterize queries."}, "finish_reason": "stop"}]}),
+            "data: [DONE]",
+        ]
+    )
     with patch.dict(
         os.environ,
         {"GROQ_API_KEY": "gsk-primary", "OPENROUTER_API_KEY": "sk-or-test-key"},
@@ -783,10 +969,10 @@ def test_ai_report_uses_groq_primary_and_openrouter_fallback():
             patch("app.services.ai_report.GROQ_API_KEY", "gsk-primary"),
             patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
             patch("app.services.ai_report.reload_env"),
-            patch("app.services.ai_report.httpx.Client", return_value=mock_client),
+            patch("app.services.ai_report.httpx.Client", return_value=groq_client),
         ):
             res_groq = generate_final_report([finding], project_name="Demo", target="demo/repo")
-            called_groq_url = mock_client.__enter__.return_value.post.call_args.args[0]
+            called_groq_url = groq_client.__enter__.return_value.stream.call_args.args[1]
     assert res_groq["status"] == "ok"
     assert res_groq["provider"] == "groq"
     assert "api.groq.com" in called_groq_url
@@ -844,21 +1030,46 @@ def test_generate_scan_ai_summary_endpoint():
                 missing = client.post(f"/workspace/projects/{project_id}/scans/{scan_id}/ai-summary")
         assert missing.status_code == 503
 
-        # With OpenRouter fallback mocked -> generates & saves summary + countermeasures
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {
-            "choices": [
-                {
-                    "message": {
-                        "content": '{"summary_markdown":"# VERITAS Scan Executive Summary\\n\\n## Critical Issues\\n\\n- **P1**: Fix SQL injection in `api.py:20`.","fixes":[{"i":0,"steps":["Use prepared SQL placeholders."]}]}'
-                    }
-                }
+        def _make_stream_sequence():
+            cm = MagicMock()
+            cm.__enter__.return_value.stream.side_effect = [
+                _fake_sse_stream(
+                    [
+                        _sse_data(
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "id": "c1",
+                                                    "function": {
+                                                        "name": "save_finding_remediations",
+                                                        "arguments": '{"items":[{"finding_id":"F1","steps":["Use prepared SQL placeholders."]}]}',
+                                                    },
+                                                }
+                                            ]
+                                        },
+                                        "finish_reason": "tool_calls",
+                                    }
+                                ]
+                            }
+                        ),
+                        "data: [DONE]",
+                    ]
+                ),
+                _fake_sse_stream(
+                    [
+                        _sse_data({"choices": [{"delta": {"content": "# VERITAS Scan Executive Summary\n\n## Critical Issues\n\n"}}]}),
+                        _sse_data({"choices": [{"delta": {"content": "- **P1**: Fix SQL injection in `api.py:20`."}, "finish_reason": "stop"}]}),
+                        "data: [DONE]",
+                    ]
+                ),
             ]
-        }
-        mock_client = MagicMock()
-        mock_client.__enter__.return_value.post.return_value = mock_resp
+            return cm
 
+        # 1) Standard JSON mode -> generates & saves summary + countermeasures
         with patch.dict(
             os.environ,
             {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-test-key"},
@@ -868,7 +1079,7 @@ def test_generate_scan_ai_summary_endpoint():
                 patch("app.services.ai_report.GROQ_API_KEY", ""),
                 patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
                 patch("app.services.ai_report.reload_env"),
-                patch("app.services.ai_report.httpx.Client", return_value=mock_client),
+                patch("app.services.ai_report.httpx.Client", return_value=_make_stream_sequence()),
             ):
                 ok = client.post(f"/workspace/projects/{project_id}/scans/{scan_id}/ai-summary")
         assert ok.status_code == 200
@@ -881,3 +1092,25 @@ def test_generate_scan_ai_summary_endpoint():
         assert findings_res.status_code == 200
         cm = findings_res.json()["items"][0]["countermeasures"]
         assert cm and cm[0]["title"] == "AI recommended fix"
+
+        # 2) Streaming SSE mode (?stream=1) -> emits SSE status, delta, and done frames with X-Accel-Buffering: no
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-test-key"},
+            clear=False,
+        ):
+            with (
+                patch("app.services.ai_report.GROQ_API_KEY", ""),
+                patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
+                patch("app.services.ai_report.reload_env"),
+                patch("app.services.ai_report.httpx.Client", return_value=_make_stream_sequence()),
+            ):
+                sse_resp = client.post(f"/workspace/projects/{project_id}/scans/{scan_id}/ai-summary?stream=1")
+        assert sse_resp.status_code == 200
+        assert "text/event-stream" in (sse_resp.headers.get("content-type") or "")
+        assert sse_resp.headers.get("x-accel-buffering") == "no"
+        raw_sse = sse_resp.text
+        assert "event: status" in raw_sse
+        assert "event: delta" in raw_sse
+        assert "event: done" in raw_sse
+        assert "Fix SQL injection" in raw_sse

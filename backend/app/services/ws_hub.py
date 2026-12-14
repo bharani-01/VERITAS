@@ -50,38 +50,73 @@ class WorkspaceBroadcaster:
         for ws in dead:
             self._connections.pop(ws, None)
 
+    def _schedule_send(self, user_ids: set[str], payload_dict: dict[str, Any]) -> None:
+        if not self._connections or not user_ids:
+            return
+        loop = self._loop
+        if not loop or not loop.is_running():
+            return
+        try:
+            text = json.dumps(payload_dict, default=_json_default)
+            asyncio.run_coroutine_threadsafe(self._send_to_users(user_ids, text), loop)
+        except Exception:
+            pass
+
+    def resolve_scan_recipients(self, db: Session, scan: Scan) -> tuple[Project | None, set[str]]:
+        project = db.get(Project, scan.project_id)
+        if not project:
+            return None, set()
+        user_ids: set[str] = {project.owner_user_id}
+        if scan.created_by_user_id:
+            user_ids.add(scan.created_by_user_id)
+        for uid in db.scalars(
+            select(ProjectMember.user_id).where(ProjectMember.project_id == project.id)
+        ).all():
+            if uid:
+                user_ids.add(uid)
+        return project, user_ids
+
     def broadcast_scan(self, db: Session, scan: Scan) -> None:
         if not self._connections:
             return
         try:
             from app.services.projects import public_scan
 
-            project = db.get(Project, scan.project_id)
-            if not project:
+            project, user_ids = self.resolve_scan_recipients(db, scan)
+            if not project or not user_ids:
                 return
-            user_ids: set[str] = {project.owner_user_id}
-            if scan.created_by_user_id:
-                user_ids.add(scan.created_by_user_id)
-            for uid in db.scalars(
-                select(ProjectMember.user_id).where(ProjectMember.project_id == project.id)
-            ).all():
-                if uid:
-                    user_ids.add(uid)
 
-            payload = json.dumps(
+            self._schedule_send(
+                user_ids,
                 {
                     "type": "scan_updated",
                     "project_id": scan.project_id,
                     "scan_id": scan.id,
                     "scan": public_scan(scan, project.name),
                 },
-                default=_json_default,
             )
-            loop = self._loop
-            if loop and loop.is_running():
-                asyncio.run_coroutine_threadsafe(self._send_to_users(user_ids, payload), loop)
         except Exception:
             pass
+
+    def broadcast_ai_event_to_users(
+        self,
+        user_ids: set[str],
+        *,
+        event_type: str,
+        project_id: str,
+        scan_id: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Broadcast live AI summary status/delta/completion events without per-token DB lookups."""
+        if not self._connections or not user_ids:
+            return
+        payload = {
+            "type": event_type,
+            "project_id": project_id,
+            "scan_id": scan_id,
+            **data,
+        }
+        self._schedule_send(user_ids, payload)
 
 
 workspace_broadcaster = WorkspaceBroadcaster()

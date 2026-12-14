@@ -865,14 +865,59 @@ def run_scan_job(scan_id: str) -> None:
                         percent=90,
                         log="Writing the security report…",
                     )
+                    _, ai_recipients = workspace_broadcaster.resolve_scan_recipients(session, scan)
+                    ai_stream_id = f"scan-{scan.id}"
+                    ai_seq = 0
+                    last_logged_stage: str | None = None
+
+                    def _on_scan_ai_event(ev: dict) -> None:
+                        nonlocal ai_seq, last_logged_stage
+                        kind = ev.get("event")
+                        if kind not in {"status", "delta"}:
+                            return
+                        ai_seq += 1
+                        ws_type = "ai_summary_status" if kind == "status" else "ai_summary_delta"
+                        body = {k: v for k, v in ev.items() if k != "event"}
+                        body["stream_id"] = ai_stream_id
+                        body["seq"] = ai_seq
+                        workspace_broadcaster.broadcast_ai_event_to_users(
+                            ai_recipients,
+                            event_type=ws_type,
+                            project_id=scan.project_id,
+                            scan_id=scan.id,
+                            data=body,
+                        )
+                        if kind == "status":
+                            detail = str(ev.get("detail") or "").strip()
+                            stage = str(ev.get("stage") or "")
+                            if detail and stage != last_logged_stage:
+                                last_logged_stage = stage
+                                pct = 92 if stage == "streaming" else 91
+                                _set_progress(session, scan, phase="reporting", percent=pct, log=detail)
+
                     report_meta = generate_final_report(
                         findings_out,
                         project_name=project.name,
                         target=scan.target,
                         intel_summary=intel_summary,
+                        on_event=_on_scan_ai_event,
                     )
                     ai_status = report_meta.get("status") or "ok"
                     ai_report = report_meta.get("report_markdown")
+                    ai_seq += 1
+                    workspace_broadcaster.broadcast_ai_event_to_users(
+                        ai_recipients,
+                        event_type="ai_summary_done",
+                        project_id=scan.project_id,
+                        scan_id=scan.id,
+                        data={
+                            "stream_id": ai_stream_id,
+                            "seq": ai_seq,
+                            "ai_status": ai_status,
+                            "ai_report": ai_report,
+                            "findings_in_report": report_meta.get("findings_in_report"),
+                        },
+                    )
                     engine_meta.append(
                         {
                             "engine": "veritas_ai_report",

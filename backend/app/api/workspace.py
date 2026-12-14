@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import queue
+import threading
+import time
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -516,16 +523,105 @@ def unshare_scan(scan_id: str, user: User = Depends(get_current_user), db: Sessi
     return {"shared": False, "scan": project_svc.public_scan(scan)}
 
 
+def _make_ai_event_forwarder(
+    *,
+    stream_id: str,
+    scan_id: str,
+    project_id: str,
+    recipients: set[str],
+    sse_queue: queue.Queue[tuple[str, dict] | None] | None = None,
+):
+    seq = 0
+    seq_lock = threading.Lock()
+
+    def _next_seq() -> int:
+        nonlocal seq
+        with seq_lock:
+            seq += 1
+            return seq
+
+    def on_event(ev: dict) -> None:
+        kind = ev.get("event")
+        if kind not in {"status", "delta"}:
+            return
+        cur_seq = _next_seq()
+        body = {k: v for k, v in ev.items() if k != "event"}
+        body["stream_id"] = stream_id
+        body["seq"] = cur_seq
+        ws_type = "ai_summary_status" if kind == "status" else "ai_summary_delta"
+        workspace_broadcaster.broadcast_ai_event_to_users(
+            recipients,
+            event_type=ws_type,
+            project_id=project_id,
+            scan_id=scan_id,
+            data=body,
+        )
+        if sse_queue is not None:
+            sse_queue.put((kind, body))
+
+    return on_event, _next_seq
+
+
+def _finalize_ai_summary_http(
+    db: Session,
+    *,
+    request: Request | None,
+    user: User | None,
+    scan,
+    project_id: str,
+    project_name: str,
+    meta: dict,
+    stream_id: str,
+    seq: int,
+    recipients: set[str],
+) -> dict:
+    status = meta.get("status")
+    audit(
+        db,
+        request,
+        "scan_ai_summary_generated",
+        actor=user,
+        target=user,
+        after={
+            "scan_id": scan.id,
+            "project_id": project_id,
+            "ai_status": status,
+        },
+        status_code=200,
+    )
+    db.commit()
+    scan_payload = project_svc.public_scan(scan, project_name)
+    done_body = {
+        "stream_id": stream_id,
+        "seq": seq,
+        "ai_status": status,
+        "ai_report": meta.get("report_markdown"),
+        "findings_in_report": meta.get("findings_in_report"),
+        "scan": scan_payload,
+    }
+    workspace_broadcaster.broadcast_ai_event_to_users(
+        recipients,
+        event_type="ai_summary_done",
+        project_id=project_id,
+        scan_id=scan.id,
+        data=done_body,
+    )
+    return done_body
+
+
 @router.post("/projects/{project_id}/scans/{scan_id}/ai-summary")
 @router.post("/scans/{scan_id}/ai-summary")
 def generate_scan_ai_summary_endpoint(
     scan_id: str,
     request: Request,
+    stream: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: Session = Depends(db_session),
     project_id: str | None = None,
 ):
-    from app.services.ai_report import generate_scan_ai_summary
+    from app.core import database as core_db
+    from app.models.workspace import Scan
+    from app.services.ai_report import _provider, generate_scan_ai_summary
 
     scan, project = project_svc.get_owned_scan(db, user, scan_id, require_write=True)
     if project_id and scan.project_id != project_id:
@@ -537,8 +633,120 @@ def generate_scan_ai_summary_endpoint(
         )
     if scan.status == "cancelled":
         raise HTTPException(status_code=409, detail="Cancelled scans cannot generate an AI summary.")
+    if not _provider():
+        raise HTTPException(
+            status_code=503,
+            detail="AI Executive Summary is unavailable because no AI provider API key is configured on the server.",
+        )
 
-    meta = generate_scan_ai_summary(db, scan.id)
+    accept_hdr = (request.headers.get("accept") or "").lower()
+    want_stream = stream or ("text/event-stream" in accept_hdr)
+    _, recipients = workspace_broadcaster.resolve_scan_recipients(db, scan)
+    stream_id = str(uuid4())
+
+    if want_stream:
+        event_q: queue.Queue[tuple[str, dict] | None] = queue.Queue()
+        forward_event, next_seq = _make_ai_event_forwarder(
+            stream_id=stream_id,
+            scan_id=scan.id,
+            project_id=project.id,
+            recipients=recipients,
+            sse_queue=event_q,
+        )
+        target_scan_id = scan.id
+        target_project_id = project.id
+        target_project_name = project.name
+        actor_id = user.id
+        try:
+            request.state.audit_logged = True
+        except Exception:
+            pass
+
+        def _worker() -> None:
+            try:
+                with core_db.SessionLocal() as worker_db:
+                    meta = generate_scan_ai_summary(worker_db, target_scan_id, on_event=forward_event)
+                    ai_status = meta.get("status")
+                    if ai_status == "skipped_no_key":
+                        detail = "AI Executive Summary is unavailable because no AI provider API key is configured on the server."
+                        event_q.put(("error", {"stream_id": stream_id, "seq": next_seq(), "detail": detail}))
+                        return
+                    if ai_status not in {"ok", "ok_empty"}:
+                        detail = "AI Executive Summary generation could not be completed right now. Please try again."
+                        event_q.put(("error", {"stream_id": stream_id, "seq": next_seq(), "detail": detail}))
+                        return
+
+                    worker_scan = worker_db.get(Scan, target_scan_id)
+                    worker_actor = worker_db.get(User, actor_id)
+                    if not worker_scan:
+                        event_q.put(("error", {"stream_id": stream_id, "seq": next_seq(), "detail": "Scan not found."}))
+                        return
+                    done_body = _finalize_ai_summary_http(
+                        worker_db,
+                        request=None,
+                        user=worker_actor,
+                        scan=worker_scan,
+                        project_id=target_project_id,
+                        project_name=target_project_name,
+                        meta=meta,
+                        stream_id=stream_id,
+                        seq=next_seq(),
+                        recipients=recipients,
+                    )
+                    workspace_broadcaster.broadcast_scan(worker_db, worker_scan)
+                    event_q.put(("done", done_body))
+            except Exception:
+                event_q.put(
+                    (
+                        "error",
+                        {
+                            "stream_id": stream_id,
+                            "seq": next_seq(),
+                            "detail": "AI Executive Summary generation could not be completed right now. Please try again.",
+                        },
+                    )
+                )
+            finally:
+                event_q.put(None)
+
+        threading.Thread(target=_worker, name=f"veritas-ai-{target_scan_id[:8]}", daemon=True).start()
+
+        async def _sse_stream():
+            last_keepalive = time.monotonic()
+            while True:
+                try:
+                    item = event_q.get_nowait()
+                except queue.Empty:
+                    now = time.monotonic()
+                    if (now - last_keepalive) >= 4.0:
+                        last_keepalive = now
+                        yield ": keepalive\n\n"
+                    await asyncio.sleep(0.02)
+                    continue
+                if item is None:
+                    break
+                ev_name, ev_data = item
+                last_keepalive = time.monotonic()
+                yield f"event: {ev_name}\ndata: {json.dumps(ev_data, default=str)}\n\n"
+
+        return StreamingResponse(
+            _sse_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    forward_event, next_seq = _make_ai_event_forwarder(
+        stream_id=stream_id,
+        scan_id=scan.id,
+        project_id=project.id,
+        recipients=recipients,
+        sse_queue=None,
+    )
+    meta = generate_scan_ai_summary(db, scan.id, on_event=forward_event)
     status = meta.get("status")
     if status == "skipped_no_key":
         raise HTTPException(
@@ -552,24 +760,22 @@ def generate_scan_ai_summary_endpoint(
         )
 
     db.refresh(scan)
-    audit(
+    done_body = _finalize_ai_summary_http(
         db,
-        request,
-        "scan_ai_summary_generated",
-        actor=user,
-        target=user,
-        after={
-            "scan_id": scan.id,
-            "project_id": project.id,
-            "ai_status": status,
-        },
-        status_code=200,
+        request=request,
+        user=user,
+        scan=scan,
+        project_id=project.id,
+        project_name=project.name,
+        meta=meta,
+        stream_id=stream_id,
+        seq=next_seq(),
+        recipients=recipients,
     )
-    db.commit()
     return {
-        "scan": project_svc.public_scan(scan, project.name),
-        "ai_status": status,
-        "ai_report": meta.get("report_markdown"),
+        "scan": done_body["scan"],
+        "ai_status": done_body["ai_status"],
+        "ai_report": done_body["ai_report"],
     }
 
 

@@ -47,6 +47,12 @@ import {
 import { RiskMatrixCard, computeFindingRiskCell, type RiskCellCoord } from "./scan/RiskMatrixCard";
 import { ScanSbomTab } from "./scan/ScanSbomTab";
 import type { ScanFindingPhase6A } from "../types/phase6a";
+import {
+  consumeAiSummaryStream,
+  initialAiStreamState,
+  reduceAiStreamState,
+  type AiLiveStreamState,
+} from "../lib/aiStream";
 import { api } from "../lib/api";
 import {
   detectionCategoryLabel,
@@ -73,6 +79,7 @@ type Props = {
   variant?: "modal" | "page";
   onCancelScan?: () => void;
   cancelBusy?: boolean;
+  wsAiState?: AiLiveStreamState | null;
 };
 
 const EXPORT_OPTIONS: { value: ExportFormat; label: string }[] = [
@@ -200,6 +207,7 @@ export function ScanReportModal({
   variant = "modal",
   onCancelScan,
   cancelBusy = false,
+  wsAiState = null,
 }: Props) {
   const [shareUrl, setShareUrl] = useState<string | null>(
     scan.share_token ? `${window.location.origin}/report/${scan.share_token}` : null,
@@ -235,11 +243,13 @@ export function ScanReportModal({
   const [aiReportOverride, setAiReportOverride] = useState<string | null | undefined>(undefined);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [sseAiState, setSseAiState] = useState<AiLiveStreamState | null>(null);
 
   const exportWrapRef = useRef<HTMLDivElement>(null);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const liveLogRef = useRef<HTMLDivElement>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
 
   const scanning = scan.status === "queued" || scan.status === "running";
   const canGenerateAi = !scanning && scan.status !== "cancelled";
@@ -249,18 +259,42 @@ export function ScanReportModal({
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
 
   useEffect(() => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
     setAiReportOverride(undefined);
     setAiError(null);
+    setSseAiState(null);
+    return () => {
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+    };
   }, [scan.id]);
 
+  const activeAiStream = useMemo<AiLiveStreamState | null>(() => {
+    const hasWs = Boolean(wsAiState && (wsAiState.streamId || wsAiState.lastSeq >= 0 || wsAiState.streaming || wsAiState.draftMarkdown));
+    if (sseAiState && hasWs && wsAiState) {
+      if (sseAiState.streamId && wsAiState.streamId && sseAiState.streamId === wsAiState.streamId) {
+        return sseAiState.lastSeq >= wsAiState.lastSeq ? sseAiState : wsAiState;
+      }
+      return sseAiState.streaming ? sseAiState : wsAiState;
+    }
+    return sseAiState ?? (hasWs ? wsAiState : null);
+  }, [sseAiState, wsAiState]);
+
+  const isAiStreaming = Boolean(aiBusy || activeAiStream?.streaming);
+  const liveDraftReport = activeAiStream?.draftMarkdown?.trim()
+    ? sanitizeFindingText(activeAiStream.draftMarkdown.trim())
+    : null;
   const rawAiReport = aiReportOverride !== undefined ? aiReportOverride : scan.summary?.ai_report;
-  const aiReport = rawAiReport?.trim() ? sanitizeFindingText(rawAiReport.trim()) : null;
+  const persistedAiReport = rawAiReport?.trim() ? sanitizeFindingText(rawAiReport.trim()) : null;
+  const aiReport = isAiStreaming ? (liveDraftReport || persistedAiReport) : (persistedAiReport || liveDraftReport);
+  const showStreamingMarkdown = Boolean(isAiStreaming && liveDraftReport);
 
   useEffect(() => {
-    if (activeTab === "ai" && !aiReport && !canGenerateAi) {
+    if (activeTab === "ai" && !aiReport && !isAiStreaming && !canGenerateAi) {
       setActiveTab("findings");
     }
-  }, [activeTab, aiReport, canGenerateAi]);
+  }, [activeTab, aiReport, isAiStreaming, canGenerateAi]);
 
   useEffect(() => {
     if (
@@ -632,15 +666,35 @@ export function ScanReportModal({
 
   async function generateAiSummary() {
     if (aiBusy || !canGenerateAi) return;
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+
     setAiBusy(true);
     setAiError(null);
+    setAiReportOverride(undefined);
+    setSseAiState({
+      ...initialAiStreamState(),
+      streaming: true,
+      stage: "connecting",
+      detail: "Starting full-scan AI analysis…",
+    });
+    setActiveTab("ai");
+
     try {
-      const res = await api<{ scan: Scan; ai_report?: string | null }>(
-        `/workspace/projects/${scan.project_id}/scans/${scan.id}/ai-summary`,
-        { method: "POST" },
+      const res = await consumeAiSummaryStream(
+        `/workspace/projects/${scan.project_id}/scans/${scan.id}/ai-summary?stream=1`,
+        {
+          signal: controller.signal,
+          onEvent: (ev) => {
+            setSseAiState((prev) => reduceAiStreamState(prev ?? initialAiStreamState(), ev));
+          },
+        },
       );
       const nextMd = res.ai_report ?? res.scan?.summary?.ai_report ?? null;
-      setAiReportOverride(nextMd);
+      if (nextMd) {
+        setAiReportOverride(nextMd);
+      }
       if (res.scan) {
         onScanUpdated?.(res.scan);
       }
@@ -652,10 +706,13 @@ export function ScanReportModal({
           // keep current findings if refresh fails
         }
       }
-      setActiveTab("ai");
     } catch (err) {
+      if ((err as Error).name === "AbortError") return;
       setAiError((err as Error).message || "Could not generate AI Executive Summary.");
     } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
       setAiBusy(false);
     }
   }
@@ -1074,6 +1131,25 @@ export function ScanReportModal({
               </ul>
             )}
           </div>
+          {isAiStreaming || liveDraftReport ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-separator-border bg-background-primary-default px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2 text-caption-1-medium text-text-secondary">
+                <RiSparklingLine className="size-4 shrink-0 text-accent-500" aria-hidden />
+                <span className="truncate">
+                  {activeAiStream?.detail || "Streaming live AI Executive Summary…"}
+                </span>
+              </div>
+              <BuiButton
+                type="button"
+                variant="secondary"
+                size="xs"
+                trailingIcon={RiArrowRightSLine}
+                onClick={() => setActiveTab("ai")}
+              >
+                Watch live stream
+              </BuiButton>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -1097,7 +1173,7 @@ export function ScanReportModal({
             <Counter color={activeTab === "findings" ? "primary" : "neutral"}>{findings.length}</Counter>
           </button>
 
-          {aiReport || canGenerateAi ? (
+          {aiReport || isAiStreaming || canGenerateAi ? (
             <button
               type="button"
               role="tab"
@@ -1112,6 +1188,7 @@ export function ScanReportModal({
             >
               <RiSparklingLine className="size-4 text-accent-500" aria-hidden />
               <span>AI Summary</span>
+              {isAiStreaming ? <StatusDot tone="yellow" label="live" /> : null}
             </button>
           ) : null}
 
@@ -1150,7 +1227,7 @@ export function ScanReportModal({
       </div>
 
       {/* Tab Content */}
-      {activeTab === "ai" && aiReport ? (
+      {activeTab === "ai" && (aiReport || isAiStreaming) ? (
         <section className="flex flex-col gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1160,35 +1237,77 @@ export function ScanReportModal({
               <div>
                 <h2 className="m-0 text-body-semibold text-text-primary">AI Executive Security Report</h2>
                 <span className="text-caption-1-regular text-text-tertiary">
-                  Prioritized risk narrative and remediation guidance
+                  {isAiStreaming
+                    ? "Analyzing every finding across active security layers and streaming live"
+                    : "Prioritized risk narrative and remediation guidance"}
                 </span>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {canGenerateAi ? (
                 <BuiButton
                   type="button"
                   variant="secondary"
                   size="xs"
                   leadingIcon={RiRefreshLine}
-                  disabled={aiBusy}
+                  disabled={isAiStreaming}
                   onClick={() => void generateAiSummary()}
                 >
-                  {aiBusy ? "Refreshing…" : "Regenerate"}
+                  {isAiStreaming ? "Streaming…" : "Regenerate"}
                 </BuiButton>
               ) : null}
-              <Chip variant="caption" color="purple">
-                VERITAS AI
+              <Chip variant="caption" color={isAiStreaming ? "blue" : "purple"}>
+                {isAiStreaming ? "Streaming Live" : "VERITAS AI"}
               </Chip>
             </div>
           </div>
+          {isAiStreaming ? (
+            <div
+              aria-live="polite"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-separator-border bg-background-primary-default px-3.5 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <OrbitLoader size="sm" />
+                <span className="text-body-2-medium text-text-primary">
+                  {activeAiStream?.detail || "Preparing full-scan investigation…"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {typeof activeAiStream?.inspected === "number" &&
+                typeof activeAiStream?.totalFindings === "number" &&
+                activeAiStream.totalFindings > 0 ? (
+                  <Chip variant="caption" color="blue" className="tabular-nums">
+                    {activeAiStream.inspected} / {activeAiStream.totalFindings} inspected
+                  </Chip>
+                ) : null}
+                {typeof activeAiStream?.savedFixes === "number" && activeAiStream.savedFixes > 0 ? (
+                  <Chip variant="caption" color="lime" className="tabular-nums">
+                    {activeAiStream.savedFixes} fixes saved
+                  </Chip>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           {aiError ? (
             <p className="notice error m-0" role="alert">
               {aiError}
             </p>
           ) : null}
           <div className="rounded-xl border border-separator-border bg-background-primary-default p-4 sm:p-5">
-            <MarkdownReport source={aiReport} className="md-report max-w-none" />
+            {showStreamingMarkdown && liveDraftReport ? (
+              <MarkdownReport source={liveDraftReport} isStreaming={true} className="md-report max-w-none" />
+            ) : isAiStreaming && !aiReport ? (
+              <div className="flex flex-col items-start gap-2 py-2 text-body-2-regular text-text-secondary">
+                <p className="m-0 font-medium text-text-primary">
+                  Investigating findings and saving prioritized fix steps…
+                </p>
+                <p className="m-0 text-caption-1-regular text-text-tertiary">
+                  Tokens will appear here word by word as soon as the report narrative begins.
+                </p>
+              </div>
+            ) : aiReport ? (
+              <MarkdownReport source={aiReport} isStreaming={isAiStreaming} className="md-report max-w-none" />
+            ) : null}
           </div>
         </section>
       ) : activeTab === "ai" && canGenerateAi ? (
@@ -1440,11 +1559,13 @@ export function ScanReportModal({
                         <RiSparklingLine className="size-4 shrink-0 text-accent-500" aria-hidden />
                         <p className="m-0 line-clamp-1 text-body-2-regular text-text-secondary">
                           <strong className="font-semibold text-text-primary">AI Summary:</strong>{" "}
-                          {aiError
-                            ? aiError
-                            : scan.scan_mode === "rules_only"
-                              ? "Not generated yet (this scan ran in Rules-only mode)."
-                              : "Executive summary not generated for this scan yet."}
+                          {isAiStreaming
+                            ? activeAiStream?.detail || "Analyzing scan findings and streaming executive report…"
+                            : aiError
+                              ? aiError
+                              : scan.scan_mode === "rules_only"
+                                ? "Not generated yet (this scan ran in Rules-only mode)."
+                                : "Executive summary not generated for this scan yet."}
                         </p>
                       </div>
                       <BuiButton
@@ -1452,10 +1573,9 @@ export function ScanReportModal({
                         variant="secondary"
                         size="xs"
                         leadingIcon={RiSparklingLine}
-                        disabled={aiBusy}
-                        onClick={() => void generateAiSummary()}
+                        onClick={() => (isAiStreaming ? setActiveTab("ai") : void generateAiSummary())}
                       >
-                        {aiBusy ? "Generating…" : "Generate AI summary"}
+                        {isAiStreaming ? "Watch live stream" : "Generate AI summary"}
                       </BuiButton>
                     </div>
                   ) : undefined;

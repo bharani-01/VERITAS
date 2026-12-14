@@ -5,10 +5,11 @@ import { normalizeAiReportMarkdown } from "../lib/normalizeAiReportMarkdown";
 type Props = {
   source: string;
   className?: string;
+  isStreaming?: boolean;
 };
 
 /** Renders AI / exported markdown safely as React elements (no raw HTML). */
-export function MarkdownReport({ source, className }: Props) {
+export function MarkdownReport({ source, className, isStreaming = false }: Props) {
   const md = normalizeAiReportMarkdown(source);
   if (!md) return null;
 
@@ -26,6 +27,12 @@ export function MarkdownReport({ source, className }: Props) {
       >
         {md}
       </ReactMarkdown>
+      {isStreaming ? (
+        <div className="veritas-stream-cursor" aria-live="polite">
+          <span className="veritas-stream-caret" aria-hidden />
+          <span>Streaming tokens…</span>
+        </div>
+      ) : null}
     </div>
   );
 }

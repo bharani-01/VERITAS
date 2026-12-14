@@ -1,19 +1,35 @@
 import { useEffect, useRef } from "react";
+import type { AiStreamEventPayload } from "./aiStream";
 import type { Scan } from "./workspace";
 
-export type WorkspaceWsScanEvent = {
-  type: "scan_updated";
+export type WorkspaceWsAiEvent = Extract<
+  AiStreamEventPayload,
+  { type: "ai_summary_status" | "ai_summary_delta" | "ai_summary_done" }
+> & {
   project_id: string;
   scan_id: string;
-  scan: Scan;
 };
+
+export type WorkspaceWsScanEvent =
+  | {
+      type: "scan_updated";
+      project_id: string;
+      scan_id: string;
+      scan: Scan;
+    }
+  | WorkspaceWsAiEvent;
 
 export function useWorkspaceWs(
   enabled: boolean,
   onScanUpdate: (scan: Scan) => void,
+  onAiEvent?: (event: WorkspaceWsAiEvent) => void,
 ): void {
   const cbRef = useRef(onScanUpdate);
-  cbRef.current = onScanUpdate;
+  const aiCbRef = useRef(onAiEvent);
+  useEffect(() => {
+    cbRef.current = onScanUpdate;
+    aiCbRef.current = onAiEvent;
+  });
 
   useEffect(() => {
     if (!enabled) return;
@@ -47,6 +63,12 @@ export function useWorkspaceWs(
             const msg = JSON.parse(event.data) as WorkspaceWsScanEvent;
             if (msg.type === "scan_updated" && msg.scan) {
               cbRef.current(msg.scan);
+            } else if (
+              msg.type === "ai_summary_status" ||
+              msg.type === "ai_summary_delta" ||
+              msg.type === "ai_summary_done"
+            ) {
+              aiCbRef.current?.(msg);
             }
           } catch {
             // ignore non-json

@@ -2,6 +2,11 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
 import { ScanReportModal } from "../components/ScanReportModal";
+import {
+  initialAiStreamState,
+  reduceAiStreamState,
+  type AiLiveStreamState,
+} from "../lib/aiStream";
 import { api } from "../lib/api";
 import { useDocumentTitle } from "../lib/documentTitle";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
@@ -21,6 +26,11 @@ export function UserScanDetailPage() {
   const [findingsLoading, setFindingsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [wsAiState, setWsAiState] = useState<AiLiveStreamState>(() => initialAiStreamState());
+
+  useEffect(() => {
+    setWsAiState(initialAiStreamState());
+  }, [scanId]);
 
   const short = (scan?.commit_short || scan?.commit_sha || "").slice(0, 7);
   useDocumentTitle(project ? `${short || "Scan"} · ${project.name}` : "Scan details");
@@ -65,11 +75,22 @@ export function UserScanDetailPage() {
     };
   }, [projectId, scanId]);
 
-  useWorkspaceWs(Boolean(projectId && scanId), (updatedScan) => {
-    if (updatedScan.id === scanId && updatedScan.project_id === projectId) {
-      setScan(updatedScan);
-    }
-  });
+  useWorkspaceWs(
+    Boolean(projectId && scanId),
+    (updatedScan) => {
+      if (updatedScan.id === scanId && updatedScan.project_id === projectId) {
+        setScan(updatedScan);
+      }
+    },
+    (aiEvent) => {
+      if (aiEvent.scan_id !== scanId || aiEvent.project_id !== projectId) return;
+      setWsAiState((prev) => reduceAiStreamState(prev, aiEvent));
+      if (aiEvent.type === "ai_summary_done" && aiEvent.scan) {
+        const doneScan = aiEvent.scan;
+        setScan((prev) => (prev ? { ...prev, ...doneScan } : doneScan));
+      }
+    },
+  );
 
   useEffect(() => {
     if (!scanId || !scan) return;
@@ -147,6 +168,7 @@ export function UserScanDetailPage() {
       onShared={(updated) => setScan((prev) => (prev ? { ...prev, ...updated } : updated))}
       onScanUpdated={(updated) => setScan((prev) => (prev ? { ...prev, ...updated } : updated))}
       onFindingsChange={setFindings}
+      wsAiState={wsAiState}
       onCancelScan={isActive(scan.status) ? () => void cancelScan() : undefined}
       cancelBusy={cancelBusy}
     />
