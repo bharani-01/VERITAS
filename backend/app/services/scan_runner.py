@@ -615,7 +615,7 @@ def run_scan_job(scan_id: str) -> None:
                             "Auditing Python packages…",
                             lambda: run_pip_audit(repo_path),
                             "Python package audit finished",
-                            "No pip-audit issues found",
+                            "No Python package issues found",
                             "Found {n} Python package issue(s)",
                         ),
                         (
@@ -626,8 +626,8 @@ def run_scan_job(scan_id: str) -> None:
                             "Deep dependency & config check…",
                             lambda: run_trivy(repo_path),
                             "Deep SCA finished",
-                            "No Trivy issues found",
-                            "Found {n} Trivy finding(s)",
+                            "No deep dependency issues found",
+                            "Found {n} deep dependency issue(s)",
                         ),
                         (
                             "checkov",
@@ -637,7 +637,7 @@ def run_scan_job(scan_id: str) -> None:
                             "Checking infrastructure as code…",
                             lambda: run_checkov(repo_path),
                             "IaC check finished",
-                            "No Checkov issues found",
+                            "No IaC issues found",
                             "Found {n} IaC issue(s)",
                         ),
                         (
@@ -664,7 +664,7 @@ def run_scan_job(scan_id: str) -> None:
                             "Python security pass…",
                             lambda: run_bandit(repo_path, excludes=excludes),
                             "Python security pass finished",
-                            "No Bandit issues found",
+                            "No Python security issues found",
                             "Found {n} Python security issue(s)",
                         ),
                         (
@@ -675,7 +675,7 @@ def run_scan_job(scan_id: str) -> None:
                             "Node.js security pass…",
                             lambda: run_njsscan(repo_path),
                             "Node.js security pass finished",
-                            "No njsscan issues found",
+                            "No Node.js issues found",
                             "Found {n} Node.js issue(s)",
                         ),
                         (

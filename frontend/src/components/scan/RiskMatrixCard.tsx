@@ -64,7 +64,7 @@ export function getRiskTier(likelihood: number, impact: number): RiskTierInfo {
       color: "var(--color-status-orange-text)",
       badgeBg: "var(--color-orange-600)",
       badgeColor: "#ffffff",
-      description: "High impact flaw with proven exploit vector or multi-engine confirmation. Remediate in 7-14 days.",
+      description: "High impact flaw with proven exploit vector or cross-layer confirmation. Remediate in 7-14 days.",
     };
   }
   if (product >= 5) {

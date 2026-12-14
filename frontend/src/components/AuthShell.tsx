@@ -11,7 +11,7 @@ type AuthShellProps = {
 };
 
 const HIGHLIGHTS = [
-  "Multi-engine Secrets, SCA, SAST & DAST",
+  "Automated Secrets, SCA, SAST & DAST",
   "Approved identity & full audit trail",
   "EPSS, KEV, SBOM & SLA governance",
 ];

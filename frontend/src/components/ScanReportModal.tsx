@@ -17,6 +17,12 @@ import { RiskMatrixCard, computeFindingRiskCell, type RiskCellCoord } from "./sc
 import { ScanSbomTab } from "./scan/ScanSbomTab";
 import type { ScanFindingPhase6A } from "../types/phase6a";
 import { api } from "../lib/api";
+import {
+  detectionCategoryLabel,
+  sanitizeFindingText,
+  sanitizeProgressLog,
+  sanitizeRuleId,
+} from "../lib/detectionLabels";
 import { githubBlobUrl, githubCommitUrl } from "../lib/githubLinks";
 import { exportScanReport, sortFindingsByRisk, type ExportFormat } from "../lib/reportExport";
 import { formatScanDuration, scanTriggerLabel, shortCommit } from "../lib/scanDisplay";
@@ -276,11 +282,11 @@ export function ScanReportModal({
       const q = searchQuery.toLowerCase().trim();
       list = list.filter(
         (f) =>
-          f.title.toLowerCase().includes(q) ||
+          sanitizeFindingText(f.title).toLowerCase().includes(q) ||
           (f.file_path && f.file_path.toLowerCase().includes(q)) ||
           (f.cve_id && f.cve_id.toLowerCase().includes(q)) ||
-          (f.rule_id && f.rule_id.toLowerCase().includes(q)) ||
-          (f.engine && f.engine.toLowerCase().includes(q)),
+          (sanitizeRuleId(f.rule_id) || "").toLowerCase().includes(q) ||
+          detectionCategoryLabel(f.engine, f.vuln_family).toLowerCase().includes(q),
       );
     }
 
@@ -315,7 +321,9 @@ export function ScanReportModal({
         case "title_desc":
           return b.title.localeCompare(a.title);
         case "engine_asc":
-          return (a.engine || "").localeCompare(b.engine || "");
+          return detectionCategoryLabel(a.engine, a.vuln_family).localeCompare(
+            detectionCategoryLabel(b.engine, b.vuln_family),
+          );
         case "sla_asc":
           return (a.sla_due_at || "9999").localeCompare(b.sla_due_at || "9999");
         default:
@@ -368,8 +376,9 @@ export function ScanReportModal({
         label = `Category: ${(f.vuln_family || "General").toUpperCase()}`;
         order = key.charCodeAt(0);
       } else if (groupBy === "engine") {
-        key = (f.engine || "unknown").toLowerCase();
-        label = `Engine: ${f.engine || "Unknown"}`;
+        const layerLabel = detectionCategoryLabel(f.engine, f.vuln_family);
+        key = layerLabel.toLowerCase();
+        label = `Analysis Layer: ${layerLabel}`;
         order = key.charCodeAt(0);
       } else if (groupBy === "status") {
         key = f.status.toLowerCase();
@@ -462,9 +471,9 @@ export function ScanReportModal({
       >
         <span className={`badge ${f.severity}`}>{f.severity}</span>
         <span className="finding-row-main">
-          <b>{f.title}</b>
+          <b>{sanitizeFindingText(f.title)}</b>
           <span className="muted small">
-            {f.engine}
+            {detectionCategoryLabel(f.engine, f.vuln_family)}
             {f.file_path
               ? ` · ${f.file_path}${f.line_start ? `:${f.line_start}` : ""}`
               : ""}
@@ -506,7 +515,9 @@ export function ScanReportModal({
   const liveLogs = scan.progress?.logs || [];
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
 
-  const aiReport = scan.summary?.ai_report?.trim() || null;
+  const aiReport = scan.summary?.ai_report?.trim()
+    ? sanitizeFindingText(scan.summary.ai_report.trim())
+    : null;
 
   useEffect(() => {
     const el = liveLogRef.current;
@@ -735,7 +746,7 @@ export function ScanReportModal({
               <ul>
                 {liveLogs.map((row, i) => (
                   <li key={`${row.t || "log"}-${i}`}>
-                    <span className="scan-live-log-msg">{row.msg}</span>
+                    <span className="scan-live-log-msg">{sanitizeProgressLog(row.msg)}</span>
                   </li>
                 ))}
               </ul>
@@ -1077,7 +1088,7 @@ export function ScanReportModal({
                 </div>
                 <div className="finding-drawer-head">
                   <p className="modal-kicker">Finding</p>
-                  <h2 id="finding-drawer-title">{selected.title}</h2>
+                  <h2 id="finding-drawer-title">{sanitizeFindingText(selected.title)}</h2>
                 </div>
                 <div className="finding-drawer-body">
                   <div className="finding-head">
@@ -1091,8 +1102,8 @@ export function ScanReportModal({
                     />
                   </div>
                   <p className="muted small">
-                    {selected.engine}
-                    {selected.rule_id ? ` · ${selected.rule_id}` : ""}
+                    {detectionCategoryLabel(selected.engine, selected.vuln_family)}
+                    {sanitizeRuleId(selected.rule_id) ? ` · ${sanitizeRuleId(selected.rule_id)}` : ""}
                     {selected.cwe ? ` · ${selected.cwe}` : ""}
                   </p>
                   {selected.file_path ? (
@@ -1110,7 +1121,7 @@ export function ScanReportModal({
                       )}
                     </p>
                   ) : null}
-                  {selected.message ? <p>{selected.message}</p> : null}
+                  {selected.message ? <p>{sanitizeFindingText(selected.message)}</p> : null}
                   {selected.snippet ? <pre className="finding-snippet">{selected.snippet}</pre> : null}
 
                   <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
@@ -1159,7 +1170,7 @@ export function ScanReportModal({
                   {selected.ai_verdict ? (
                     <p>
                       <b>AI:</b> {selected.ai_verdict}
-                      {selected.ai_rationale ? ` — ${selected.ai_rationale}` : ""}
+                      {selected.ai_rationale ? ` — ${sanitizeFindingText(selected.ai_rationale)}` : ""}
                     </p>
                   ) : null}
                 </div>

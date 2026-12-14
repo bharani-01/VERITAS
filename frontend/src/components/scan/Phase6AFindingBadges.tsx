@@ -17,14 +17,14 @@ export const DeduplicationCalloutBanner: React.FC<{
       <div className="flex items-center gap-2.5">
         <span className="inline-block size-2 rounded-full bg-accent-500 shadow-[0_0_6px_rgba(37,99,235,0.45)]" />
         <span>
-          <strong className="text-text-primary">Deduplicated across 12 engines</strong> ·{" "}
+          <strong className="text-text-primary">Correlated across security layers</strong> ·{" "}
           <span className="font-semibold text-status-blue-text">
             {correlatedCount} canonical findings
           </span>
           {saved > 0 && (
             <span className="text-text-secondary">
               {" "}
-              ({saved} duplicate tool hits merged from {rawCount} raw alerts)
+              ({saved} duplicate signals merged from {rawCount} raw alerts)
             </span>
           )}
         </span>
@@ -97,9 +97,9 @@ export const Phase6AFindingBadges: React.FC<{
           variant="caption"
           color="lime"
           className="font-semibold cursor-help"
-          title={`Confirmed by: ${finding.matched_engines.join(", ")}`}
+          title="Independently confirmed across multiple security analysis layers"
         >
-          Confirmed by {finding.engine_count} engines
+          Cross-verified ({finding.engine_count}x)
         </Chip>
       )}
 
@@ -107,7 +107,7 @@ export const Phase6AFindingBadges: React.FC<{
         variant="caption"
         color="gray"
         className="font-mono font-semibold tabular-nums"
-        title="Composite VERITAS Priority Score (Severity + CISA KEV + EPSS + Multi-Engine Consensus)"
+        title="Composite VERITAS Priority Score (Severity + CISA KEV + EPSS + Cross-Layer Consensus)"
       >
         P-Score: {finding.effective_priority_score.toFixed(1)}/10
       </Chip>
@@ -165,7 +165,7 @@ export const FindingQuickFilterBar: React.FC<{
     },
     {
       id: "multi_engine",
-      label: "Multi-Engine Confirmed (2+)",
+      label: "Cross-Layer Confirmed (2+)",
       count: multiEngineCount,
       activeClass: "bg-emerald-600 text-white border-emerald-600 shadow-xs",
     },

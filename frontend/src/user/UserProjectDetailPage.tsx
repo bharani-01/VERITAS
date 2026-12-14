@@ -32,18 +32,18 @@ import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ScanHistoryList } from "./ScanHistoryList";
 
 const ALL_ENGINE_CATALOG = [
-  { key: "gitleaks", label: "Gitleaks", category: "Secrets" },
-  { key: "osv", label: "OSV", category: "Dependencies" },
-  { key: "semgrep", label: "Semgrep", category: "SAST" },
-  { key: "trufflehog", label: "TruffleHog", category: "Deep secrets" },
-  { key: "detect_secrets", label: "detect-secrets", category: "Entropy" },
-  { key: "trivy", label: "Trivy", category: "Deep SCA" },
-  { key: "pip_audit", label: "pip-audit", category: "Python pkgs" },
-  { key: "checkov", label: "Checkov", category: "IaC" },
-  { key: "bandit", label: "Bandit", category: "Python SAST" },
-  { key: "njsscan", label: "njsscan", category: "Node SAST" },
-  { key: "hadolint", label: "Hadolint", category: "Dockerfile" },
-  { key: "shellcheck", label: "ShellCheck", category: "Shell" },
+  { key: "gitleaks", label: "Secrets Detection", category: "Credentials" },
+  { key: "osv", label: "Dependency Advisory", category: "Packages" },
+  { key: "semgrep", label: "Static Code Analysis", category: "App code" },
+  { key: "trufflehog", label: "Deep Secret Audit", category: "History & keys" },
+  { key: "detect_secrets", label: "Secret Heuristics", category: "Entropy" },
+  { key: "trivy", label: "Deep Supply Chain", category: "Containers & SCA" },
+  { key: "pip_audit", label: "Python Packages", category: "PyPI audit" },
+  { key: "checkov", label: "Infrastructure as Code", category: "Cloud & IaC" },
+  { key: "bandit", label: "Python Code Rules", category: "Python AST" },
+  { key: "njsscan", label: "JavaScript & Node", category: "JS / Node rules" },
+  { key: "hadolint", label: "Dockerfile Security", category: "Containers" },
+  { key: "shellcheck", label: "Shell Script Rules", category: "Shell & CI" },
 ] as const;
 
 type EngineKey = (typeof ALL_ENGINE_CATALOG)[number]["key"];
@@ -358,7 +358,7 @@ export function UserProjectDetailPage() {
     }
     if (savedSnapshot.engines.join(",") !== activeEnginesList.join(",")) {
       diffs.push({
-        label: "Engines",
+        label: "Security modules",
         from: `${savedSnapshot.engines.length} of ${ALL_ENGINE_CATALOG.length} active`,
         to: `${activeEnginesList.length} of ${ALL_ENGINE_CATALOG.length} active`,
       });
@@ -429,7 +429,7 @@ export function UserProjectDetailPage() {
     setError(null);
     try {
       if (!activeEnginesList.length) {
-        setError("Select at least one engine.");
+        setError("Select at least one security module.");
         setBusy(false);
         return;
       }
@@ -482,7 +482,7 @@ export function UserProjectDetailPage() {
   function onAskSaveOptions() {
     setError(null);
     if (!activeEnginesList.length) {
-      setError("Select at least one engine before saving.");
+      setError("Select at least one security module before saving.");
       setShowDeepAdvanced(true);
       return;
     }
@@ -496,7 +496,7 @@ export function UserProjectDetailPage() {
     setOptionsSaved(false);
     try {
       if (!activeEnginesList.length) {
-        setError("Select at least one engine before saving.");
+        setError("Select at least one security module before saving.");
         setOptionsBusy(false);
         return;
       }
@@ -647,7 +647,9 @@ export function UserProjectDetailPage() {
                 </span>
               </Chip>
               <Chip variant="caption" color="neutral">
-                {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} engines
+                {activeEnginesList.length === ALL_ENGINE_CATALOG.length
+                  ? `Full suite (${ALL_ENGINE_CATALOG.length} modules)`
+                  : `${activeEnginesList.length}/${ALL_ENGINE_CATALOG.length} modules`}
               </Chip>
               {autoScan && (
                 <Chip variant="caption" color="lime">
@@ -687,7 +689,7 @@ export function UserProjectDetailPage() {
               <div className="flex flex-col gap-0.5">
                 <h2 className="m-0 text-body-semibold text-text-primary">Scan &amp; project options</h2>
                 <p className="m-0 text-caption-1-regular text-text-secondary">
-                  Configure core scan defaults below, or expand advanced engines and policies.
+                  Configure core scan defaults below, or expand advanced modules and policies.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -921,7 +923,7 @@ export function UserProjectDetailPage() {
                   <div className="flex flex-col gap-0.5">
                     <span className="text-body-medium text-text-primary">Advanced options</span>
                     <span className="text-caption-1-regular text-text-tertiary">
-                      Scan mode ({formatMode(scanMode)}), engines ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} active), excludes, severity gate, DAST &amp; SLA
+                      Scan mode ({formatMode(scanMode)}), coverage ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} modules), excludes, severity gate, DAST &amp; SLA
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -929,7 +931,7 @@ export function UserProjectDetailPage() {
                       {formatMode(scanMode)}
                     </Chip>
                     <Chip variant="caption" color="neutral">
-                      {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} engines
+                      {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} modules
                     </Chip>
                     <RiArrowDownSLine
                       className={cx(
@@ -956,12 +958,12 @@ export function UserProjectDetailPage() {
                           {
                             id: "rules_plus_ai" as const,
                             label: "Rules + AI",
-                            hint: "Selected engines + OpenRouter review & Groq report",
+                            hint: "Full security modules + AI code review & executive summary",
                           },
                           {
                             id: "rules_only" as const,
                             label: "Rules only",
-                            hint: "Static/SCA/Secrets engines without LLM analysis",
+                            hint: "Deterministic static, dependency & secrets checks without AI",
                           },
                         ].map((m) => {
                           const active = scanMode === m.id;
@@ -987,11 +989,11 @@ export function UserProjectDetailPage() {
                       </div>
                     </div>
 
-                    {/* Engines */}
+                    {/* Coverage modules */}
                     <div className="flex flex-col gap-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-body-medium text-text-primary">
-                          Security engines ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length})
+                          Security coverage modules ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length})
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button
@@ -1255,7 +1257,7 @@ export function UserProjectDetailPage() {
                       </div>
                     )}
                     <p className="m-0 text-caption-1-regular text-text-tertiary">
-                      Active defaults: {formatDepth(securityLevel)} depth · {formatScope(scanScope)} · {formatMode(scanMode)} · {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} engines.
+                      Active defaults: {formatDepth(securityLevel)} depth · {formatScope(scanScope)} · {formatMode(scanMode)} · {activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} modules.
                     </p>
                   </div>
                   <div className="modal-actions">
@@ -1307,7 +1309,7 @@ export function UserProjectDetailPage() {
                     </button>
                   </div>
                   <p className="modal-copy">
-                    Run {formatMode(scanMode)} ({scanScope === "changed" ? "changed files" : "full tree"} · {activeEnginesList.length} engines) on{" "}
+                    Run {formatMode(scanMode)} ({scanScope === "changed" ? "changed files" : "full tree"} · {activeEnginesList.length} modules) on{" "}
                     <strong>{target.trim() || project.github_repo_full_name || "the project target"}</strong>
                     {scanRef.trim() ? (
                       <>

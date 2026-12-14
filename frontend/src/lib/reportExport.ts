@@ -1,4 +1,9 @@
 import type { Finding, Scan } from "./workspace";
+import {
+  detectionCategoryLabel,
+  sanitizeFindingText,
+  sanitizeRuleId,
+} from "./detectionLabels";
 import { normalizeAiReportMarkdown } from "./normalizeAiReportMarkdown";
 
 export type ExportFormat = "md" | "json" | "csv" | "html" | "sarif";
@@ -52,22 +57,24 @@ export function buildMarkdownReport(scan: Scan, findings: Finding[], projectName
   if (!sorted.length) {
     lines.push(`_No findings._`, ``);
   } else {
-    lines.push(`| Risk | Severity | Title | Location | Engine |`, `| ---: | --- | --- | --- | --- |`);
+    lines.push(`| Risk | Severity | Title | Location | Analysis Layer |`, `| ---: | --- | --- | --- | --- |`);
     for (const f of sorted) {
+      const layer = detectionCategoryLabel(f.engine, f.vuln_family);
       const loc = f.file_path ? `${f.file_path}${f.line_start ? `:${f.line_start}` : ""}` : "—";
       lines.push(
-        `| ${f.risk_score.toFixed(1)} | ${f.severity} | ${esc(f.title)} | ${esc(loc)} | ${f.engine} |`,
+        `| ${f.risk_score.toFixed(1)} | ${f.severity} | ${esc(sanitizeFindingText(f.title))} | ${esc(loc)} | ${layer} |`,
       );
     }
     lines.push(``);
     for (const f of sorted) {
-      lines.push(`### ${f.title}`);
-      lines.push(`- Risk **${f.risk_score.toFixed(1)}** · ${f.severity} · ${f.vuln_family} · ${f.engine}`);
+      const layer = detectionCategoryLabel(f.engine, f.vuln_family);
+      lines.push(`### ${sanitizeFindingText(f.title)}`);
+      lines.push(`- Risk **${f.risk_score.toFixed(1)}** · ${f.severity} · ${f.vuln_family} · ${layer}`);
       if (f.file_path) lines.push(`- Location: \`${f.file_path}${f.line_start ? `:${f.line_start}` : ""}\``);
-      if (f.message) lines.push(``, f.message, ``);
+      if (f.message) lines.push(``, sanitizeFindingText(f.message), ``);
       if (f.countermeasures?.[0]?.steps?.length) {
         lines.push(`**Remediation**`);
-        for (const step of f.countermeasures[0].steps) lines.push(`- ${step}`);
+        for (const step of f.countermeasures[0].steps) lines.push(`- ${sanitizeFindingText(step)}`);
         lines.push(``);
       }
     }
@@ -77,14 +84,14 @@ export function buildMarkdownReport(scan: Scan, findings: Finding[], projectName
 
 export function buildCsvReport(findings: Finding[]): string {
   const sorted = sortFindingsByRisk(findings);
-  const header = ["risk_score", "severity", "title", "family", "engine", "file", "line", "cwe"];
+  const header = ["risk_score", "severity", "title", "family", "layer", "file", "line", "cwe"];
   const rows = sorted.map((f) =>
     [
       f.risk_score,
       f.severity,
-      JSON.stringify(f.title),
+      JSON.stringify(sanitizeFindingText(f.title)),
       f.vuln_family,
-      f.engine,
+      JSON.stringify(detectionCategoryLabel(f.engine, f.vuln_family)),
       JSON.stringify(f.file_path || ""),
       f.line_start ?? "",
       f.cwe || "",
@@ -108,21 +115,24 @@ export function buildSarifReport(scan: Scan, findings: Finding[], projectName?: 
   const sorted = sortFindingsByRisk(findings);
   const rulesByKey = new Map<string, { id: string; name: string; shortDescription: { text: string } }>();
   const results = sorted.map((f) => {
-    const ruleId = f.rule_id || `${f.engine}:${f.vuln_family}`;
+    const layer = detectionCategoryLabel(f.engine, f.vuln_family);
+    const cleanTitle = sanitizeFindingText(f.title);
+    const cleanMsg = sanitizeFindingText(f.message || f.title);
+    const ruleId = sanitizeRuleId(f.rule_id) || `${layer.toLowerCase().replace(/[^a-z0-9]+/g, "-")}:${f.vuln_family}`;
     if (!rulesByKey.has(ruleId)) {
       rulesByKey.set(ruleId, {
         id: ruleId,
-        name: f.title.slice(0, 120),
-        shortDescription: { text: f.title.slice(0, 200) },
+        name: cleanTitle.slice(0, 120),
+        shortDescription: { text: cleanTitle.slice(0, 200) },
       });
     }
     const result: Record<string, unknown> = {
       ruleId,
       level: SEVERITY_SARIF[(f.severity || "").toLowerCase()] || "warning",
-      message: { text: f.message || f.title },
+      message: { text: cleanMsg },
       properties: {
         severity: f.severity,
-        engine: f.engine,
+        layer,
         family: f.vuln_family,
         risk_score: f.risk_score,
         status: f.status,
@@ -177,9 +187,49 @@ function buildMarkdownWithAi(scan: Scan, findings: Finding[], projectName?: stri
   let md = buildMarkdownReport(scan, findings, projectName);
   const report = scan.summary?.ai_report?.trim();
   if (report) {
-    md += `\n## AI final report\n\n${normalizeAiReportMarkdown(report)}\n`;
+    md += `\n## AI final report\n\n${normalizeAiReportMarkdown(sanitizeFindingText(report))}\n`;
   }
   return md;
+}
+
+function sanitizeExportJson(scan: Scan, findings: Finding[]) {
+  const {
+    engines: _ignoredEngines,
+    engine: _ignoredEngine,
+    options: rawSummaryOptions,
+    ai_report: rawAiReport,
+    ...restSummary
+  } = scan.summary || {};
+  const cleanSummaryOptions = rawSummaryOptions
+    ? (() => {
+        const { engines: _ignoredSummaryOptEngines, ...rest } = rawSummaryOptions as Record<string, unknown>;
+        return rest;
+      })()
+    : undefined;
+  const { engines: _ignoredOpts, ...restScanOpts } = scan.options || {};
+  return {
+    scan: {
+      ...scan,
+      options: scan.options ? restScanOpts : undefined,
+      summary: scan.summary
+        ? {
+            ...restSummary,
+            ...(cleanSummaryOptions ? { options: cleanSummaryOptions } : {}),
+            ...(rawAiReport ? { ai_report: sanitizeFindingText(rawAiReport) } : {}),
+          }
+        : undefined,
+    },
+    findings: sortFindingsByRisk(findings).map(
+      ({ engine, matched_engines: _matched, ...rest }) => ({
+        ...rest,
+        analysis_layer: detectionCategoryLabel(engine, rest.vuln_family),
+        title: sanitizeFindingText(rest.title),
+        message: rest.message ? sanitizeFindingText(rest.message) : rest.message,
+        rule_id: sanitizeRuleId(rest.rule_id),
+        ai_rationale: rest.ai_rationale ? sanitizeFindingText(rest.ai_rationale) : rest.ai_rationale,
+      }),
+    ),
+  };
 }
 
 export function downloadReport(filename: string, content: string, mime: string) {
@@ -202,7 +252,7 @@ export function exportScanReport(
   if (format === "json") {
     downloadReport(
       `${base}.json`,
-      JSON.stringify({ scan, findings: sortFindingsByRisk(findings) }, null, 2),
+      JSON.stringify(sanitizeExportJson(scan, findings), null, 2),
       "application/json",
     );
     return;

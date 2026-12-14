@@ -19,6 +19,11 @@ import { BuiButton, BuiButtonLink } from "../components/boardui/Button";
 import { Chip, type ChipColor } from "../components/boardui/Chip";
 import { BuiSearchPill, BuiStatRow, BuiTableCard } from "../components/boardui/MarketingWidgets";
 import { ThemeToggle } from "../components/boardui/ThemeToggle";
+import {
+  detectionCategoryLabel,
+  sanitizeFindingText,
+  sanitizeRuleId,
+} from "../lib/detectionLabels";
 import { githubBlobUrl, githubCommitUrl } from "../lib/githubLinks";
 import { exportScanReport, sortFindingsByRisk, type ExportFormat } from "../lib/reportExport";
 import { shortCommit } from "../lib/scanDisplay";
@@ -96,10 +101,10 @@ export function SharedReportPage() {
       if (severityFilter !== "all" && f.severity.toLowerCase() !== severityFilter) return false;
       if (!q) return true;
       return (
-        f.title.toLowerCase().includes(q) ||
+        sanitizeFindingText(f.title).toLowerCase().includes(q) ||
         (f.file_path || "").toLowerCase().includes(q) ||
-        f.engine.toLowerCase().includes(q) ||
-        (f.rule_id || "").toLowerCase().includes(q)
+        detectionCategoryLabel(f.engine, f.vuln_family).toLowerCase().includes(q) ||
+        (sanitizeRuleId(f.rule_id) || "").toLowerCase().includes(q)
       );
     });
   }, [sorted, search, severityFilter]);
@@ -270,11 +275,11 @@ export function SharedReportPage() {
                 <h2 className="m-0 text-body-semibold text-text-primary">AI Executive Summary</h2>
               </div>
               <Chip variant="caption" color="purple">
-                Groq Triage
+                VERITAS AI
               </Chip>
             </div>
             <div className="rounded-2xl bg-background-inner-default p-4 shadow-card border border-border-table/50">
-              <MarkdownReport source={scan.summary.ai_report} className="ai-report-body" />
+              <MarkdownReport source={sanitizeFindingText(scan.summary.ai_report)} className="ai-report-body" />
             </div>
           </section>
         ) : null}
@@ -330,9 +335,9 @@ export function SharedReportPage() {
                     </td>
                     <td>
                       <div className="flex flex-col gap-0.5 min-w-0">
-                        <span className="text-body-medium text-text-primary">{f.title}</span>
+                        <span className="text-body-medium text-text-primary">{sanitizeFindingText(f.title)}</span>
                         <span className="text-caption-1-regular text-text-tertiary font-mono">
-                          {f.engine}
+                          {detectionCategoryLabel(f.engine, f.vuln_family)}
                           {f.file_path ? ` · ${f.file_path}${f.line_start ? `:${f.line_start}` : ""}` : ""}
                         </span>
                       </div>
@@ -383,7 +388,7 @@ export function SharedReportPage() {
                 </div>
                 <div className="finding-drawer-head">
                   <p className="modal-kicker">Finding</p>
-                  <h2 id="shared-finding-title">{selected.title}</h2>
+                  <h2 id="shared-finding-title">{sanitizeFindingText(selected.title)}</h2>
                 </div>
                 <div className="finding-drawer-body">
                   <div className="finding-head">
@@ -398,8 +403,8 @@ export function SharedReportPage() {
                     </Chip>
                   </div>
                   <p className="muted small">
-                    {selected.engine}
-                    {selected.rule_id ? ` · ${selected.rule_id}` : ""}
+                    {detectionCategoryLabel(selected.engine, selected.vuln_family)}
+                    {sanitizeRuleId(selected.rule_id) ? ` · ${sanitizeRuleId(selected.rule_id)}` : ""}
                   </p>
                   {selected.file_path ? (
                     <p>
@@ -416,7 +421,7 @@ export function SharedReportPage() {
                       )}
                     </p>
                   ) : null}
-                  {selected.message ? <p>{selected.message}</p> : null}
+                  {selected.message ? <p>{sanitizeFindingText(selected.message)}</p> : null}
                   {selected.snippet ? <pre className="finding-snippet">{selected.snippet}</pre> : null}
                   {selected.ai_verdict ? (
                     <p>

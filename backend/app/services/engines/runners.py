@@ -363,7 +363,7 @@ def run_semgrep(
             meta_extra = extra.get("metadata") or {}
             severity = normalize_severity(extra.get("severity") or meta_extra.get("severity"))
             rule_id = item.get("check_id")
-            title = (extra.get("message") or rule_id or "Semgrep finding")[:512]
+            title = (extra.get("message") or rule_id or "Static code issue")[:512]
             cwes = meta_extra.get("cwe") or []
             cwe = cwes[0] if isinstance(cwes, list) and cwes else (cwes if isinstance(cwes, str) else None)
             owasp = meta_extra.get("owasp")
@@ -432,7 +432,7 @@ def run_trufflehog(workdir: Path) -> tuple[list[NormalizedFinding], dict]:
             src = src_meta.get("Filesystem") or src_meta.get("Git") or {}
             file_path = src.get("file") or src.get("file_name")
             line_no = src.get("line")
-            title = f"TruffleHog: {detector}" + (" (verified)" if verified else "")
+            title = f"Verified secret ({detector})" if verified else f"Exposed secret ({detector})"
             snippet = str(raw_secret)
             if len(snippet) > 80:
                 snippet = snippet[:80] + "…"
@@ -753,11 +753,11 @@ def run_detect_secrets(workdir: Path, *, excludes: list[str] | None = None) -> t
                     findings.append(
                         NormalizedFinding(
                             engine="detect_secrets",
-                            title=f"detect-secrets: {kind}"[:512],
+                            title=f"Potential secret ({kind})"[:512],
                             severity="high",
                             rule_id=str(kind)[:120],
                             vuln_family="secret",
-                            message=f"Possible secret ({kind}) flagged by detect-secrets.",
+                            message=f"Possible secret ({kind}) flagged by entropy heuristics.",
                             file_path=str(file_path),
                             line_start=item.get("line_number"),
                             raw=item,
@@ -957,7 +957,7 @@ def run_njsscan(workdir: Path) -> tuple[list[NormalizedFinding], dict]:
                     if not isinstance(item, dict):
                         continue
                     meta_info = item.get("metadata") or {}
-                    rule_id = item.get("rule_id") or meta_info.get("cwe") or "njsscan"
+                    rule_id = item.get("rule_id") or meta_info.get("cwe") or "node-sast"
                     title = meta_info.get("description") or item.get("match_string") or rule_id
                     sev = meta_info.get("severity") or "WARNING"
                     findings.append(
@@ -1046,7 +1046,7 @@ def run_hadolint(workdir: Path) -> tuple[list[NormalizedFinding], dict]:
                 findings.append(
                     NormalizedFinding(
                         engine="hadolint",
-                        title=f"Hadolint {code}: {item.get('message') or code}"[:512],
+                        title=f"Dockerfile {code}: {item.get('message') or code}"[:512],
                         severity=normalize_severity(sev),
                         rule_id=str(code)[:120],
                         vuln_family="other",
@@ -1120,7 +1120,7 @@ def run_shellcheck(workdir: Path) -> tuple[list[NormalizedFinding], dict]:
                 findings.append(
                     NormalizedFinding(
                         engine="shellcheck",
-                        title=f"ShellCheck SC{code}: {msg}"[:512],
+                        title=f"Shell script SC{code}: {msg}"[:512],
                         severity=normalize_severity(sev),
                         rule_id=f"SC{code}"[:120],
                         vuln_family="other",

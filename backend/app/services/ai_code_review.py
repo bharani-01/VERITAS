@@ -260,7 +260,7 @@ def review_repository(
                     engine="openrouter_review",
                     title=title,
                     severity=severity,
-                    rule_id=f"openrouter/{category}",
+                    rule_id=f"veritas-ai/{category}",
                     vuln_family=family,
                     message=rationale,
                     file_path=path,

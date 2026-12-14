@@ -179,7 +179,7 @@ def _parse_manifests_fallback(repo_workdir: str | Path) -> dict[str, Any]:
                 "purl": purl,
                 "licenses": licenses_list,
                 "properties": [
-                    {"name": "aquasecurity:trivy:PkgType", "value": ecosystem},
+                    {"name": "veritas:ecosystem", "value": ecosystem},
                     {"name": "veritas:source_file", "value": source_file},
                 ],
             }
@@ -531,6 +531,28 @@ def generate_and_persist_sbom(
                 with open(tmp_sbom_path, "r", encoding="utf-8", errors="replace") as f:
                     parsed = json.load(f)
                 if isinstance(parsed, dict) and parsed.get("bomFormat") == "CycloneDX":
+                    meta_block = parsed.get("metadata")
+                    if isinstance(meta_block, dict):
+                        meta_block["tools"] = [
+                            {
+                                "vendor": "VERITAS DevSecOps",
+                                "name": "veritas-cyclonedx-generator",
+                                "version": "6.0.0",
+                            }
+                        ]
+                    for comp in parsed.get("components") or []:
+                        if not isinstance(comp, dict):
+                            continue
+                        for prop in comp.get("properties") or []:
+                            if not isinstance(prop, dict):
+                                continue
+                            pname = str(prop.get("name") or "")
+                            if pname == "aquasecurity:trivy:PkgType":
+                                prop["name"] = "veritas:ecosystem"
+                            elif pname in ("aquasecurity:trivy:FilePath", "aquasecurity:trivy:SrcFile"):
+                                prop["name"] = "veritas:source_file"
+                            elif "trivy" in pname.lower() or "aquasecurity" in pname.lower():
+                                prop["name"] = pname.replace("aquasecurity:trivy:", "veritas:")
                     sbom_data = parsed
         except Exception as exc:
             logger.warning("Trivy CycloneDX CLI execution failed; using fallback manifest parser: %s", exc)

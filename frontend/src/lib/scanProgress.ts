@@ -1,3 +1,5 @@
+import { sanitizeProgressLog } from "./detectionLabels";
+
 /** Friendly Claude-style progress copy — never show raw engine names to users. */
 const PHASE_LABELS: Record<string, string> = {
   queued: "Getting ready…",
@@ -22,9 +24,9 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 export function scanProgressLabel(progress?: { phase?: string; label?: string } | null, status?: string): string {
-  if (progress?.label) return progress.label;
+  if (progress?.label) return sanitizeProgressLog(progress.label);
   const phase = progress?.phase || (status === "queued" ? "queued" : undefined);
-  if (phase && PHASE_LABELS[phase]) return PHASE_LABELS[phase];
+  if (phase && PHASE_LABELS[phase]) return sanitizeProgressLog(PHASE_LABELS[phase]);
   if (status === "running") return "Working…";
   if (status === "queued") return PHASE_LABELS.queued;
   return "";

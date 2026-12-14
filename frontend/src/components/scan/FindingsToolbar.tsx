@@ -102,7 +102,7 @@ export function FindingsToolbar({
             <option value="epss_desc">EPSS Score (Highest Exploitability)</option>
             <option value="title_asc">Title (A to Z)</option>
             <option value="title_desc">Title (Z to A)</option>
-            <option value="engine_asc">Detection Engine (A to Z)</option>
+            <option value="engine_asc">Analysis Layer (A to Z)</option>
             <option value="sla_asc">SLA Due Date (Urgent / Breached)</option>
           </select>
         </div>
@@ -117,7 +117,7 @@ export function FindingsToolbar({
             <option value="none">None (Flat list)</option>
             <option value="severity">Severity (Critical, High, Medium, Low)</option>
             <option value="vuln_family">Vulnerability Category (SAST, SCA, Secret)</option>
-            <option value="engine">Detection Engine (Semgrep, Trivy, Gitleaks)</option>
+            <option value="engine">Analysis Layer (SAST, SCA, Secrets)</option>
             <option value="status">Finding Status (Open, Triaged, Fixed)</option>
             <option value="exploitability">Threat Level (KEV, High EPSS, Standard)</option>
           </select>
@@ -133,7 +133,7 @@ export function FindingsToolbar({
             <option value="all">All Findings</option>
             <option value="kev">Actively Exploited (KEV)</option>
             <option value="high_epss">High EPSS (&gt;10%)</option>
-            <option value="multi_engine">Multi-Engine Confirmed (2+)</option>
+            <option value="multi_engine">Cross-Layer Confirmed (2+)</option>
             <option value="license">License Risks</option>
           </select>
         </div>

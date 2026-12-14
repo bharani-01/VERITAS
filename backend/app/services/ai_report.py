@@ -55,21 +55,40 @@ def generate_final_report(
         md = (
             f"# VERITAS security summary\n\n"
             f"**Project:** {project_name}\n**Target:** {target}\n\n"
-            f"No findings were reported by the scan engines.\n"
+            f"No findings were reported by the security scan.\n"
         )
         return {"status": "ok_empty", "report_markdown": md, "countermeasures": {}, "model": _model()}
+
+    layer_map = {
+        "gitleaks": "Secrets Detection",
+        "trufflehog": "Verified Secrets",
+        "detect_secrets": "Secret Heuristics",
+        "osv": "Dependency Audit",
+        "pip_audit": "Python Dependencies",
+        "trivy": "Supply Chain & Config",
+        "trivy_license": "License Compliance",
+        "semgrep": "Static Code Analysis",
+        "bandit": "Python Security",
+        "njsscan": "Node.js Security",
+        "checkov": "Infrastructure as Code",
+        "hadolint": "Container Security",
+        "shellcheck": "Shell Script Security",
+        "openrouter_review": "VERITAS AI Review",
+        "veritas_dast": "Live Web Probe",
+    }
 
     payload = []
     for i, f in enumerate(ranked):
         raw_meta = f.raw if isinstance(f.raw, dict) else {}
+        matched = raw_meta.get("matched_engines") or ([f.engine] if f.engine else [])
         payload.append(
             {
                 "i": i,
                 "title": (f.title or "")[:200],
                 "severity": f.severity,
                 "family": f.vuln_family,
-                "engine": f.engine,
-                "matched_engines": raw_meta.get("matched_engines") or [f.engine],
+                "analysis_layer": layer_map.get((f.engine or "").lower(), "VERITAS Security"),
+                "cross_layer_confirmations": len(matched),
                 "cve_id": raw_meta.get("cve_id"),
                 "is_kev": bool(raw_meta.get("is_kev", False)),
                 "epss_score": raw_meta.get("epss_score"),
@@ -86,9 +105,10 @@ def generate_final_report(
         "summary_markdown MUST be GitHub-Flavored Markdown with real structure: "
         "start with '# VERITAS Scan Executive Summary', then '##' sections "
         "(Active Exploits & Threat Intelligence, Critical Issues, Themes, Prioritized Fixes, etc.), "
-        "highlight any CISA KEV actively exploited CVEs, top EPSS probability scores, and cross-engine "
+        "highlight any CISA KEV actively exploited CVEs, top EPSS probability scores, and cross-layer "
         "deduplication savings first, use '- ' bullet lists for findings and P1/P2 fixes (bold the priority label), "
-        "and blank lines between sections. Keep steps concrete. No surrounding prose outside JSON."
+        "and blank lines between sections. Never mention third-party scanner, tool, engine, or AI vendor names; "
+        "refer only to VERITAS analysis layers. Keep steps concrete. No surrounding prose outside JSON."
     )
     user_msg = json.dumps(
         {
