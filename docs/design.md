@@ -17,7 +17,7 @@
 
 ## Tokens & Stylesheets
 
-- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs. Public auth screens (`AuthShell.tsx` + `auth-redesign.css`) use a full-viewport split layout (`#131519` showcase + BoardUI canvas) with `auth-mockup-device.jpg` and follow the OS system theme automatically.
+- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs. Public auth screens (`AuthShell.tsx` + `auth-redesign.css`) use a full-viewport split layout (`#131519` showcase + BoardUI canvas) with `auth-mockup-device.png` and follow the OS system theme automatically.
 - **BoardUI Semantic Tokens** (`frontend/src/styles/boardui-theme.css`):
   - Canvas & surfaces: `--color-background-canvas`, `--color-background-primary-default`, `--color-background-secondary-default`, `--color-background-inner-default`, `--color-stat-card-icon-background`.
   - Borders & elevation: `--color-border-table`, `--color-border-button-default`, `--color-separator-border`, `--shadow-sidebar`, `--shadow-nav-selected`, `--shadow-card`, `--shadow-dropdown`.

@@ -18,7 +18,7 @@
 
 @media (min-width: 1024px) {
   .v-auth-page {
-    grid-template-columns: minmax(420px, 47%) minmax(0, 53%);
+    grid-template-columns: minmax(440px, 47%) minmax(0, 53%);
   }
 }
 
@@ -29,10 +29,10 @@
   order: 2;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: 420px;
-  padding: 40px 28px 0;
+  align-items: stretch;
+  justify-content: space-between;
+  min-height: 520px;
+  padding: 56px 0 0;
   background: #131519;
   color: #fafafa;
   overflow: hidden;
@@ -43,7 +43,7 @@
   .v-auth-showcase {
     order: 1;
     min-height: 100dvh;
-    padding: 48px 40px 0;
+    padding: clamp(64px, 11vh, 118px) 0 0;
   }
 }
 
@@ -58,7 +58,7 @@
 .v-auth-ring {
   position: absolute;
   left: 50%;
-  top: 40%;
+  top: 29%;
   transform: translate(-50%, -50%);
   border-radius: 9999px;
   border: 1px solid rgb(255 255 255 / 0.055);
@@ -71,31 +71,31 @@
 }
 
 .v-auth-ring-2 {
-  width: 390px;
-  height: 390px;
+  width: 400px;
+  height: 400px;
 }
 
 .v-auth-ring-3 {
-  width: 560px;
-  height: 560px;
+  width: 580px;
+  height: 580px;
   border-color: rgb(255 255 255 / 0.03);
 }
 
 .v-auth-showcase-hero {
   position: relative;
   z-index: 2;
-  margin-top: auto;
-  margin-bottom: 10px;
+  margin: 0 auto;
+  padding-inline: 32px;
   text-align: center;
-  max-width: 380px;
+  max-width: 440px;
 }
 
 .v-auth-showcase-title {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: clamp(2rem, 3.4vw, 3rem);
+  font-size: clamp(2.1rem, 3.6vw, 3.15rem);
   font-weight: 500;
-  line-height: 1.08;
+  line-height: 1.07;
   letter-spacing: -0.035em;
   color: #ffffff;
 }
@@ -104,37 +104,29 @@
   position: relative;
   z-index: 1;
   width: 100%;
-  max-width: 420px;
-  height: 320px;
+  flex: 1 1 auto;
   display: flex;
   align-items: flex-end;
-  justify-content: center;
-  overflow: hidden;
+  justify-content: flex-start;
   pointer-events: none;
 }
 
-@media (min-width: 1024px) {
-  .v-auth-mockup-stage {
-    height: min(49vh, 450px);
-  }
+.v-auth-mockup-img {
+  display: block;
+  width: min(96%, 520px);
+  max-height: min(68dvh, 620px);
+  height: auto;
+  object-fit: contain;
+  object-position: left bottom;
+  user-select: none;
+  filter: drop-shadow(0 24px 48px rgb(0 0 0 / 0.5));
 }
 
-.v-auth-mockup-img {
-  width: 100%;
-  max-width: 400px;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 20%;
-  display: block;
-  user-select: none;
-  -webkit-mask-image:
-    radial-gradient(94% 94% at 50% 62%, black 56%, transparent 98%),
-    linear-gradient(to bottom, transparent 0%, black 14%, black 100%);
-  -webkit-mask-composite: source-in;
-  mask-image:
-    radial-gradient(94% 94% at 50% 62%, black 56%, transparent 98%),
-    linear-gradient(to bottom, transparent 0%, black 14%, black 100%);
-  mask-composite: intersect;
+@media (min-width: 1024px) {
+  .v-auth-mockup-img {
+    width: min(94%, 600px);
+    max-height: min(70dvh, 660px);
+  }
 }
 
 /* ---------- Right Full-Height Auth Surface (BoardUI Theme) ---------- */
@@ -244,7 +236,6 @@
   color: var(--color-text-secondary);
 }
 
-/* Status Notice */
 .v-auth-notice {
   display: none;
   align-items: flex-start;
@@ -279,7 +270,6 @@
   border-color: transparent;
 }
 
-/* Template Pill Form Controls in BoardUI Colors */
 .v-auth-field {
   margin-bottom: 14px;
 }
@@ -388,7 +378,6 @@
   text-underline-offset: 3px;
 }
 
-/* Primary Pill Gradient CTA using BoardUI Blue Accent */
 .v-auth-submit {
   width: 100%;
   height: 46px;
@@ -437,7 +426,6 @@
   padding-inline: 8px;
 }
 
-/* Understated Quick Fill Controls */
 .v-auth-demo-wrap {
   margin-top: 22px;
   padding-top: 16px;

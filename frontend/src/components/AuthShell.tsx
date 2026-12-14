@@ -1,7 +1,7 @@
 import { useEffect, useId, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { RiUserAddLine, RiLoginBoxLine } from "@remixicon/react";
-import authMockupDevice from "../assets/auth-mockup-device.jpg";
+import authMockupDevice from "../assets/auth-mockup-device.png";
 import { applyTheme, readTheme } from "../lib/theme";
 
 type AuthShellProps = {
