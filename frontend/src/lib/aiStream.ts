@@ -106,13 +106,14 @@ export function reduceAiStreamState(
 
   if (event.type === "ai_summary_delta") {
     const nextRaw = event.reset ? event.chunk || "" : `${base.draftMarkdown}${event.chunk || ""}`;
+    const hasDraft = Boolean(nextRaw.trim());
     return {
       ...base,
       streamId: incomingStreamId,
       lastSeq: seq,
       streaming: true,
-      stage: "streaming",
-      detail: base.detail || "Streaming executive security report…",
+      stage: hasDraft ? "streaming" : base.stage,
+      detail: hasDraft ? (base.detail || "Streaming executive security report…") : base.detail,
       draftMarkdown: nextRaw,
       error: null,
     };

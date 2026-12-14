@@ -155,6 +155,10 @@ class _SafeMarkdownStreamer:
         if self._pending_chars >= _STREAM_FLUSH_CHARS or (now - self._last_flush) >= _STREAM_FLUSH_INTERVAL:
             self._flush(final=False)
 
+    @property
+    def has_visible_output(self) -> bool:
+        return bool(self._emitted_sanitized.strip())
+
     def reset_for_new_turn(self) -> None:
         had_output = bool(self._emitted_sanitized)
         self._raw = ""
@@ -735,7 +739,8 @@ def generate_final_report(
 
                 def _on_piece(piece: str) -> None:
                     nonlocal stream_announced
-                    if not stream_announced:
+                    streamer.feed(piece)
+                    if not stream_announced and streamer.has_visible_output:
                         stream_announced = True
                         _emit(
                             on_event,
@@ -747,7 +752,6 @@ def generate_final_report(
                                 "total_findings": toolbox.total_findings,
                             },
                         )
-                    streamer.feed(piece)
 
                 res = _stream_single_turn(
                     client,
