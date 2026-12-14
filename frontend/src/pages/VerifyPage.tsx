@@ -37,18 +37,15 @@ export function VerifyPage() {
 
   return (
     <AuthShell
-      title="Confirm Email"
-      lede="Validating your one-time email verification token."
+      title="Confirm your email"
+      lede="We are validating your verification link."
       showcaseTitle={
         <>
           Confirm
           <br />
-          your identity
+          your email
         </>
       }
-      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
-      gateState={notice.type === "info" ? "busy" : notice.type}
-      gateLabel={notice.type === "info" ? "VALIDATING…" : notice.type === "success" ? "VERIFIED" : "TOKEN INVALID"}
     >
       <div className={`v-auth-notice is-visible is-${notice.type}`} role="status" aria-live="polite">
         {notice.type === "error" ? (
@@ -61,7 +58,7 @@ export function VerifyPage() {
         <span>{notice.message}</span>
       </div>
       <AuthLinks>
-        <Link to="/" className="v-auth-inline-link">
+        <Link to="/" className="v-auth-link">
           Return to sign in
         </Link>
       </AuthLinks>

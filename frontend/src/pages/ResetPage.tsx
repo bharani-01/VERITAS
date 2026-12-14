@@ -48,18 +48,15 @@ export function ResetPage() {
 
   return (
     <AuthShell
-      title="New Password"
-      lede="Choose a replacement password. All active sessions will be revoked."
+      title="Choose a new password"
+      lede="Use at least 12 characters for your replacement password."
       showcaseTitle={
         <>
-          Rotate
+          Account
           <br />
-          credentials
+          recovery
         </>
       }
-      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
-      gateState={busy ? "busy" : notice?.type === "error" ? "error" : notice?.type === "success" ? "success" : "idle"}
-      gateLabel={busy ? "ROTATING…" : notice?.type === "success" ? "ROTATED" : "RECOVERY // GATE"}
     >
       <form onSubmit={onSubmit}>
         <div
@@ -84,7 +81,7 @@ export function ResetPage() {
             </label>
             {capsLock ? (
               <span className="v-auth-capslock" role="status">
-                CAPS LOCK
+                Caps Lock
               </span>
             ) : null}
           </div>
@@ -96,7 +93,7 @@ export function ResetPage() {
               required
               minLength={12}
               autoComplete="new-password"
-              placeholder="Minimum 12 characters"
+              placeholder="At least 12 characters"
               className="v-auth-input has-trailing"
               onKeyDown={syncCapsLock}
               onKeyUp={syncCapsLock}
@@ -127,13 +124,13 @@ export function ResetPage() {
           ) : (
             <>
               <RiKey2Line className="size-4" aria-hidden="true" />
-              <span>Update Password</span>
+              <span>Update password</span>
             </>
           )}
         </button>
 
         <AuthLinks>
-          <Link to="/" className="v-auth-inline-link">
+          <Link to="/" className="v-auth-link">
             Return to sign in
           </Link>
         </AuthLinks>

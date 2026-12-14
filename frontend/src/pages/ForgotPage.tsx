@@ -34,18 +34,15 @@ export function ForgotPage() {
 
   return (
     <AuthShell
-      title="Reset Password"
-      lede="We will send a single-use recovery link if an active account uses this email."
+      title="Reset password"
+      lede="We will email a reset link if an active account uses this address."
       showcaseTitle={
         <>
-          Zero-trust
+          Account
           <br />
-          key recovery
+          recovery
         </>
       }
-      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
-      gateState={busy ? "busy" : notice?.type === "error" ? "error" : notice?.type === "success" ? "success" : "idle"}
-      gateLabel={busy ? "DISPATCHING…" : notice?.type === "success" ? "LINK SENT" : "RECOVERY // GATE"}
     >
       <form onSubmit={onSubmit}>
         <div
@@ -91,13 +88,13 @@ export function ForgotPage() {
           ) : (
             <>
               <RiMailSendLine className="size-4" aria-hidden="true" />
-              <span>Send Reset Link</span>
+              <span>Send reset link</span>
             </>
           )}
         </button>
 
         <AuthLinks>
-          <Link to="/" className="v-auth-inline-link">
+          <Link to="/" className="v-auth-link">
             Return to sign in
           </Link>
         </AuthLinks>

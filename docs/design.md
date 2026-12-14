@@ -17,7 +17,7 @@
 
 ## Tokens & Stylesheets
 
-- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs. Public auth screens (`AuthShell.tsx` + `auth-redesign.css`) pair self-hosted `Plus Jakarta Sans Variable` and `JetBrains Mono Variable` inside a split obsidian-showcase (`#131519`) + high-contrast credential sheet layout with interactive VERITAS studio mockups (`frontend/src/assets/auth-mockup-*.jpg`).
+- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs. Public auth screens (`AuthShell.tsx` + `auth-redesign.css`) use a full-viewport split layout (`#131519` showcase + BoardUI canvas) with `auth-mockup-device.jpg` and follow the OS system theme automatically.
 - **BoardUI Semantic Tokens** (`frontend/src/styles/boardui-theme.css`):
   - Canvas & surfaces: `--color-background-canvas`, `--color-background-primary-default`, `--color-background-secondary-default`, `--color-background-inner-default`, `--color-stat-card-icon-background`.
   - Borders & elevation: `--color-border-table`, `--color-border-button-default`, `--color-separator-border`, `--shadow-sidebar`, `--shadow-nav-selected`, `--shadow-card`, `--shadow-dropdown`.
@@ -26,7 +26,7 @@
 - **Theme Persistence** (`frontend/src/lib/theme.ts`):
   - Persists user choice under `localStorage.getItem("veritas.theme")` (`"system"` default | `"light"` | `"dark"`).
   - Pre-hydration script in `frontend/index.html` resolves `"system"` against `prefers-color-scheme: dark` and applies `.dark`, `data-theme`, `data-theme-preference`, and `color-scheme` before first paint.
-  - `ThemeToggle` switches seamlessly between System, Light, and Dark (cards on `/user/settings` & `/admin/settings`; compact switcher on Auth, Shared Reports, and Admin sidebar footer) using `document.startViewTransition` circular reveal when supported.
+  - `ThemeToggle` switches seamlessly between System, Light, and Dark (cards on `/user/settings` & `/admin/settings`; compact switcher on Shared Reports and Admin sidebar footer) using `document.startViewTransition` circular reveal when supported; public auth routes track system `prefers-color-scheme` directly.
 
 ## Brand Assets
 

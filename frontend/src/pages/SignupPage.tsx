@@ -48,8 +48,8 @@ export function SignupPage() {
 
   return (
     <AuthShell
-      title="Create Account"
-      lede="Email verification and administrator approval are required before first access."
+      title="Create account"
+      lede="Register with a strong password. Email verification is required."
       showcaseTitle={
         <>
           Governed
@@ -57,9 +57,6 @@ export function SignupPage() {
           repo access
         </>
       }
-      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
-      gateState={busy ? "busy" : notice?.type === "error" ? "error" : notice?.type === "success" ? "success" : "idle"}
-      gateLabel={busy ? "REGISTERING…" : notice?.type === "success" ? "CHECK EMAIL" : "IDENTITY // GATE"}
     >
       <form onSubmit={onSubmit}>
         <div
@@ -90,7 +87,7 @@ export function SignupPage() {
               required
               maxLength={120}
               autoComplete="name"
-              placeholder="Alex Rivera"
+              placeholder="Your name"
               className="v-auth-input"
             />
           </div>
@@ -122,7 +119,7 @@ export function SignupPage() {
             </label>
             {capsLock ? (
               <span className="v-auth-capslock" role="status">
-                CAPS LOCK
+                Caps Lock
               </span>
             ) : null}
           </div>
@@ -134,7 +131,7 @@ export function SignupPage() {
               required
               minLength={12}
               autoComplete="new-password"
-              placeholder="Minimum 12 characters"
+              placeholder="At least 12 characters"
               aria-describedby="password-hint"
               className="v-auth-input has-trailing"
               onKeyDown={syncCapsLock}
@@ -156,7 +153,7 @@ export function SignupPage() {
             </button>
           </div>
           <p id="password-hint" className="v-auth-hint">
-            Use at least 12 characters for Argon2 protection.
+            At least 12 characters.
           </p>
         </div>
 
@@ -169,14 +166,14 @@ export function SignupPage() {
           ) : (
             <>
               <RiUserAddLine className="size-4" aria-hidden="true" />
-              <span>Create Account</span>
+              <span>Create account</span>
             </>
           )}
         </button>
 
         <AuthLinks>
-          <Link to="/" className="v-auth-inline-link">
-            Already have an account? Sign in
+          <Link to="/" className="v-auth-link">
+            Already have an account?
           </Link>
         </AuthLinks>
       </form>

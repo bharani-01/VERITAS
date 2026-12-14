@@ -9,7 +9,7 @@ import {
   RiLoader4Line,
   RiLoginBoxLine,
 } from "@remixicon/react";
-import { AuthShell, Link, type AuthGateState } from "../components/AuthShell";
+import { AuthLinks, AuthShell, Link } from "../components/AuthShell";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 
@@ -60,27 +60,12 @@ export function LoginPage() {
       setEmail(next.email);
       setPassword(next.password);
       setNotice({
-        message: `Loaded ${kind} demo credentials — click Sign In to continue.`,
-        type: "info",
+        message: `Filled ${kind} credentials — click Sign in.`,
+        type: "success",
       });
     },
     [busy],
   );
-
-  useEffect(() => {
-    function onWindowKey(e: globalThis.KeyboardEvent) {
-      if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.key === "1") {
-        e.preventDefault();
-        fillDemo("user");
-      } else if (e.key === "2") {
-        e.preventDefault();
-        fillDemo("admin");
-      }
-    }
-    window.addEventListener("keydown", onWindowKey);
-    return () => window.removeEventListener("keydown", onWindowKey);
-  }, [fillDemo]);
 
   function syncCapsLock(event: KeyboardEvent<HTMLInputElement>) {
     setCapsLock(event.getModifierState("CapsLock"));
@@ -109,32 +94,8 @@ export function LoginPage() {
         ? "admin"
         : null;
 
-  const gateState: AuthGateState = busy
-    ? "busy"
-    : notice?.type === "error"
-      ? "error"
-      : activePreset || (email.trim() && password)
-        ? "ready"
-        : "idle";
-
-  const gateLabel = busy
-    ? "VERIFYING // ARGON2"
-    : notice?.type === "error"
-      ? "GATE // DENIED"
-      : activePreset === "admin"
-        ? "PRESET // ADMIN"
-        : activePreset === "user"
-          ? "PRESET // USER"
-          : "VERITAS // GATE";
-
   return (
-    <AuthShell
-      title="Sign In"
-      lede="Access your verified repository workspace."
-      topAction={{ to: "/signup", label: "Sign Up", kind: "signup" }}
-      gateState={gateState}
-      gateLabel={gateLabel}
-    >
+    <AuthShell title="Sign in" lede="Use your approved VERITAS account credentials.">
       <form onSubmit={onSubmit}>
         <div
           className={`v-auth-notice ${notice ? `is-visible is-${notice.type}` : ""}`}
@@ -179,7 +140,7 @@ export function LoginPage() {
             </label>
             {capsLock ? (
               <span className="v-auth-capslock" role="status">
-                CAPS LOCK
+                Caps Lock
               </span>
             ) : null}
           </div>
@@ -214,12 +175,6 @@ export function LoginPage() {
           </div>
         </div>
 
-        <div className="v-auth-forgot-row">
-          <Link to="/forgot" className="v-auth-inline-link">
-            Forgot password?
-          </Link>
-        </div>
-
         <button type="submit" className="v-auth-submit" disabled={busy}>
           {busy ? (
             <>
@@ -229,41 +184,39 @@ export function LoginPage() {
           ) : (
             <>
               <RiLoginBoxLine className="size-4" aria-hidden="true" />
-              <span>Sign In</span>
+              <span>Sign in</span>
             </>
           )}
         </button>
 
+        <AuthLinks>
+          <Link to="/signup" className="v-auth-link">
+            Create account
+          </Link>
+          <Link to="/forgot" className="v-auth-link">
+            Forgot password?
+          </Link>
+        </AuthLinks>
+
         <div className="v-auth-demo-wrap" aria-label="Quick fill demo accounts">
-          <div className="v-auth-demo-head">
-            <span className="v-auth-demo-label">Demo quick-fill</span>
-            <span className="v-auth-demo-keys" aria-hidden="true">
-              Alt+1 · Alt+2
-            </span>
-          </div>
+          <span className="v-auth-demo-label">Quick fill</span>
           <div className="v-auth-demo-grid">
             <button
               type="button"
-              className={`v-auth-demo-pill ${activePreset === "user" ? "is-selected" : ""}`}
+              className={`v-auth-demo-btn ${activePreset === "user" ? "is-selected" : ""}`}
               onClick={() => fillDemo("user")}
               disabled={busy}
             >
-              <span className="v-auth-demo-pill-top">
-                <span className="v-auth-demo-role">User</span>
-                <span className="v-auth-demo-tag">{activePreset === "user" ? "Loaded" : "Alt+1"}</span>
-              </span>
+              <span className="v-auth-demo-role">User</span>
               <span className="v-auth-demo-email">{DEMO.user.email}</span>
             </button>
             <button
               type="button"
-              className={`v-auth-demo-pill ${activePreset === "admin" ? "is-selected" : ""}`}
+              className={`v-auth-demo-btn ${activePreset === "admin" ? "is-selected" : ""}`}
               onClick={() => fillDemo("admin")}
               disabled={busy}
             >
-              <span className="v-auth-demo-pill-top">
-                <span className="v-auth-demo-role">Admin</span>
-                <span className="v-auth-demo-tag">{activePreset === "admin" ? "Loaded" : "Alt+2"}</span>
-              </span>
+              <span className="v-auth-demo-role">Admin</span>
               <span className="v-auth-demo-email">{DEMO.admin.email}</span>
             </button>
           </div>
