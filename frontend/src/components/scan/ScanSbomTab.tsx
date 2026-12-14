@@ -1,39 +1,20 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { RiDownloadLine } from "@remixicon/react";
 import type { LicenseRiskTier, ScanSbomResponse } from "../../types/phase6a";
+import { BuiButton } from "../boardui/Button";
+import { Chip, type ChipColor } from "../boardui/Chip";
+import { BuiSearchPill, BuiTableCard } from "../boardui/MarketingWidgets";
 
 interface ScanSbomTabProps {
   projectId: string | number;
   scanId: string | number;
 }
 
-const TIER_BADGE_STYLES: Record<
-  LicenseRiskTier,
-  { label: string; bg: string; border: string; color: string }
-> = {
-  permissive: {
-    label: "Permissive",
-    bg: "#ecfdf5",
-    border: "#10b981",
-    color: "#065f46",
-  },
-  weak_copyleft: {
-    label: "Weak Copyleft",
-    bg: "#fffbeb",
-    border: "#f59e0b",
-    color: "#92400e",
-  },
-  restricted_copyleft: {
-    label: "Restricted Copyleft · Violation",
-    bg: "#fee2e2",
-    border: "#ef4444",
-    color: "#991b1b",
-  },
-  unknown: {
-    label: "Unknown / Unmapped",
-    bg: "#f8fafc",
-    border: "#cbd5e1",
-    color: "#334155",
-  },
+const TIER_BADGES: Record<LicenseRiskTier, { label: string; color: ChipColor }> = {
+  permissive: { label: "Permissive", color: "lime" },
+  weak_copyleft: { label: "Weak Copyleft", color: "yellow" },
+  restricted_copyleft: { label: "Restricted Copyleft · Violation", color: "rose" },
+  unknown: { label: "Unknown / Unmapped", color: "neutral" },
 };
 
 export const ScanSbomTab: React.FC<ScanSbomTabProps> = ({
@@ -105,16 +86,7 @@ export const ScanSbomTab: React.FC<ScanSbomTabProps> = ({
 
   if (loading) {
     return (
-      <div
-        style={{
-          padding: "32px",
-          textAlign: "center",
-          color: "var(--muted, #64748b)",
-          backgroundColor: "var(--surface, #ffffff)",
-          border: "1px solid var(--line, #e2e8f0)",
-          borderRadius: "12px",
-        }}
-      >
+      <div className="rounded-2xl border border-border-table bg-background-secondary-default p-8 text-center text-body-regular text-text-secondary">
         Loading CycloneDX 1.5 Software Bill of Materials...
       </div>
     );
@@ -122,15 +94,7 @@ export const ScanSbomTab: React.FC<ScanSbomTabProps> = ({
 
   if (error || !sbom) {
     return (
-      <div
-        style={{
-          padding: "24px",
-          color: "#991b1b",
-          backgroundColor: "#fee2e2",
-          border: "1px solid #ef4444",
-          borderRadius: "12px",
-        }}
-      >
+      <div className="rounded-2xl border border-border-table bg-status-rose-background p-6 text-body-medium text-status-rose-text">
         {error || "No SBOM artifact available for this scan."}
       </div>
     );
@@ -141,256 +105,110 @@ export const ScanSbomTab: React.FC<ScanSbomTabProps> = ({
       title: "Total Components",
       value: sbom.component_count,
       subtitle: sbom.spec_version,
-      accent: "#2563eb",
+      accentClass: "border-t-accent-500",
     },
     {
       title: "Permissive",
       value: sbom.license_summary.permissive ?? 0,
       subtitle: "MIT, Apache-2.0, BSD, ISC",
-      accent: "#059669",
+      accentClass: "border-t-lime-500",
     },
     {
       title: "Weak Copyleft",
       value: sbom.license_summary.weak_copyleft ?? 0,
       subtitle: "LGPL, MPL-2.0, EPL",
-      accent: "#d97706",
+      accentClass: "border-t-amber-500",
     },
     {
       title: "Restricted / Policy Violations",
       value: sbom.policy_violations_count,
       subtitle: "GPL, AGPL, SSPL",
-      accent: sbom.policy_violations_count > 0 ? "#dc2626" : "#64748b",
+      accentClass: sbom.policy_violations_count > 0 ? "border-t-rose-500" : "border-t-neutral-400",
     },
   ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-      {/* 1. Four Summary Cards */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-          gap: "14px",
-        }}
-      >
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {summaryCards.map((card) => (
           <div
             key={card.title}
-            style={{
-              padding: "16px 18px",
-              borderRadius: "12px",
-              backgroundColor: "var(--surface, #ffffff)",
-              border: "1px solid var(--line, #e2e8f0)",
-              borderTop: `3px solid ${card.accent}`,
-              boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
-            }}
+            className={`flex flex-col justify-between rounded-2xl bg-background-secondary-default p-4 border-t-2 ${card.accentClass}`}
           >
-            <div style={{ fontSize: "0.78rem", color: "var(--muted, #64748b)", fontWeight: 600 }}>
-              {card.title}
-            </div>
-            <div
-              style={{
-                fontSize: "1.65rem",
-                fontWeight: 700,
-                color: "var(--ink, #0f172a)",
-                margin: "6px 0 4px",
-              }}
-            >
-              {card.value}
-            </div>
-            <div style={{ fontSize: "0.72rem", color: "var(--muted, #64748b)" }}>
-              {card.subtitle}
-            </div>
+            <div className="text-caption-1-medium text-text-secondary">{card.title}</div>
+            <div className="my-1 text-title-1-medium text-text-primary tabular-nums">{card.value}</div>
+            <div className="text-caption-1-regular text-text-tertiary">{card.subtitle}</div>
           </div>
         ))}
       </div>
 
-      {/* 2. Search, Filter & Download Bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: "12px",
-          padding: "12px 16px",
-          borderRadius: "10px",
-          backgroundColor: "var(--surface, #ffffff)",
-          border: "1px solid var(--line, #e2e8f0)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-            flex: "1 1 320px",
-          }}
-        >
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by package name, PURL, or SPDX license (e.g. AGPL-3.0, MIT)..."
-            style={{
-              flex: 1,
-              padding: "8px 12px",
-              borderRadius: "8px",
-              backgroundColor: "var(--surface, #ffffff)",
-              border: "1px solid var(--line-strong, #cbd5e1)",
-              color: "var(--ink, #0f172a)",
-              fontSize: "0.84rem",
-            }}
-          />
-
-          <select
-            value={tierFilter}
-            onChange={(e) => setTierFilter(e.target.value)}
-            style={{
-              padding: "8px 12px",
-              borderRadius: "8px",
-              backgroundColor: "var(--surface, #ffffff)",
-              border: "1px solid var(--line-strong, #cbd5e1)",
-              color: "var(--ink, #0f172a)",
-              fontSize: "0.84rem",
-            }}
-          >
-            <option value="all">All Policy Tiers</option>
-            <option value="restricted_copyleft">Restricted Copyleft</option>
-            <option value="weak_copyleft">Weak Copyleft</option>
-            <option value="permissive">Permissive</option>
-            <option value="unknown">Unknown</option>
-          </select>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleDownloadCycloneDx}
-          style={{
-            padding: "8px 16px",
-            borderRadius: "8px",
-            backgroundColor: "var(--accent, #2563eb)",
-            border: "none",
-            color: "#ffffff",
-            fontWeight: 600,
-            fontSize: "0.84rem",
-            cursor: "pointer",
-          }}
-        >
-          Download CycloneDX (.cdx.json)
-        </button>
-      </div>
-
-      {/* 3. Component Table */}
-      <div
-        style={{
-          overflowX: "auto",
-          borderRadius: "12px",
-          border: "1px solid var(--line, #e2e8f0)",
-          backgroundColor: "var(--surface, #ffffff)",
-        }}
-      >
-        <table
-          style={{
-            width: "100%",
-            borderCollapse: "collapse",
-            textAlign: "left",
-            fontSize: "0.84rem",
-            color: "var(--ink, #0f172a)",
-          }}
-        >
-          <thead>
-            <tr
-              style={{
-                borderBottom: "1px solid var(--line, #e2e8f0)",
-                backgroundColor: "var(--bg, #f8fafc)",
-                color: "var(--ink-soft, #334155)",
-                fontSize: "0.75rem",
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.06em",
-              }}
+      <BuiTableCard
+        kicker="Software Bill of Materials"
+        totalLabel={`${filteredComponents.length} of ${sbom.component_count} packages`}
+        controls={
+          <>
+            <BuiSearchPill
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Package, PURL, or SPDX license…"
+              className="min-w-[220px]"
+            />
+            <select
+              value={tierFilter}
+              onChange={(e) => setTierFilter(e.target.value)}
+              aria-label="Filter license policy tier"
+              className="h-9 rounded-full border border-border-button-default bg-background-primary-default px-3 text-body-medium text-text-primary outline-none focus:border-border-focus-ring"
             >
-              <th style={{ padding: "12px 16px" }}>Package</th>
-              <th style={{ padding: "12px 16px" }}>Version</th>
-              <th style={{ padding: "12px 16px" }}>Ecosystem / PURL</th>
-              <th style={{ padding: "12px 16px" }}>License</th>
-              <th style={{ padding: "12px 16px" }}>Policy Status</th>
+              <option value="all">All Policy Tiers</option>
+              <option value="restricted_copyleft">Restricted Copyleft</option>
+              <option value="weak_copyleft">Weak Copyleft</option>
+              <option value="permissive">Permissive</option>
+              <option value="unknown">Unknown</option>
+            </select>
+            <BuiButton
+              type="button"
+              variant="primary"
+              size="small"
+              leadingIcon={RiDownloadLine}
+              onClick={handleDownloadCycloneDx}
+            >
+              CycloneDX (.cdx.json)
+            </BuiButton>
+          </>
+        }
+      >
+        <table className="bui-table">
+          <thead>
+            <tr>
+              <th>Package</th>
+              <th>Version</th>
+              <th>Ecosystem / PURL</th>
+              <th>License</th>
+              <th>Policy Status</th>
             </tr>
           </thead>
           <tbody>
             {filteredComponents.length === 0 ? (
               <tr>
-                <td
-                  colSpan={5}
-                  style={{
-                    padding: "24px",
-                    textAlign: "center",
-                    color: "var(--muted, #64748b)",
-                  }}
-                >
+                <td colSpan={5} className="py-6 text-center text-body-regular text-text-tertiary">
                   No components match the current filter.
                 </td>
               </tr>
             ) : (
               filteredComponents.map((comp) => {
-                const badge =
-                  TIER_BADGE_STYLES[comp.risk_tier] || TIER_BADGE_STYLES.unknown;
+                const badge = TIER_BADGES[comp.risk_tier] || TIER_BADGES.unknown;
                 return (
-                  <tr
-                    key={comp.purl}
-                    style={{
-                      borderBottom: "1px solid var(--line, #e2e8f0)",
-                    }}
-                  >
-                    <td style={{ padding: "11px 16px", fontWeight: 600, color: "var(--ink, #0f172a)" }}>
-                      {comp.name}
-                    </td>
-                    <td
-                      style={{
-                        padding: "11px 16px",
-                        fontFamily: "monospace",
-                        color: "var(--accent, #2563eb)",
-                        fontWeight: 600,
-                      }}
-                    >
-                      {comp.version}
-                    </td>
-                    <td
-                      style={{
-                        padding: "11px 16px",
-                        fontFamily: "monospace",
-                        fontSize: "0.76rem",
-                        color: "var(--muted, #64748b)",
-                      }}
-                    >
-                      {comp.purl}
-                    </td>
-                    <td
-                      style={{
-                        padding: "11px 16px",
-                        fontFamily: "monospace",
-                        fontSize: "0.78rem",
-                        color: "var(--ink-soft, #334155)",
-                      }}
-                    >
+                  <tr key={comp.purl}>
+                    <td className="font-medium text-text-primary">{comp.name}</td>
+                    <td className="font-mono font-semibold text-accent-500">{comp.version}</td>
+                    <td className="font-mono text-caption-1-regular text-text-tertiary">{comp.purl}</td>
+                    <td className="font-mono text-caption-1-regular text-text-secondary">
                       {comp.licenses.join(", ")}
                     </td>
-                    <td style={{ padding: "11px 16px" }}>
-                      <span
-                        style={{
-                          display: "inline-block",
-                          padding: "3px 9px",
-                          borderRadius: "999px",
-                          fontSize: "0.72rem",
-                          fontWeight: 700,
-                          backgroundColor: badge.bg,
-                          border: `1px solid ${badge.border}`,
-                          color: badge.color,
-                        }}
-                      >
+                    <td>
+                      <Chip variant="caption" color={badge.color}>
                         {badge.label}
-                      </span>
+                      </Chip>
                     </td>
                   </tr>
                 );
@@ -398,7 +216,7 @@ export const ScanSbomTab: React.FC<ScanSbomTabProps> = ({
             )}
           </tbody>
         </table>
-      </div>
+      </BuiTableCard>
     </div>
   );
 };

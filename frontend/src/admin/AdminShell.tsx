@@ -1,21 +1,23 @@
-import { useEffect, useState } from "react";
-import { Outlet, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, Outlet, useNavigate } from "react-router-dom";
+import { RiMenuLine } from "@remixicon/react";
 import { AdminNav } from "./AdminNav";
 import { LoadingMark } from "../components/LoadingMark";
+import { ThemeToggle } from "../components/boardui/ThemeToggle";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 import { readNavCollapsed, writeNavCollapsed } from "../lib/navPreference";
+import { applyTheme, readTheme } from "../lib/theme";
 
-/** Admin workspace only — never mounts user-area UI. */
+/** Admin workspace shell — never mounts user-area UI. */
 export function AdminShell() {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
   const [collapsed, setCollapsed] = useState(() => readNavCollapsed("admin"));
-  const [ready, setReady] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
-    const id = requestAnimationFrame(() => setReady(true));
-    return () => cancelAnimationFrame(id);
+    applyTheme(readTheme(), { persist: false });
   }, []);
 
   useEffect(() => {
@@ -29,7 +31,7 @@ export function AdminShell() {
           return;
         }
         setUser(current);
-      } catch (err) {
+      } catch {
         if (!active) return;
         if (retries > 0) {
           setTimeout(() => void checkAuth(retries - 1), 600);
@@ -44,11 +46,14 @@ export function AdminShell() {
     };
   }, [navigate]);
 
-  function onToggle() {
+  const onToggle = useCallback(() => {
     const next = !collapsed;
     setCollapsed(next);
     writeNavCollapsed("admin", next);
-  }
+  }, [collapsed]);
+
+  const onCloseMobile = useCallback(() => setMobileOpen(false), []);
+  const onOpenMobile = useCallback(() => setMobileOpen(true), []);
 
   async function onLogout() {
     try {
@@ -68,10 +73,38 @@ export function AdminShell() {
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
-      <div className={`app-frame ${ready ? "nav-ready" : ""} ${collapsed ? "nav-collapsed" : ""}`} id="appFrame">
-        <AdminNav user={user} collapsed={collapsed} onToggle={onToggle} onLogout={onLogout} />
-        <div id="main-content" tabIndex={-1}>
-          <Outlet context={{ user, setUser }} />
+      <div className="flex min-h-screen w-full bg-background-full text-text-primary">
+        <AdminNav
+          user={user}
+          collapsed={collapsed}
+          mobileOpen={mobileOpen}
+          onCloseMobile={onCloseMobile}
+          onToggle={onToggle}
+          onLogout={onLogout}
+        />
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Mobile top header bar */}
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-separator-border bg-background-full/90 px-4 py-2.5 backdrop-blur-md lg:hidden">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                aria-label="Open navigation menu"
+                onClick={onOpenMobile}
+                className="inline-flex size-9 cursor-pointer items-center justify-center rounded-2lg border border-border-button-default bg-background-primary-default text-text-primary shadow-xs"
+              >
+                <RiMenuLine className="size-5" aria-hidden />
+              </button>
+              <Link to="/admin/" className="flex items-center gap-2 no-underline">
+                <img src="/brand/veritas-mark.png" alt="" width={24} height={24} className="size-6 object-contain" />
+                <span className="text-body-semibold tracking-[0.06em] text-text-primary uppercase">VERITAS</span>
+              </Link>
+            </div>
+            <ThemeToggle appearance="icon" />
+          </div>
+
+          <div id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+            <Outlet context={{ user, setUser, onOpenMobileNav: onOpenMobile }} />
+          </div>
         </div>
       </div>
     </>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
+import { BuiPageHeader, BuiSearchPill } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { formatLocalDateTime } from "../lib/time";
 
@@ -95,6 +96,7 @@ function EntryIcon({ type, name, size = 18 }: { type: string; name?: string; siz
 
 /** Admin Google Drive–style File Explorer with live file preview & inspector. */
 export function AdminFilesPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const [mounts, setMounts] = useState<Mount[]>([]);
   const [root, setRoot] = useState<string>("");
   const [path, setPath] = useState("");
@@ -341,25 +343,29 @@ export function AdminFilesPage() {
 
   return (
     <main className="admin-main">
-      <header className="admin-header">
-        <div>
-          <div className="eyebrow">Host Storage</div>
-          <h1>File Explorer</h1>
-          <p>Google Drive–style disk browser with live preview. Secret paths (env keys, private keys, shadow) are blocked.</p>
-        </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="sec-btn-outline"
-            onClick={() => setShowInspector((v) => !v)}
-          >
-            {showInspector ? "Hide details" : "Show details"}
-          </button>
-          <button type="button" className="sec-btn-outline" onClick={() => void loadMounts()}>
-            Refresh drives
-          </button>
-        </div>
-      </header>
+      <BuiPageHeader
+        breadcrumbs={[
+          { label: "Administration", to: "/admin" },
+          { label: "File Explorer" },
+        ]}
+        title="File Explorer"
+        subtitle="Host disk browser with live preview. Secret paths (env keys, private keys, shadow) are blocked."
+        onOpenMobileNav={outlet?.onOpenMobileNav}
+        actions={
+          <>
+            <button
+              type="button"
+              className="sec-btn-outline"
+              onClick={() => setShowInspector((v) => !v)}
+            >
+              {showInspector ? "Hide details" : "Show details"}
+            </button>
+            <button type="button" className="sec-btn-outline" onClick={() => void loadMounts()}>
+              Refresh drives
+            </button>
+          </>
+        }
+      />
 
       {error ? (
         <div className="notice error" role="alert" style={{ marginBottom: 14 }}>
@@ -453,13 +459,12 @@ export function AdminFilesPage() {
                 </div>
 
                 <div className="fe-tools">
-                  <input
-                    type="search"
-                    placeholder="Search in folder…"
-                    aria-label="Search in folder"
+                  <BuiSearchPill
                     value={filterText}
-                    onChange={(e) => setFilterText(e.target.value)}
-                    style={{ minWidth: 140 }}
+                    onChange={setFilterText}
+                    placeholder="Search in folder…"
+                    ariaLabel="Search in folder"
+                    className="min-w-[160px]"
                   />
                   <select aria-label="Filter type" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}>
                     <option value="all">All types</option>

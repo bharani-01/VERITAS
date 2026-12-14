@@ -1,8 +1,12 @@
 import { useState } from "react";
+import { useOutletContext } from "react-router-dom";
+import { Chip } from "../components/boardui/Chip";
+import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { readPreferences, writePreferences, type UserPreferences } from "../lib/preferences";
 
-/** User preferences — Render left/right rows. */
+/** User preferences — BoardUI card rows. */
 export function UserSettingsPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const [prefs, setPrefs] = useState<UserPreferences>(() => readPreferences());
   const [saved, setSaved] = useState(false);
 
@@ -16,78 +20,84 @@ export function UserSettingsPage() {
 
   return (
     <main className="admin-main">
-      <header className="admin-header">
-        <div>
-          <div className="eyebrow">Account</div>
-          <h1>Settings</h1>
-          <p>Email notification preferences for this browser.</p>
-        </div>
-        {saved ? (
-          <span className="notice success" role="status">
-            Saved
-          </span>
-        ) : null}
-      </header>
+      <BuiPageHeader
+        breadcrumbs={[
+          { label: "Workspace", to: "/user" },
+          { label: "Settings" },
+        ]}
+        title="Settings"
+        subtitle="Email notification preferences for this browser."
+        onOpenMobileNav={outlet?.onOpenMobileNav}
+        actions={
+          saved ? (
+            <Chip variant="bold" color="lime" role="status">
+              Saved
+            </Chip>
+          ) : undefined
+        }
+      />
 
-      <section className="settings-section rr-row">
-        <div className="rr-meta">
-          <h2>Security alerts</h2>
-          <p>Sign-in and account security notices.</p>
-        </div>
-        <div className="rr-controls">
-          <label className="settings-toggle">
-            <span>
-              <b>Email me</b>
-              <small>When something security-related happens</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={prefs.emailSecurityAlerts}
-              onChange={(e) => patchPrefs({ emailSecurityAlerts: e.target.checked })}
-            />
-          </label>
-        </div>
-      </section>
+      <div className="flex flex-col gap-3">
+        <section className="settings-section rr-row">
+          <div className="rr-meta">
+            <h2>Security alerts</h2>
+            <p>Sign-in and account security notices.</p>
+          </div>
+          <div className="rr-controls">
+            <label className="settings-toggle">
+              <span>
+                <b>Email me</b>
+                <small>When something security-related happens</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={prefs.emailSecurityAlerts}
+                onChange={(e) => patchPrefs({ emailSecurityAlerts: e.target.checked })}
+              />
+            </label>
+          </div>
+        </section>
 
-      <section className="settings-section rr-row">
-        <div className="rr-meta">
-          <h2>Product updates</h2>
-          <p>New workspace features.</p>
-        </div>
-        <div className="rr-controls">
-          <label className="settings-toggle">
-            <span>
-              <b>Email me</b>
-              <small>Occasional product announcements</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={prefs.emailProductUpdates}
-              onChange={(e) => patchPrefs({ emailProductUpdates: e.target.checked })}
-            />
-          </label>
-        </div>
-      </section>
+        <section className="settings-section rr-row">
+          <div className="rr-meta">
+            <h2>Product updates</h2>
+            <p>New workspace features.</p>
+          </div>
+          <div className="rr-controls">
+            <label className="settings-toggle">
+              <span>
+                <b>Email me</b>
+                <small>Occasional product announcements</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={prefs.emailProductUpdates}
+                onChange={(e) => patchPrefs({ emailProductUpdates: e.target.checked })}
+              />
+            </label>
+          </div>
+        </section>
 
-      <section className="settings-section rr-row">
-        <div className="rr-meta">
-          <h2>Weekly digest</h2>
-          <p>Workspace activity summary.</p>
-        </div>
-        <div className="rr-controls">
-          <label className="settings-toggle">
-            <span>
-              <b>Email me</b>
-              <small>Once a week</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={prefs.emailWeeklyDigest}
-              onChange={(e) => patchPrefs({ emailWeeklyDigest: e.target.checked })}
-            />
-          </label>
-        </div>
-      </section>
+        <section className="settings-section rr-row">
+          <div className="rr-meta">
+            <h2>Weekly digest</h2>
+            <p>Workspace activity summary.</p>
+          </div>
+          <div className="rr-controls">
+            <label className="settings-toggle">
+              <span>
+                <b>Email me</b>
+                <small>Once a week</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={prefs.emailWeeklyDigest}
+                onChange={(e) => patchPrefs({ emailWeeklyDigest: e.target.checked })}
+              />
+            </label>
+          </div>
+        </section>
+      </div>
     </main>
   );
 }

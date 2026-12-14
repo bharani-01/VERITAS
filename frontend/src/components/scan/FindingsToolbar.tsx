@@ -1,3 +1,6 @@
+import { BuiButton } from "../boardui/Button";
+import { BuiSearchPill } from "../boardui/MarketingWidgets";
+
 export type SortOption =
   | "risk_desc"
   | "risk_asc"
@@ -37,6 +40,11 @@ interface FindingsToolbarProps {
   hasActiveFilters: boolean;
 }
 
+const SELECT_CLS =
+  "h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-medium text-text-primary outline-none transition-colors focus:border-border-focus-ring cursor-pointer";
+const ACTIVE_SELECT_CLS =
+  "h-8 rounded-lg border border-accent-500 bg-status-blue-background px-2.5 text-caption-1-semibold text-status-blue-text outline-none cursor-pointer";
+
 export function FindingsToolbar({
   searchQuery,
   onSearchChange,
@@ -54,143 +62,37 @@ export function FindingsToolbar({
   hasActiveFilters,
 }: FindingsToolbarProps) {
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: 10,
-        marginBottom: 12,
-        paddingBottom: 10,
-        borderBottom: "1px solid var(--line, #e2e8f0)",
-      }}
-    >
+    <div className="mb-3 flex flex-col gap-2.5 border-b border-border-table pb-3">
       {/* Top row: Search input + Results summary */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-        }}
-      >
-        <div style={{ position: "relative", flex: "1 1 240px", minWidth: 200, maxWidth: 360 }}>
-          <input
-            type="text"
-            placeholder="Search title, file, CVE, or rule ID…"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "6px 10px 6px 30px",
-              fontSize: "0.82rem",
-              borderRadius: 6,
-              border: "1px solid var(--line, #cbd5e1)",
-              backgroundColor: "var(--bg, #f8fafc)",
-              color: "var(--ink, #0f172a)",
-              outline: "none",
-            }}
-          />
-          <svg
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            style={{
-              position: "absolute",
-              left: 9,
-              top: "50%",
-              transform: "translateY(-50%)",
-              width: 14,
-              height: 14,
-              color: "var(--muted, #64748b)",
-              pointerEvents: "none",
-            }}
-          >
-            <circle cx="8.5" cy="8.5" r="5.5" />
-            <path d="M16 16l-3.6-3.6" />
-          </svg>
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => onSearchChange("")}
-              style={{
-                position: "absolute",
-                right: 8,
-                top: "50%",
-                transform: "translateY(-50%)",
-                background: "none",
-                border: "none",
-                color: "var(--muted, #64748b)",
-                cursor: "pointer",
-                fontSize: "0.85rem",
-                padding: "2px 4px",
-                lineHeight: 1,
-              }}
-              title="Clear search"
-            >
-              x
-            </button>
-          ) : null}
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <BuiSearchPill
+          value={searchQuery}
+          onChange={onSearchChange}
+          placeholder="Search title, file, CVE, or rule ID…"
+          className="flex-1 min-w-[220px] max-w-[380px]"
+        />
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: "0.8rem" }}>
-          <span style={{ color: "var(--muted, #64748b)" }}>
-            Showing <strong>{filteredCount}</strong> of <strong>{totalCount}</strong> findings
+        <div className="flex items-center gap-2.5 text-caption-1-medium">
+          <span className="text-text-secondary">
+            Showing <strong className="text-text-primary tabular-nums">{filteredCount}</strong> of{" "}
+            <strong className="text-text-primary tabular-nums">{totalCount}</strong> findings
           </span>
           {hasActiveFilters ? (
-            <button
-              type="button"
-              onClick={onResetFilters}
-              style={{
-                background: "none",
-                border: "none",
-                color: "var(--accent, #2563eb)",
-                fontSize: "0.8rem",
-                fontWeight: 600,
-                cursor: "pointer",
-                padding: "2px 6px",
-                textDecoration: "underline",
-              }}
-            >
+            <BuiButton type="button" variant="ghost" size="xs" onClick={onResetFilters}>
               Reset filters
-            </button>
+            </BuiButton>
           ) : null}
         </div>
       </div>
 
       {/* Controls row: Sort By, Group By, Threat, Severity */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: 10,
-          fontSize: "0.8rem",
-        }}
-      >
-        {/* Sort By */}
-        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <label style={{ fontWeight: 600, color: "var(--ink-soft, #334155)", whiteSpace: "nowrap" }}>
-            Sort by:
-          </label>
+      <div className="flex flex-wrap items-center gap-2.5 text-caption-1-medium">
+        <div className="flex items-center gap-1.5">
+          <label className="text-text-secondary whitespace-nowrap">Sort by:</label>
           <select
             value={sortBy}
             onChange={(e) => onSortChange(e.target.value as SortOption)}
-            style={{
-              padding: "4px 8px",
-              borderRadius: 6,
-              border: "1px solid var(--line, #cbd5e1)",
-              backgroundColor: "var(--bg, #f8fafc)",
-              color: "var(--ink, #0f172a)",
-              fontSize: "0.8rem",
-              fontWeight: 500,
-              cursor: "pointer",
-              outline: "none",
-            }}
+            className={SELECT_CLS}
           >
             <option value="risk_desc">Risk Score (High to Low)</option>
             <option value="risk_asc">Risk Score (Low to High)</option>
@@ -205,25 +107,12 @@ export function FindingsToolbar({
           </select>
         </div>
 
-        {/* Group By */}
-        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <label style={{ fontWeight: 600, color: "var(--ink-soft, #334155)", whiteSpace: "nowrap" }}>
-            Group by:
-          </label>
+        <div className="flex items-center gap-1.5">
+          <label className="text-text-secondary whitespace-nowrap">Group by:</label>
           <select
             value={groupBy}
             onChange={(e) => onGroupChange(e.target.value as GroupByOption)}
-            style={{
-              padding: "4px 8px",
-              borderRadius: 6,
-              border: "1px solid var(--line, #cbd5e1)",
-              backgroundColor: "var(--bg, #f8fafc)",
-              color: "var(--ink, #0f172a)",
-              fontSize: "0.8rem",
-              fontWeight: 500,
-              cursor: "pointer",
-              outline: "none",
-            }}
+            className={SELECT_CLS}
           >
             <option value="none">None (Flat list)</option>
             <option value="severity">Severity (Critical, High, Medium, Low)</option>
@@ -234,25 +123,12 @@ export function FindingsToolbar({
           </select>
         </div>
 
-        {/* Threat Filter (KEV / EPSS / Multi-Engine / License) */}
-        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <label style={{ fontWeight: 600, color: "var(--ink-soft, #334155)", whiteSpace: "nowrap" }}>
-            Threat:
-          </label>
+        <div className="flex items-center gap-1.5">
+          <label className="text-text-secondary whitespace-nowrap">Threat:</label>
           <select
             value={threatFilter}
             onChange={(e) => onThreatFilterChange(e.target.value as ThreatFilter)}
-            style={{
-              padding: "4px 8px",
-              borderRadius: 6,
-              border: threatFilter !== "all" ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
-              backgroundColor: threatFilter !== "all" ? "#eff6ff" : "var(--bg, #f8fafc)",
-              color: threatFilter !== "all" ? "#1e40af" : "var(--ink, #0f172a)",
-              fontSize: "0.8rem",
-              fontWeight: threatFilter !== "all" ? 600 : 500,
-              cursor: "pointer",
-              outline: "none",
-            }}
+            className={threatFilter !== "all" ? ACTIVE_SELECT_CLS : SELECT_CLS}
           >
             <option value="all">All Findings</option>
             <option value="kev">Actively Exploited (KEV)</option>
@@ -262,25 +138,12 @@ export function FindingsToolbar({
           </select>
         </div>
 
-        {/* Severity Filter */}
-        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <label style={{ fontWeight: 600, color: "var(--ink-soft, #334155)", whiteSpace: "nowrap" }}>
-            Severity:
-          </label>
+        <div className="flex items-center gap-1.5">
+          <label className="text-text-secondary whitespace-nowrap">Severity:</label>
           <select
             value={severityFilter}
             onChange={(e) => onSeverityFilterChange(e.target.value)}
-            style={{
-              padding: "4px 8px",
-              borderRadius: 6,
-              border: severityFilter !== "all" ? "1px solid #2563eb" : "1px solid var(--line, #cbd5e1)",
-              backgroundColor: severityFilter !== "all" ? "#eff6ff" : "var(--bg, #f8fafc)",
-              color: severityFilter !== "all" ? "#1e40af" : "var(--ink, #0f172a)",
-              fontSize: "0.8rem",
-              fontWeight: severityFilter !== "all" ? 600 : 500,
-              cursor: "pointer",
-              outline: "none",
-            }}
+            className={severityFilter !== "all" ? ACTIVE_SELECT_CLS : SELECT_CLS}
           >
             <option value="all">All Severities</option>
             <option value="critical">Critical</option>

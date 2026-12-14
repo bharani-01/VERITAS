@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
+import { Chip } from "../components/boardui/Chip";
+import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { useDocumentTitle } from "../lib/documentTitle";
@@ -17,6 +19,7 @@ import { ScanHistoryList } from "./ScanHistoryList";
 
 /** Project-scoped scans — flat layout, inline Advanced (no gear modal). */
 export function UserProjectDetailPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const { projectId } = useParams();
   const navigate = useNavigate();
   const [project, setProject] = useState<Project | null>(null);
@@ -396,41 +399,39 @@ export function UserProjectDetailPage() {
   return (
     <main className="admin-main project-detail-page">
       <div className="projects-wrap">
-        <header className="new-project-header project-detail-header">
-          <div className="projects-header-row">
-            <div>
-              <nav className="new-project-crumb" aria-label="Breadcrumb">
-                <Link to="/user/projects">Projects</Link>
-                <span aria-hidden="true">/</span>
-                <span>{project.name}</span>
-              </nav>
-              <h1>{project.name}</h1>
-              <p>
-                {project.description || "Run security scans and review findings for this repository."}
-                {project.github_repo_full_name ? (
-                  <>
-                    {" "}
-                    ·{" "}
-                    {project.github_html_url ? (
-                      <a href={project.github_html_url} target="_blank" rel="noreferrer">
-                        {project.github_repo_full_name}
-                      </a>
-                    ) : (
-                      project.github_repo_full_name
-                    )}
-                  </>
-                ) : null}
-                {project.auto_scan_on_push ? (
-                  <>
-                    {" "}
-                    · Auto-scan on <code>{autoBranchLabel}</code>
-                  </>
-                ) : null}
-              </p>
-            </div>
-            <ProjectSwitcher current={project} compact menuAlign="right" />
-          </div>
-        </header>
+        <BuiPageHeader
+          breadcrumbs={[
+            { label: "Projects", to: "/user/projects" },
+            { label: project.name },
+          ]}
+          title={project.name}
+          subtitle={
+            <>
+              {project.description || "Run security scans and review findings for this repository."}
+              {project.github_repo_full_name ? (
+                <>
+                  {" "}
+                  ·{" "}
+                  {project.github_html_url ? (
+                    <a href={project.github_html_url} target="_blank" rel="noreferrer">
+                      {project.github_repo_full_name}
+                    </a>
+                  ) : (
+                    project.github_repo_full_name
+                  )}
+                </>
+              ) : null}
+              {project.auto_scan_on_push ? (
+                <>
+                  {" "}
+                  · Auto-scan on <code>{autoBranchLabel}</code>
+                </>
+              ) : null}
+            </>
+          }
+          actions={<ProjectSwitcher current={project} compact menuAlign="right" />}
+          onOpenMobileNav={outlet?.onOpenMobileNav}
+        />
 
         {ghNeedsReauth ? (
           <div className="notice warning" role="status">
@@ -855,7 +856,7 @@ export function UserProjectDetailPage() {
 
             <section className="np-block rr-row">
               <div className="rr-meta">
-                <h2 className="rr-title" style={{ color: "var(--danger)" }}>Danger zone</h2>
+                <h2 className="rr-title text-text-destructive">Danger zone</h2>
                 <p className="rr-desc">Permanently remove this project and all associated scan history.</p>
               </div>
               <div className="rr-controls">
@@ -940,11 +941,11 @@ export function UserProjectDetailPage() {
           : null}
 
         {/* Team Access & Suppression Governance */}
-        <div className="card" style={{ marginTop: 16, marginBottom: 16, padding: 16 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div className="my-4 rounded-2xl border border-border-table bg-background-secondary-default p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 style={{ margin: 0 }}>Team Access &amp; Suppression Governance</h3>
-              <span className="muted small">
+              <h3 className="m-0 text-body-semibold text-text-primary">Team Access &amp; Suppression Governance</h3>
+              <span className="text-caption-1-regular text-text-secondary">
                 {members.length} member(s) · {suppressions.filter((s) => s.status === "pending_approval").length} pending approval(s)
               </span>
             </div>
@@ -954,16 +955,16 @@ export function UserProjectDetailPage() {
           </div>
 
           {teamOpen ? (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16, marginTop: 12 }}>
-              <div>
-                <h4>Project Members (RBAC)</h4>
-                <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+            <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-xl bg-background-inner-default p-3.5 shadow-card border border-border-table/60">
+                <h4 className="m-0 mb-2.5 text-body-medium text-text-primary">Project Members (RBAC)</h4>
+                <div className="mb-2.5 flex flex-wrap gap-2">
                   <input
                     type="email"
                     placeholder="teammate@example.com"
                     value={inviteEmail}
                     onChange={(e) => setInviteEmail(e.target.value)}
-                    style={{ flex: 1 }}
+                    className="flex-1 min-w-[160px]"
                   />
                   <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value as "security_lead" | "developer" | "auditor")}>
                     <option value="security_lead">Security Lead</option>
@@ -986,12 +987,12 @@ export function UserProjectDetailPage() {
                     Add
                   </button>
                 </div>
-                <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                <ul className="m-0 list-none p-0 divide-y divide-border-table">
                   {members.map((m) => (
-                    <li key={m.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0" }}>
-                      <span>
-                        <strong>{m.display_name || m.username || m.email}</strong>{" "}
-                        <span className="badge muted">{m.role}</span>
+                    <li key={m.id} className="flex items-center justify-between py-2">
+                      <span className="flex items-center gap-2">
+                        <strong className="text-body-medium text-text-primary">{m.display_name || m.username || m.email}</strong>
+                        <Chip variant="caption" color="neutral">{m.role}</Chip>
                       </span>
                       {m.role !== "owner" ? (
                         <button
@@ -1010,24 +1011,24 @@ export function UserProjectDetailPage() {
                 </ul>
               </div>
 
-              <div>
-                <h4>Suppression Approval Queue</h4>
+              <div className="rounded-xl bg-background-inner-default p-3.5 shadow-card border border-border-table/60">
+                <h4 className="m-0 mb-2.5 text-body-medium text-text-primary">Suppression Approval Queue</h4>
                 {suppressions.length === 0 ? (
                   <p className="muted small">No suppressions or risk-acceptance requests yet.</p>
                 ) : (
-                  <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                  <ul className="m-0 list-none p-0 divide-y divide-border-table">
                     {suppressions.map((s) => (
-                      <li key={s.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border-subtle, #1e293b)" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <li key={s.id} className="py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <code>{s.fingerprint.slice(0, 12)}</code> ·{" "}
-                            <span className={`badge ${s.status === "pending_approval" ? "high" : "muted"}`}>
+                            <Chip variant="caption" color={s.status === "pending_approval" ? "orange" : "neutral"}>
                               {s.status}
-                            </span>
+                            </Chip>
                             <div className="muted small">{s.justification || s.reason || "No justification provided"}</div>
                           </div>
                           {s.status === "pending_approval" ? (
-                            <div style={{ display: "flex", gap: 6 }}>
+                            <div className="flex gap-1.5">
                               <button
                                 type="button"
                                 className="btn"

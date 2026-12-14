@@ -2,60 +2,46 @@
 
 ## Direction
 
-**Light theme only** — cool slate canvas (`#f4f6f8`), white surfaces, hairline dividers, dense Inter UI, solid blue accent. One shared palette for auth, admin, and user. Prefer sectioned surfaces over separate card chrome.
+**BoardUI Marketing Dashboard aesthetic (Light + Dark mode)** — built on Tailwind v4 CSS tokens (`boardui-theme.css`, `boardui-typography.css`, `boardui-globals.css`), floating rounded-3xl collapsible sidebars, clean `#ffffff` / `#121212` app canvases, subtle `#f7f7f7` / `#171717` metric and analytics cards, inset white/dark summary sub-tiles, gradient blue primary buttons, semantic delta/severity chips, bordered `rounded-2xl` data tables, and View Transition circular Light/Dark switching.
 
-## Surfaces
+## Surfaces & Navigation Boundaries
 
 | Area | Path | Ownership |
 |------|------|-----------|
-| Auth | `/`, `/signup`, `/forgot`, `/reset`, `/verify` | Public |
-| Admin | `/admin/`, `/admin/directory`, `/admin/files`, `/admin/audit`, `/admin/security`, `/admin/profile` | `frontend/src/admin/` |
-| User | `/user/`, `/user/projects`, `/user/projects/new`, `/user/scans`, `/user/profile` | `frontend/src/user/` |
+| Auth & Shared Reports | `/`, `/signup`, `/forgot`, `/reset`, `/verify`, `/report/:token` | `frontend/src/components/AuthShell.tsx`, `frontend/src/pages/` |
+| Admin | `/admin/`, `/admin/directory`, `/admin/directory/:userId`, `/admin/files`, `/admin/audit`, `/admin/security`, `/admin/profile`, `/admin/settings` | `frontend/src/admin/` (`AdminShell.tsx`, `AdminNav.tsx`) |
+| User | `/user/`, `/user/projects`, `/user/projects/new`, `/user/projects/:projectId`, `/user/projects/:projectId/scans/:scanId`, `/user/profile`, `/user/settings` | `frontend/src/user/` (`UserShell.tsx`, `UserNav.tsx`) |
 
-No shared admin/user UI components. Shared `lib/` helpers OK.
+- Admin (`/admin/`) and User (`/user/`) maintain separate navigation components (`AdminNav` and `UserNav`) and separate shell layouts (`AdminShell` and `UserShell`).
+- Shared UI building blocks live in `frontend/src/components/` and `frontend/src/components/boardui/` (`Button.tsx`, `Chip.tsx`, `MarketingWidgets.tsx`, `ThemeToggle.tsx`), along with shared `lib/` helpers.
 
-## Tokens
+## Tokens & Stylesheets
 
-| Token | Value | Role |
-|------|------|------|
-| Font | Inter Variable (self-hosted via `@fontsource-variable/inter`) | UI + titles |
-| Body | 14px / 400 | Dense product UI |
-| `--font-ui` / `--font-display` | `"Inter Variable", "Inter", system stack` | Same face everywhere |
-| `--font-mono` | System UI mono stack | SHAs, code, IDs |
-| `--bg` | `#f4f6f8` | Canvas |
-| `--bg-deep` | `#e8ecf1` | Deep insets / brand pane |
-| `--nav-bg` / `--surface` | `#ffffff` | Nav + elevated surfaces |
-| `--ink` | `#0f172a` | Primary text |
-| `--ink-soft` | `#334155` | Secondary body |
-| `--muted` | `#64748b` | Labels / hints |
-| `--line` | `#e2e8f0` | Hairline dividers |
-| `--accent` | `#2563eb` | Primary actions + active nav |
-| `--ok` | `#059669` | Success / completed |
-| `--logo-chip` | `#0a0a0a` | Backdrop for the baked-black lockup |
+- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) with optical Figma composite classes (`text-title-1-medium`, `text-title-2-medium`, `text-display-4-medium`, `text-body-medium`, `text-caption-1-medium`, etc.) and monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs.
+- **BoardUI Semantic Tokens** (`frontend/src/styles/boardui-theme.css`):
+  - Canvas & surfaces: `--color-background-canvas`, `--color-background-primary-default`, `--color-background-secondary-default`, `--color-background-inner-default`, `--color-stat-card-icon-background`.
+  - Borders & elevation: `--color-border-table`, `--color-border-button-default`, `--color-separator-border`, `--shadow-sidebar`, `--shadow-nav-selected`, `--shadow-card`, `--shadow-dropdown`.
+  - Accent & CTAs: `--color-accent-*` (`#3392ff` blue-400 ramp) powering `bg-button-primary` and `bg-button-danger` gradient utilities.
+  - Status chips & severity: `--color-status-lime-*`, `--color-status-yellow-*`, `--color-status-rose-*`, `--color-status-orange-*`, `--color-status-blue-*`, `--color-status-purple-*`, `--color-status-cyan-*`.
+- **Theme Persistence** (`frontend/src/lib/theme.ts`):
+  - Persists user choice under `localStorage.getItem("veritas.theme")` (`"light"` | `"dark"`).
+  - Pre-hydration script in `frontend/index.html` applies `.dark`, `data-theme`, and `color-scheme` before first paint.
+  - `ThemeToggle` switches themes smoothly using `document.startViewTransition` circular reveal when supported.
 
-## Brand assets
-
-Use the stacked lockup from the brand sheet (V above VERITAS + tagline). Do not redraw as a generic SVG.
+## Brand Assets
 
 | Asset | Path | Use |
 |------|------|-----|
-| V mark | `/brand/veritas-mark.png` | Sidebar / nav / favicon (`BrandMark`) |
-| Stacked lockup | `/brand/veritas-lockup.png` | Auth pane (`BrandLockup`) — transparent bg for light canvas |
-| App icon | `/brand/veritas-app-icon.png` | Large square mark |
-| Splash (opaque) | `/brand/veritas-splash.png` | Black-field original |
+| V mark | `/brand/veritas-mark.png` | Floating sidebar header & favicon (`BrandMark`) |
+| Stacked lockup | `/brand/veritas-lockup.png` | Auth showcase & public report header (`BrandLockup`) — placed on a white light pill (`bg-white`) so dark charcoal lettering stays legible in dark mode |
+| App icon | `/brand/veritas-app-icon.png` | Square mark |
+| Splash | `/brand/veritas-splash.png` | Brand showcase original |
 
-Black was knocked out of the lockup so the charcoal wordmark reads on the light theme.
+## Conventions
 
-## Rules
-
-1. Light theme only (`applyTheme("light")`). Dark/miro data-theme attrs still map to the same light tokens.
-2. Prefer hairline separators and unified section frames over scattered bordered cards.
-3. No purple gradients, glow stacks, or decorative grid motifs — keep VERITAS blue from the mark.
-4. Active nav uses a **solid accent fill** (white text), not a faint tint.
-5. Uppercase micro-labels use muted ink + wide tracking.
-6. Resource names underline on hover; status uses compact pills (completed / running / failed).
-7. Projects index and project detail use flat `np-*` / `projects-wrap` language. **New project** is a progressive import flow (gate → search/select repo → configure → create).
-8. Typography: Inter Variable is self-hosted (not Google `@import`).
-9. App shell pages use full content width. Settings/profile forms use Render-style rows (`.rr-row`).
-10. Accessibility: skip link to `#main-content`, visible `:focus-visible` rings, light-theme `.notice` / `.badge` / audit tones.
-11. Update this file when tokens or brand assets change.
+1. All `/user/*` and `/admin/*` views use `BuiPageHeader` with breadcrumbs, title, contextual actions, and the mobile navigation drawer trigger (`onOpenMobileNav`).
+2. Dashboards compose `BuiStatRow`, `BuiFunnelCard`, `BuiHalfGaugeCard`, `BuiTabbedProgressCard`, `BuiChartCard` (ApexCharts reactive to `useThemeMode()`), and `BuiTableCard` / `.bui-table`.
+3. Search inputs inside tables and toolbars use pill styling (`BuiSearchPill`).
+4. Scan findings visualizations (`FindingsToolbar`, `RiskMatrixCard`, `Phase6AFindingBadges`, `ScanSbomTab`, `ScanReportModal`) rely exclusively on BoardUI CSS variables so contrast holds in both light and dark modes.
+5. CSS cascade order in `frontend/src/main.tsx` imports `./styles/boardui-globals.css` before `./styles.css`; legacy rules in `styles.css` sit inside `@layer components` and base resets inside `@layer base`.
+6. Update this file whenever design tokens, navigation structure, or brand assets change.

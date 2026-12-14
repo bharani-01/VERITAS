@@ -3,10 +3,11 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import "@fontsource-variable/inter/wght.css";
 import App from "./App";
-import { applyTheme } from "./lib/theme";
+import { applyTheme, readTheme } from "./lib/theme";
+import "./styles/boardui-globals.css";
 import "./styles.css";
 
-applyTheme("light");
+applyTheme(readTheme(), { persist: false });
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

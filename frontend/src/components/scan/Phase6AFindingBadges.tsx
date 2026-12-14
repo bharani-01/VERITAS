@@ -3,6 +3,7 @@ import type {
   FindingQuickFilter,
   ScanFindingPhase6A,
 } from "../../types/phase6a";
+import { Chip, type ChipColor } from "../boardui/Chip";
 
 export const DeduplicationCalloutBanner: React.FC<{
   rawCount: number;
@@ -12,40 +13,16 @@ export const DeduplicationCalloutBanner: React.FC<{
   const saved = Math.max(0, rawCount - correlatedCount);
 
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        flexWrap: "wrap",
-        gap: "12px",
-        padding: "10px 16px",
-        marginBottom: "16px",
-        borderRadius: "10px",
-        background: "linear-gradient(90deg, #eff6ff 0%, #f8fafc 100%)",
-        border: "1px solid #bfdbfe",
-        color: "#1e3a8a",
-        fontSize: "0.85rem",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-        <span
-          style={{
-            display: "inline-block",
-            width: "8px",
-            height: "8px",
-            borderRadius: "50%",
-            backgroundColor: "#2563eb",
-            boxShadow: "0 0 6px rgba(37, 99, 235, 0.4)",
-          }}
-        />
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-table bg-status-blue-background/50 px-4 py-2.5 text-body-medium text-text-primary">
+      <div className="flex items-center gap-2.5">
+        <span className="inline-block size-2 rounded-full bg-accent-500 shadow-[0_0_6px_rgba(37,99,235,0.45)]" />
         <span>
-          <strong style={{ color: "#0f172a" }}>Deduplicated across 12 engines</strong> &middot;{" "}
-          <span style={{ color: "#1d4ed8", fontWeight: 700 }}>
+          <strong className="text-text-primary">Deduplicated across 12 engines</strong> ·{" "}
+          <span className="font-semibold text-status-blue-text">
             {correlatedCount} canonical findings
           </span>
           {saved > 0 && (
-            <span style={{ color: "#475569" }}>
+            <span className="text-text-secondary">
               {" "}
               ({saved} duplicate tool hits merged from {rawCount} raw alerts)
             </span>
@@ -54,20 +31,9 @@ export const DeduplicationCalloutBanner: React.FC<{
       </div>
 
       {kevCount > 0 && (
-        <span
-          style={{
-            padding: "3px 10px",
-            borderRadius: "999px",
-            backgroundColor: "#fee2e2",
-            border: "1px solid #ef4444",
-            color: "#991b1b",
-            fontWeight: 700,
-            fontSize: "0.75rem",
-            letterSpacing: "0.04em",
-          }}
-        >
+        <Chip variant="bold" color="rose">
           {kevCount} CISA KEV ACTIVE EXPLOIT{kevCount > 1 ? "S" : ""}
-        </span>
+        </Chip>
       )}
     </div>
   );
@@ -81,170 +47,79 @@ export const Phase6AFindingBadges: React.FC<{
       ? finding.epss_score * 100
       : null;
 
-  const getEpssStyles = (pct: number): React.CSSProperties => {
-    if (pct >= 30) {
-      return {
-        backgroundColor: "#fef2f2",
-        border: "1px solid #f87171",
-        color: "#991b1b",
-      };
-    }
-    if (pct >= 10) {
-      return {
-        backgroundColor: "#fffbeb",
-        border: "1px solid #f59e0b",
-        color: "#92400e",
-      };
-    }
-    return {
-      backgroundColor: "#f8fafc",
-      border: "1px solid #cbd5e1",
-      color: "#334155",
-    };
-  };
+  const epssColor: ChipColor =
+    epssPct !== null && epssPct >= 30
+      ? "rose"
+      : epssPct !== null && epssPct >= 10
+        ? "yellow"
+        : "neutral";
 
   return (
-    <div
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: "6px",
-      }}
-    >
-      {/* 1. CISA KEV Badge */}
+    <div className="inline-flex flex-wrap items-center gap-1.5">
       {finding.is_kev && (
-        <span
+        <Chip
+          variant="caption"
+          color="rose"
+          className="font-bold uppercase tracking-wide"
           title={
             finding.kev_due_date
               ? `CISA KEV Mandate Due: ${finding.kev_due_date}`
               : "Listed in CISA Known Exploited Vulnerabilities Catalog"
           }
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "5px",
-            padding: "2px 8px",
-            borderRadius: "6px",
-            backgroundColor: "#fee2e2",
-            border: "1px solid #ef4444",
-            color: "#991b1b",
-            fontSize: "0.7rem",
-            fontWeight: 800,
-            letterSpacing: "0.05em",
-            textTransform: "uppercase",
-            boxShadow: "0 0 6px rgba(239, 68, 68, 0.15)",
-          }}
         >
-          ACTIVE EXPLOIT &middot; KEV
-        </span>
+          ACTIVE EXPLOIT · KEV
+        </Chip>
       )}
 
-      {/* 2. CVE Identifier Pill */}
       {finding.cve_id && (
-        <span
-          style={{
-            padding: "2px 7px",
-            borderRadius: "6px",
-            backgroundColor: "#eff6ff",
-            border: "1px solid #bfdbfe",
-            color: "#1d4ed8",
-            fontSize: "0.72rem",
-            fontFamily: "monospace",
-            fontWeight: 700,
-          }}
-        >
+        <Chip variant="caption" color="blue" className="font-mono font-semibold">
           {finding.cve_id}
-        </span>
+        </Chip>
       )}
 
-      {/* 3. EPSS Probability Pill */}
       {epssPct !== null && (
-        <span
+        <Chip
+          variant="caption"
+          color={epssColor}
+          className="font-semibold tabular-nums"
           title={
             finding.epss_percentile
-              ? `30-day exploit probability (${(
-                  finding.epss_percentile * 100
-                ).toFixed(1)}th percentile)`
+              ? `30-day exploit probability (${(finding.epss_percentile * 100).toFixed(1)}th percentile)`
               : "FIRST EPSS 30-day exploit probability"
           }
-          style={{
-            padding: "2px 7px",
-            borderRadius: "6px",
-            fontSize: "0.72rem",
-            fontWeight: 700,
-            ...getEpssStyles(epssPct),
-          }}
         >
           EPSS: {epssPct.toFixed(1)}%
-        </span>
+        </Chip>
       )}
 
-      {/* 4. Multi-Engine Confirmation Pill */}
       {finding.engine_count > 1 && (
-        <span
+        <Chip
+          variant="caption"
+          color="lime"
+          className="font-semibold cursor-help"
           title={`Confirmed by: ${finding.matched_engines.join(", ")}`}
-          style={{
-            padding: "2px 8px",
-            borderRadius: "6px",
-            backgroundColor: "#ecfdf5",
-            border: "1px solid #10b981",
-            color: "#065f46",
-            fontSize: "0.72rem",
-            fontWeight: 700,
-            cursor: "help",
-          }}
         >
           Confirmed by {finding.engine_count} engines
-        </span>
+        </Chip>
       )}
 
-      {/* 5. Effective Priority Score Badge */}
-      <span
+      <Chip
+        variant="caption"
+        color="gray"
+        className="font-mono font-semibold tabular-nums"
         title="Composite VERITAS Priority Score (Severity + CISA KEV + EPSS + Multi-Engine Consensus)"
-        style={{
-          padding: "2px 7px",
-          borderRadius: "6px",
-          backgroundColor: "#f1f5f9",
-          border: "1px solid #cbd5e1",
-          color: "#0f172a",
-          fontSize: "0.72rem",
-          fontFamily: "monospace",
-          fontWeight: 700,
-        }}
       >
         P-Score: {finding.effective_priority_score.toFixed(1)}/10
-      </span>
+      </Chip>
 
-      {/* 6. SLA Tracking Pill */}
       {finding.sla_breached ? (
-        <span
-          style={{
-            padding: "1px 6px",
-            borderRadius: "5px",
-            backgroundColor: "#fee2e2",
-            border: "1px solid #ef4444",
-            color: "#991b1b",
-            fontSize: "0.68rem",
-            fontWeight: 700,
-          }}
-        >
+        <Chip variant="caption" color="rose" className="font-bold">
           SLA BREACHED
-        </span>
+        </Chip>
       ) : finding.sla_due_at && finding.status === "open" ? (
-        <span
-          style={{
-            padding: "1px 6px",
-            borderRadius: "5px",
-            backgroundColor: "#f1f5f9",
-            border: "1px solid #cbd5e1",
-            color: "#334155",
-            fontSize: "0.68rem",
-            fontWeight: 600,
-          }}
-        >
+        <Chip variant="caption" color="neutral">
           SLA: {Math.max(0, Math.ceil((new Date(finding.sla_due_at).getTime() - Date.now()) / 86400000))}d left
-        </span>
+        </Chip>
       ) : null}
     </div>
   );
@@ -268,45 +143,42 @@ export const FindingQuickFilterBar: React.FC<{
     id: FindingQuickFilter;
     label: string;
     count: number;
-    accent: string;
+    activeClass: string;
   }> = [
-    { id: "all", label: "All", count: findings.length, accent: "#2563eb" },
+    {
+      id: "all",
+      label: "All",
+      count: findings.length,
+      activeClass: "bg-button-primary text-text-white border-transparent shadow-xs",
+    },
     {
       id: "kev",
       label: "Actively Exploited (KEV)",
       count: kevCount,
-      accent: "#dc2626",
+      activeClass: "bg-rose-600 text-white border-rose-600 shadow-xs",
     },
     {
       id: "high_epss",
       label: "High EPSS (>10%)",
       count: highEpssCount,
-      accent: "#d97706",
+      activeClass: "bg-amber-600 text-white border-amber-600 shadow-xs",
     },
     {
       id: "multi_engine",
       label: "Multi-Engine Confirmed (2+)",
       count: multiEngineCount,
-      accent: "#059669",
+      activeClass: "bg-emerald-600 text-white border-emerald-600 shadow-xs",
     },
     {
       id: "license",
       label: "License Risks",
       count: licenseCount,
-      accent: "#7c3aed",
+      activeClass: "bg-purple-600 text-white border-purple-600 shadow-xs",
     },
   ];
 
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: "8px",
-        marginBottom: "14px",
-      }}
-    >
+    <div className="mb-3.5 flex flex-wrap items-center gap-2">
       {chips.map((chip) => {
         const isActive = activeFilter === chip.id;
         return (
@@ -314,33 +186,19 @@ export const FindingQuickFilterBar: React.FC<{
             key={chip.id}
             type="button"
             onClick={() => onSelectFilter(chip.id)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "6px 14px",
-              borderRadius: "999px",
-              fontSize: "0.8rem",
-              fontWeight: 600,
-              cursor: "pointer",
-              transition: "all 0.15s ease",
-              backgroundColor: isActive ? chip.accent : "#ffffff",
-              border: isActive ? `1.5px solid ${chip.accent}` : "1.5px solid #cbd5e1",
-              color: isActive ? "#ffffff" : "#334155",
-              boxShadow: isActive ? `0 2px 6px ${chip.accent}33` : "none",
-            }}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-caption-1-semibold transition-all ${
+              isActive
+                ? chip.activeClass
+                : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-secondary-default hover:text-text-primary"
+            }`}
           >
             <span>{chip.label}</span>
             <span
-              style={{
-                padding: "1px 7px",
-                borderRadius: "999px",
-                fontSize: "0.72rem",
-                fontWeight: 700,
-                backgroundColor: isActive ? "rgba(255, 255, 255, 0.28)" : "#f1f5f9",
-                color: isActive ? "#ffffff" : "#475569",
-                border: isActive ? "none" : "1px solid #e2e8f0",
-              }}
+              className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                isActive
+                  ? "bg-white/25 text-white"
+                  : "bg-background-secondary-default text-text-secondary"
+              }`}
             >
               {chip.count}
             </span>

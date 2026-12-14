@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
+import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { relativeTime } from "../lib/scanDisplay";
 import type { GitHubRepo, GitHubStatus, GitRef, Project } from "../lib/workspace";
@@ -29,6 +30,7 @@ function repoOwnerName(fullName: string): { owner: string; name: string } {
  * 3) Name + settings → Create
  */
 export function UserNewProjectPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -237,15 +239,15 @@ export function UserNewProjectPage() {
   return (
     <main className="admin-main new-project-page">
       <div className="np-flow">
-        <header className="np-flow-header">
-          <nav className="new-project-crumb" aria-label="Breadcrumb">
-            <Link to="/user/projects">Projects</Link>
-            <span aria-hidden="true">/</span>
-            <span>New</span>
-          </nav>
-          <h1>New project</h1>
-          <p>Import a GitHub repo you own. VERITAS will scan it for secrets, dependencies, and code issues.</p>
-        </header>
+        <BuiPageHeader
+          breadcrumbs={[
+            { label: "Projects", to: "/user/projects" },
+            { label: "New project" },
+          ]}
+          title="New project"
+          subtitle="Import a GitHub repo you own. VERITAS will scan it for secrets, dependencies, and code issues."
+          onOpenMobileNav={outlet?.onOpenMobileNav}
+        />
 
         <ol className="np-progress" aria-label="Create project steps">
           <li className={step >= 1 ? (step === 1 ? "is-current" : "is-done") : ""}>

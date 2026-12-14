@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { RiDownloadLine } from "@remixicon/react";
+import { BuiButton } from "../components/boardui/Button";
+import { BuiPageHeader, BuiSearchPill } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 import { avatarUrl, formatStatus } from "../lib/avatars";
@@ -11,6 +14,7 @@ type MenuPos = { top: number; left: number };
 const PAGE_SIZE = 25;
 
 export function AdminUsersPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [users, setUsers] = useState<User[]>([]);
@@ -187,18 +191,26 @@ export function AdminUsersPage() {
 
   return (
     <main className="admin-main">
-      <header className="admin-header">
-        <div>
-          <div className="eyebrow">Administration</div>
-          <h1>Users</h1>
-          <p>Approve, manage, and audit account access. Click any user for full details.</p>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <button type="button" className="sec-btn-outline" onClick={exportUsersCsv} disabled={!users.length}>
+      <BuiPageHeader
+        breadcrumbs={[
+          { label: "Administration", to: "/admin" },
+          { label: "Users" },
+        ]}
+        title="Users"
+        subtitle="Approve, manage, and audit account access. Click any user for full details."
+        onOpenMobileNav={outlet?.onOpenMobileNav}
+        actions={
+          <BuiButton
+            type="button"
+            variant="secondary"
+            leadingIcon={RiDownloadLine}
+            onClick={exportUsersCsv}
+            disabled={!users.length}
+          >
             Export CSV
-          </button>
-        </div>
-      </header>
+          </BuiButton>
+        }
+      />
 
       <div className="admin-split">
         <aside className="admin-side-nav" aria-label="User management navigation">
@@ -275,18 +287,16 @@ export function AdminUsersPage() {
       ) : (
         <>
       <div className="toolbar" aria-label="Filters">
-        <div className="field-wrap">
-          <input
-            type="search"
-            placeholder="Search name, username, or email"
-            aria-label="Search users"
-            value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-          />
-        </div>
+        <BuiSearchPill
+          value={q}
+          onChange={(next) => {
+            setQ(next);
+            setPage(1);
+          }}
+          placeholder="Search name, username, or email…"
+          ariaLabel="Search users"
+          className="flex-1 min-w-[220px]"
+        />
         <select
           value={status}
           onChange={(e) => {

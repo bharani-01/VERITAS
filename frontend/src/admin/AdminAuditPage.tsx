@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { LoadingMark } from "../components/LoadingMark";
+import { BuiPageHeader, BuiSearchPill } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { parseUtc } from "../lib/time";
 
@@ -215,6 +216,7 @@ function getInitials(name: string, fallback = "U"): string {
 }
 
 export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const [items, setItems] = useState<AuditEvent[]>([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -497,83 +499,109 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
 
   return (
     <Wrapper className={wrapperClass} tabIndex={-1}>
-      {/* 1. Header Banner */}
-      <header className="audit-console-head">
-        <div className="audit-console-titles">
-          {!embedded && (
+      {!embedded ? (
+        <BuiPageHeader
+          breadcrumbs={[
+            { label: "Administration", to: "/admin" },
+            { label: "Audit Logs" },
+          ]}
+          title="Audit Logs"
+          subtitle="Live event stream across identity, workspace scans, and IPS enforcement."
+          onOpenMobileNav={outlet?.onOpenMobileNav}
+          actions={
             <>
-              <nav className="audit-breadcrumb" aria-label="Breadcrumb">
-                <Link to="/admin">Admin</Link>
-                <span className="audit-sep">/</span>
-                <span>Security &amp; Compliance</span>
-              </nav>
-              <div className="audit-title-row">
-                <h1 className="audit-console-title">Audit Logs</h1>
-              </div>
+              <button
+                type="button"
+                className="sec-btn-outline"
+                onClick={() => setAutoRefresh(!autoRefresh)}
+                title={autoRefresh ? "Pause incoming live stream" : "Resume live streaming"}
+              >
+                {autoRefresh ? "Pause Stream" : "Resume Stream"}
+              </button>
+              <button
+                type="button"
+                className="sec-btn-outline"
+                onClick={exportJson}
+                disabled={!items.length}
+                title="Download displayed records as JSON"
+              >
+                Export JSON
+              </button>
+              <button
+                type="button"
+                className="btn secondary audit-btn-refresh"
+                onClick={() => void resetAndLoad()}
+                disabled={loading}
+              >
+                <span>{loading ? "Refreshing…" : "Refresh"}</span>
+              </button>
             </>
-          )}
-          {embedded && (
+          }
+        />
+      ) : (
+        <header className="audit-console-head">
+          <div className="audit-console-titles">
             <div className="audit-title-row">
-              <h2 style={{ margin: 0, fontSize: "1.15rem" }}>Audit Trail &amp; Forensics</h2>
+              <h2 className="m-0 text-title-3-medium text-text-primary">Audit Trail &amp; Forensics</h2>
             </div>
-          )}
-        </div>
+          </div>
 
-        <div className="audit-console-actions">
-          <button
-            type="button"
-            className="sec-btn-outline"
-            onClick={() => setAutoRefresh(!autoRefresh)}
-            title={autoRefresh ? "Pause incoming live stream" : "Resume live streaming"}
-          >
-            {autoRefresh ? (
-              <>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="6" y="4" width="4" height="16" rx="1" />
-                  <rect x="14" y="4" width="4" height="16" rx="1" />
-                </svg>
-                <span>Pause Stream</span>
-              </>
-            ) : (
-              <>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                  <polygon points="5 3 19 12 5 21 5 3" />
-                </svg>
-                <span>Resume Stream</span>
-              </>
-            )}
-          </button>
+          <div className="audit-console-actions">
+            <button
+              type="button"
+              className="sec-btn-outline"
+              onClick={() => setAutoRefresh(!autoRefresh)}
+              title={autoRefresh ? "Pause incoming live stream" : "Resume live streaming"}
+            >
+              {autoRefresh ? (
+                <>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="6" y="4" width="4" height="16" rx="1" />
+                    <rect x="14" y="4" width="4" height="16" rx="1" />
+                  </svg>
+                  <span>Pause Stream</span>
+                </>
+              ) : (
+                <>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <polygon points="5 3 19 12 5 21 5 3" />
+                  </svg>
+                  <span>Resume Stream</span>
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            className="sec-btn-outline"
-            onClick={exportJson}
-            disabled={!items.length}
-            title="Download displayed records as JSON"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            <span>Export JSON</span>
-          </button>
+            <button
+              type="button"
+              className="sec-btn-outline"
+              onClick={exportJson}
+              disabled={!items.length}
+              title="Download displayed records as JSON"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>Export JSON</span>
+            </button>
 
-          <button
-            type="button"
-            className="btn secondary audit-btn-refresh"
-            onClick={() => void resetAndLoad()}
-            disabled={loading}
-          >
-            <svg className={loading ? "spin" : ""} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M23 4v6h-6" />
-              <path d="M1 20v-6h6" />
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-            </svg>
-            <span>{loading ? "Refreshing…" : "Refresh"}</span>
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              className="btn secondary audit-btn-refresh"
+              onClick={() => void resetAndLoad()}
+              disabled={loading}
+            >
+              <svg className={loading ? "spin" : ""} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+              <span>{loading ? "Refreshing…" : "Refresh"}</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* 2. Top Metrics Ribbon */}
       <section className="audit-kpi-ribbon" aria-label="Operational Metrics">
@@ -678,30 +706,12 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean } = {}
           </div>
 
           <div className="audit-subbar-right">
-            <div className="audit-search-wrap">
-              <svg className="audit-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-              <input
-                type="search"
-                className="audit-search-input"
-                placeholder="Search action, actor, path, or IP…"
-                value={actionFilter}
-                onChange={(e) => setActionFilter(e.target.value)}
-                aria-label="Filter audit events"
-              />
-              {actionFilter && (
-                <button
-                  type="button"
-                  className="audit-search-clear"
-                  onClick={() => setActionFilter("")}
-                  aria-label="Clear search"
-                >
-                  ×
-                </button>
-              )}
-            </div>
+            <BuiSearchPill
+              value={actionFilter}
+              onChange={setActionFilter}
+              placeholder="Search action, actor, path, or IP…"
+              ariaLabel="Filter audit events"
+            />
 
             {hasActiveFilters && (
               <button type="button" className="audit-clear-link" onClick={clearFilters}>

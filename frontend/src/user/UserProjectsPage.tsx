@@ -1,21 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
+import {
+  RiAddLine,
+  RiCheckboxCircleLine,
+  RiFolderShield2Line,
+  RiGitBranchLine,
+  RiRadarLine,
+} from "@remixicon/react";
 import { LoadingMark } from "../components/LoadingMark";
+import { BuiButtonLink } from "../components/boardui/Button";
+import { BuiPageHeader, BuiSearchPill, BuiStatRow } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { findingsCountLabel, relativeTime, shortCommit } from "../lib/scanDisplay";
 import type { Project, Scan } from "../lib/workspace";
 import { ScanHistoryList } from "./ScanHistoryList";
-
-function SearchIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="1.75" />
-      <path d="m20 20-3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 function GitHubIcon({ className }: { className?: string }) {
   return (
@@ -460,6 +460,7 @@ function ProjectRowMenu({
 
 /** Flat Render-style projects index — same language as New project. */
 export function UserProjectsPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [recentScans, setRecentScans] = useState<Scan[]>([]);
   const [query, setQuery] = useState("");
@@ -510,25 +511,36 @@ export function UserProjectsPage() {
     );
   }, [projects, query]);
 
+  const autoScanCount = useMemo(
+    () => projects.filter((p) => p.auto_scan_on_push).length,
+    [projects],
+  );
+  const cleanProjectsCount = useMemo(
+    () =>
+      projects.filter((p) => {
+        const s = latestByProject.get(p.id);
+        return s && (s.status === "completed" || s.status === "succeeded") && (s.summary?.findings_count ?? 0) === 0;
+      }).length,
+    [projects, latestByProject],
+  );
+
   return (
     <main className="admin-main projects-page">
       <div className="projects-wrap">
-        <header className="new-project-header projects-header">
-          <div className="projects-header-row">
-            <div>
-              <nav className="new-project-crumb" aria-label="Breadcrumb">
-                <span>Workspace</span>
-                <span aria-hidden="true">/</span>
-                <span>Projects</span>
-              </nav>
-              <h1>Projects</h1>
-              <p>Link a GitHub repo, run scans, and track findings as commits land.</p>
-            </div>
-            <Link className="btn" to="/user/projects/new">
+        <BuiPageHeader
+          breadcrumbs={[
+            { label: "Workspace", to: "/user" },
+            { label: "Projects" },
+          ]}
+          title="Projects"
+          subtitle="Link a GitHub repo, run scans, and track findings as commits land."
+          onOpenMobileNav={outlet?.onOpenMobileNav}
+          actions={
+            <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
               New project
-            </Link>
-          </div>
-        </header>
+            </BuiButtonLink>
+          }
+        />
 
         {error ? (
           <div className="notice error" role="alert">
@@ -544,12 +556,46 @@ export function UserProjectsPage() {
             <p className="np-empty">
               No projects yet. Connect GitHub and create one from a repository you own.
             </p>
-            <Link className="btn" to="/user/projects/new">
+            <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
               New project
-            </Link>
+            </BuiButtonLink>
           </section>
         ) : (
           <>
+            <BuiStatRow
+              className="mb-4"
+              items={[
+                {
+                  label: "Total projects",
+                  value: projects.length,
+                  icon: RiFolderShield2Line,
+                  delta: `${filtered.length} visible`,
+                  deltaColor: "blue",
+                },
+                {
+                  label: "Auto-scan active",
+                  value: autoScanCount,
+                  icon: RiGitBranchLine,
+                  delta: "Push webhook",
+                  deltaColor: autoScanCount > 0 ? "lime" : "neutral",
+                },
+                {
+                  label: "Recent scans",
+                  value: recentScans.length,
+                  icon: RiRadarLine,
+                  delta: "Latest 40",
+                  deltaColor: "purple",
+                },
+                {
+                  label: "Clean repositories",
+                  value: cleanProjectsCount,
+                  icon: RiCheckboxCircleLine,
+                  delta: "0 open findings",
+                  deltaColor: cleanProjectsCount > 0 ? "lime" : "neutral",
+                },
+              ]}
+            />
+
             <div className="projects-filter-bar">
               <div className="projects-section-title-wrap">
                 <h2 className="projects-section-title">
@@ -558,28 +604,12 @@ export function UserProjectsPage() {
                 </h2>
               </div>
 
-              <div className="projects-search-wrap">
-                <SearchIcon className="projects-search-icon" />
-                <input
-                  className="projects-search-input"
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search projects or repositories…"
-                  autoComplete="off"
-                  aria-label="Filter projects"
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    className="projects-search-clear"
-                    onClick={() => setQuery("")}
-                    aria-label="Clear search"
-                  >
-                    ×
-                  </button>
-                ) : null}
-              </div>
+              <BuiSearchPill
+                value={query}
+                onChange={setQuery}
+                placeholder="Search projects or repositories…"
+                ariaLabel="Filter projects"
+              />
             </div>
 
             <section className="projects-table-section" aria-label="Projects list">

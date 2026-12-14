@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useOutletContext, useParams } from "react-router-dom";
+import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 import { avatarUrl, formatStatus } from "../lib/avatars";
@@ -73,6 +74,7 @@ type SessionItem = {
 type DetailTab = "overview" | "projects" | "activity" | "sessions" | "integrations" | "security";
 
 export function AdminUserDetailPage() {
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const { userId } = useParams<{ userId: string }>();
   const [detail, setDetail] = useState<UserDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -274,63 +276,63 @@ export function AdminUserDetailPage() {
 
   return (
     <main className="admin-main">
-      <div style={{ marginBottom: 12 }}>
-        <Link to="/admin/directory" className="admin-back-link">
-          ← Back to Users
-        </Link>
-      </div>
-
-      <header className="admin-header" style={{ alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <span className="user-avatar" style={{ width: 52, height: 52 }}>
-            <img className="avatar-art" src={avatarUrl(user.avatar)} alt="" width={80} height={80} />
+      <BuiPageHeader
+        breadcrumbs={[
+          { label: "Administration", to: "/admin" },
+          { label: "Users", to: "/admin/directory" },
+          { label: user.display_name },
+        ]}
+        title={
+          <span className="flex flex-wrap items-center gap-2.5">
+            <span className="user-avatar !size-10">
+              <img className="avatar-art" src={avatarUrl(user.avatar)} alt="" width={80} height={80} />
+            </span>
+            <span>{user.display_name}</span>
+            <span className={`badge ${user.status}`}>{formatStatus(user.status)}</span>
+            <span className="badge">{user.role}</span>
           </span>
-          <div>
-            <div className="eyebrow">User Management</div>
-            <h1 style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              {user.display_name}
-              <span className={`badge ${user.status}`}>{formatStatus(user.status)}</span>
-              <span className="badge">{user.role}</span>
-            </h1>
-            <p>
-              @{user.username || "—"} · {user.email}
-              {user.created_at ? ` · Joined ${formatLocalDate(user.created_at)}` : ""}
-              {user.last_login_at ? ` · Last login ${formatLocalDateTime(user.last_login_at)}` : ""}
-            </p>
-          </div>
-        </div>
-
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button type="button" className="sec-btn-outline" disabled={busyAction !== null} onClick={() => runAction("edit")}>
-            Edit profile
-          </button>
-          {user.status === "pending_approval" && (
-            <>
-              <button type="button" className="btn" disabled={busyAction !== null} onClick={() => runAction("approve")}>
-                Approve
+        }
+        subtitle={
+          <>
+            @{user.username || "—"} · {user.email}
+            {user.created_at ? ` · Joined ${formatLocalDate(user.created_at)}` : ""}
+            {user.last_login_at ? ` · Last login ${formatLocalDateTime(user.last_login_at)}` : ""}
+          </>
+        }
+        actions={
+          <>
+            <button type="button" className="sec-btn-outline" disabled={busyAction !== null} onClick={() => runAction("edit")}>
+              Edit profile
+            </button>
+            {user.status === "pending_approval" && (
+              <>
+                <button type="button" className="btn" disabled={busyAction !== null} onClick={() => runAction("approve")}>
+                  Approve
+                </button>
+                <button type="button" className="sec-btn-outline danger-text" disabled={busyAction !== null} onClick={() => runAction("reject")}>
+                  Reject
+                </button>
+              </>
+            )}
+            {user.status === "active" && (
+              <button type="button" className="sec-btn-outline danger-text" disabled={busyAction !== null} onClick={() => runAction("suspend")}>
+                Suspend user
               </button>
-              <button type="button" className="sec-btn-outline danger-text" disabled={busyAction !== null} onClick={() => runAction("reject")}>
-                Reject
+            )}
+            {user.status === "suspended" && (
+              <button type="button" className="btn" disabled={busyAction !== null} onClick={() => runAction("unsuspend")}>
+                Unsuspend user
               </button>
-            </>
-          )}
-          {user.status === "active" && (
-            <button type="button" className="sec-btn-outline danger-text" disabled={busyAction !== null} onClick={() => runAction("suspend")}>
-              Suspend user
-            </button>
-          )}
-          {user.status === "suspended" && (
-            <button type="button" className="btn" disabled={busyAction !== null} onClick={() => runAction("unsuspend")}>
-              Unsuspend user
-            </button>
-          )}
-          {user.status === "deactivated" && (
-            <button type="button" className="btn" disabled={busyAction !== null} onClick={() => runAction("reactivate")}>
-              Reactivate
-            </button>
-          )}
-        </div>
-      </header>
+            )}
+            {user.status === "deactivated" && (
+              <button type="button" className="btn" disabled={busyAction !== null} onClick={() => runAction("reactivate")}>
+                Reactivate
+              </button>
+            )}
+          </>
+        }
+        onOpenMobileNav={outlet?.onOpenMobileNav}
+      />
 
       {error && (
         <div className="notice error" role="alert" style={{ marginBottom: 16 }}>

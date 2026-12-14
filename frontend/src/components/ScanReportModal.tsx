@@ -752,66 +752,48 @@ export function ScanReportModal({
       ) : null}
 
       <div className="report-findings modal-body-pad">
-        {/* Tab switcher: Findings vs SBOM */}
+        {/* Tab switcher: Findings vs SBOM vs Compliance */}
         <div
-          style={{
-            display: "flex",
-            gap: "8px",
-            borderBottom: "1px solid var(--line, #e2e8f0)",
-            marginBottom: "16px",
-          }}
+          role="tablist"
+          aria-label="Scan report views"
+          className="inline-flex flex-wrap items-center gap-1 rounded-2lg bg-background-secondary-default p-1 mb-4"
         >
           <button
             type="button"
-            className={`btn ghost ${activeTab === "findings" ? "active" : ""}`}
+            role="tab"
+            aria-selected={activeTab === "findings"}
+            className={`px-3.5 py-1.5 rounded-lg text-body-medium transition-all cursor-pointer border-0 ${
+              activeTab === "findings"
+                ? "bg-background-primary-default text-text-primary shadow-card"
+                : "bg-transparent text-text-secondary hover:text-text-primary"
+            }`}
             onClick={() => setActiveTab("findings")}
-            style={{
-              borderBottom:
-                activeTab === "findings"
-                  ? "2.5px solid var(--accent, #2563eb)"
-                  : "2.5px solid transparent",
-              borderRadius: 0,
-              padding: "8px 16px",
-              fontWeight: activeTab === "findings" ? 700 : 500,
-              color: activeTab === "findings" ? "var(--ink, #0f172a)" : "var(--muted, #64748b)",
-              background: "transparent",
-            }}
           >
             Findings ({findings.length})
           </button>
           <button
             type="button"
-            className={`btn ghost ${activeTab === "sbom" ? "active" : ""}`}
+            role="tab"
+            aria-selected={activeTab === "sbom"}
+            className={`px-3.5 py-1.5 rounded-lg text-body-medium transition-all cursor-pointer border-0 ${
+              activeTab === "sbom"
+                ? "bg-background-primary-default text-text-primary shadow-card"
+                : "bg-transparent text-text-secondary hover:text-text-primary"
+            }`}
             onClick={() => setActiveTab("sbom")}
-            style={{
-              borderBottom:
-                activeTab === "sbom"
-                  ? "2.5px solid var(--accent, #2563eb)"
-                  : "2.5px solid transparent",
-              borderRadius: 0,
-              padding: "8px 16px",
-              fontWeight: activeTab === "sbom" ? 700 : 500,
-              color: activeTab === "sbom" ? "var(--ink, #0f172a)" : "var(--muted, #64748b)",
-              background: "transparent",
-            }}
           >
             SBOM &amp; Licenses
           </button>
           <button
             type="button"
-            className={`btn ghost ${activeTab === "compliance" ? "active" : ""}`}
+            role="tab"
+            aria-selected={activeTab === "compliance"}
+            className={`px-3.5 py-1.5 rounded-lg text-body-medium transition-all cursor-pointer border-0 ${
+              activeTab === "compliance"
+                ? "bg-background-primary-default text-text-primary shadow-card"
+                : "bg-transparent text-text-secondary hover:text-text-primary"
+            }`}
             onClick={() => setActiveTab("compliance")}
-            style={{
-              borderBottom:
-                activeTab === "compliance"
-                  ? "2.5px solid var(--accent, #2563eb)"
-                  : "2.5px solid transparent",
-              borderRadius: 0,
-              padding: "8px 16px",
-              fontWeight: activeTab === "compliance" ? 700 : 500,
-              color: activeTab === "compliance" ? "var(--ink, #0f172a)" : "var(--muted, #64748b)",
-              background: "transparent",
-            }}
           >
             Compliance &amp; SLA
           </button>
@@ -826,13 +808,13 @@ export function ScanReportModal({
             ) : complianceError || !compliance ? (
               <p className="muted small">{complianceError || "Compliance posture unavailable."}</p>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-background-secondary-default p-4">
                   <div>
-                    <h4 style={{ margin: 0 }}>
+                    <h4 className="m-0 text-title-3-medium text-text-primary">
                       Overall Readiness: {compliance.overall_readiness_score}% · {compliance.overall_verdict}
                     </h4>
-                    <span className="muted small">
+                    <span className="text-caption-1-regular text-text-secondary">
                       Overdue SLA: {compliance.total_overdue_sla} · Pending Suppressions: {compliance.pending_suppressions_count} · SBOM Verified:{" "}
                       {compliance.sbom_verified ? "Yes" : "No"}
                     </span>
@@ -847,7 +829,7 @@ export function ScanReportModal({
                   </a>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {(
                     [
                       compliance.frameworks.owasp_top_10,
@@ -855,10 +837,13 @@ export function ScanReportModal({
                       compliance.frameworks.iso27001,
                     ] as const
                   ).map((fw) => (
-                    <div key={fw.name} className="card" style={{ padding: 14, borderTop: "3px solid var(--accent-primary, #3b82f6)" }}>
-                      <div className="muted small">{fw.name}</div>
-                      <div style={{ fontSize: "1.6rem", fontWeight: 700, margin: "6px 0" }}>{fw.readiness_score}%</div>
-                      <div className="muted small">
+                    <div
+                      key={fw.name}
+                      className="rounded-2xl bg-background-secondary-default p-4 flex flex-col justify-between gap-2 border-t-2 border-accent-500"
+                    >
+                      <div className="text-body-medium text-text-secondary">{fw.name}</div>
+                      <div className="text-title-1-medium text-text-primary tabular-nums">{fw.readiness_score}%</div>
+                      <div className="text-caption-1-regular text-text-tertiary">
                         Pass: {fw.pass_count} · Warn: {fw.warn_count} · Fail: {fw.fail_count}
                       </div>
                     </div>
@@ -872,47 +857,52 @@ export function ScanReportModal({
                     compliance.frameworks.iso27001,
                   ] as const
                 ).map((fw) => (
-                  <div key={fw.name} style={{ border: "1px solid var(--line, #e2e8f0)", borderRadius: 10, overflow: "hidden", background: "var(--surface, #ffffff)" }}>
-                    <div style={{ padding: "10px 14px", background: "var(--bg, #f8fafc)", color: "var(--ink, #0f172a)", borderBottom: "1px solid var(--line, #e2e8f0)", fontWeight: 700 }}>
+                  <div
+                    key={fw.name}
+                    className="rounded-2xl border border-border-table bg-background-primary-default overflow-hidden"
+                  >
+                    <div className="px-4 py-2.5 bg-background-secondary-default text-text-primary border-b border-border-table text-body-semibold">
                       {fw.name} ({fw.verdict})
                     </div>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem" }}>
-                      <thead>
-                        <tr style={{ textAlign: "left", borderBottom: "1px solid var(--line, #e2e8f0)", color: "var(--ink-soft, #334155)", background: "var(--bg, #f8fafc)" }}>
-                          <th style={{ padding: "8px 12px" }}>Control</th>
-                          <th style={{ padding: "8px 12px" }}>Objective</th>
-                          <th style={{ padding: "8px 12px" }}>Status</th>
-                          <th style={{ padding: "8px 12px" }}>Open Findings</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {fw.controls.map((ctrl) => (
-                          <tr key={ctrl.control_id} style={{ borderBottom: "1px solid var(--line, #e2e8f0)" }}>
-                            <td style={{ padding: "8px 12px" }}>
-                              <code>{ctrl.control_id}</code>
-                            </td>
-                            <td style={{ padding: "8px 12px" }}>
-                              <strong>{ctrl.title}</strong>
-                              <div className="muted small">{ctrl.description}</div>
-                            </td>
-                            <td style={{ padding: "8px 12px" }}>
-                              <span
-                                className={`badge ${
-                                  ctrl.status === "pass"
-                                    ? "info"
-                                    : ctrl.status === "warn"
-                                      ? "medium"
-                                      : "critical"
-                                }`}
-                              >
-                                {ctrl.status.toUpperCase()}
-                              </span>
-                            </td>
-                            <td style={{ padding: "8px 12px" }}>{ctrl.finding_count}</td>
+                    <div className="overflow-x-auto">
+                      <table className="bui-table">
+                        <thead>
+                          <tr>
+                            <th>Control</th>
+                            <th>Objective</th>
+                            <th>Status</th>
+                            <th>Open Findings</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody>
+                          {fw.controls.map((ctrl) => (
+                            <tr key={ctrl.control_id}>
+                              <td>
+                                <code>{ctrl.control_id}</code>
+                              </td>
+                              <td>
+                                <strong className="text-text-primary">{ctrl.title}</strong>
+                                <div className="text-caption-1-regular text-text-tertiary">{ctrl.description}</div>
+                              </td>
+                              <td>
+                                <span
+                                  className={`badge ${
+                                    ctrl.status === "pass"
+                                      ? "info"
+                                      : ctrl.status === "warn"
+                                        ? "medium"
+                                        : "critical"
+                                  }`}
+                                >
+                                  {ctrl.status.toUpperCase()}
+                                </span>
+                              </td>
+                              <td className="tabular-nums">{ctrl.finding_count}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -978,63 +968,39 @@ export function ScanReportModal({
                   : "No findings match the selected filters."}
               </div>
             ) : groupBy !== "none" ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="flex flex-col gap-3">
                 {groupedFindings.map((group) => {
                   const isCollapsed = collapsedGroups[group.key];
                   return (
                     <div
                       key={group.key}
-                      style={{
-                        border: "1px solid var(--line, #e2e8f0)",
-                        borderRadius: 8,
-                        overflow: "hidden",
-                        backgroundColor: "var(--surface, #ffffff)",
-                      }}
+                      className="rounded-2xl border border-border-table bg-background-primary-default overflow-hidden"
                     >
                       <button
                         type="button"
                         onClick={() => toggleGroup(group.key)}
-                        style={{
-                          width: "100%",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          padding: "10px 14px",
-                          backgroundColor: "var(--bg, #f8fafc)",
-                          border: "none",
-                          borderBottom: isCollapsed ? "none" : "1px solid var(--line, #e2e8f0)",
-                          cursor: "pointer",
-                          textAlign: "left",
-                        }}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 bg-background-secondary-default border-0 cursor-pointer text-left ${
+                          isCollapsed ? "" : "border-b border-border-table"
+                        }`}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <span style={{ fontSize: "0.8rem", color: "var(--muted, #64748b)" }}>
+                        <div className="flex items-center gap-2">
+                          <span className="text-caption-1-medium text-text-tertiary">
                             {isCollapsed ? "▶" : "▼"}
                           </span>
-                          <strong style={{ fontSize: "0.85rem", color: "var(--ink, #0f172a)" }}>
+                          <strong className="text-body-semibold text-text-primary">
                             {group.label}
                           </strong>
-                          <span
-                            style={{
-                              fontSize: "0.72rem",
-                              fontWeight: 700,
-                              padding: "1px 7px",
-                              borderRadius: 999,
-                              backgroundColor: "var(--surface, #ffffff)",
-                              border: "1px solid var(--line, #cbd5e1)",
-                              color: "var(--ink-soft, #334155)",
-                            }}
-                          >
+                          <span className="rounded-full bg-background-primary-default border border-border-button-default px-2 py-0.5 text-caption-1-semibold text-text-secondary">
                             {group.items.length}
                           </span>
                         </div>
-                        <span style={{ fontSize: "0.75rem", color: "var(--muted, #64748b)" }}>
-                          Max Risk: <strong>{group.maxRisk.toFixed(1)}</strong>
+                        <span className="text-caption-1-medium text-text-secondary">
+                          Max Risk: <strong className="text-text-primary tabular-nums">{group.maxRisk.toFixed(1)}</strong>
                         </span>
                       </button>
 
                       {!isCollapsed ? (
-                        <div className="finding-table" style={{ margin: 0, border: "none", borderRadius: 0 }}>
+                        <div className="finding-table !m-0 !border-0 !rounded-none">
                           <div className="finding-table-head" aria-hidden="true">
                             <span>Severity</span>
                             <span>Finding</span>
@@ -1173,9 +1139,9 @@ export function ScanReportModal({
                   </div>
 
                   {fixPlan ? (
-                    <div style={{ marginTop: 12, padding: 12, borderRadius: 8, border: "1px solid var(--border-subtle, #1e293b)" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                        <strong>Branch: <code>{fixPlan.branch_name}</code></strong>
+                    <div className="mt-3 p-3.5 rounded-2xl border border-border-table bg-background-secondary-default">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <strong className="text-body-medium text-text-primary">Branch: <code>{fixPlan.branch_name}</code></strong>
                         <button
                           type="button"
                           className="btn ghost"
@@ -1184,7 +1150,7 @@ export function ScanReportModal({
                           Copy Unified Diff
                         </button>
                       </div>
-                      <div className="muted small" style={{ marginBottom: 6 }}>
+                      <div className="muted small mb-1.5">
                         Commit: <code>{fixPlan.commit_message}</code>
                       </div>
                       <pre className="finding-snippet">{fixPlan.unified_diff}</pre>

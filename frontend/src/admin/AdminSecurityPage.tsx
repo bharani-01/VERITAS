@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useOutletContext, useSearchParams } from "react-router-dom";
 import Chart from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import { LoadingMark } from "../components/LoadingMark";
+import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { useDocumentTitle } from "../lib/documentTitle";
+import { useThemeMode } from "../lib/theme";
 import { api } from "../lib/api";
 import { parseUtc } from "../lib/time";
 import type { BlockedIpEntry } from "../lib/workspace";
@@ -100,6 +102,9 @@ function normalizeTab(raw: string | null | undefined): SecTab | null {
 
 export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: SecTab | "audit" | "traffic" } = {}) {
   useDocumentTitle("Security & Audit · VERITAS Admin");
+  const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
+  const theme = useThemeMode();
+  const isDark = theme === "dark";
   const [searchParams, setSearchParams] = useSearchParams();
   const normalizedDefault = normalizeTab(defaultTab) || "overview";
   const initialTab = normalizeTab(searchParams.get("tab")) || normalizedDefault;
@@ -292,6 +297,9 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
 
   const volumeOptions: ApexOptions = useMemo(() => {
     const max = Math.max(1, ...(data?.volume_60m || []).map((b) => b.count));
+    const gridColor = isDark ? "#262626" : "#ebebeb";
+    const labelColor = isDark ? "#a3a3a3" : "#737373";
+    const surfaceStroke = isDark ? "#171717" : "#ffffff";
     return {
       chart: {
         type: "area",
@@ -306,7 +314,7 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       markers: {
         size: max <= 3 ? 3 : 0,
         colors: ["#0d9488"],
-        strokeColors: "#fff",
+        strokeColors: surfaceStroke,
         strokeWidth: 2,
         hover: { size: 5 },
       },
@@ -316,7 +324,7 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
       },
       colors: ["#0d9488"],
       grid: {
-        borderColor: "#e8edf2",
+        borderColor: gridColor,
         strokeDashArray: 3,
         padding: { left: 4, right: 8, top: 12, bottom: 0 },
       },
@@ -325,7 +333,7 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
           const d = parseUtc(b.t) || new Date(b.t);
           return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
         }),
-        labels: { show: true, rotate: 0, hideOverlappingLabels: true, style: { colors: "#94a3b8", fontSize: "10px" } },
+        labels: { show: true, rotate: 0, hideOverlappingLabels: true, style: { colors: labelColor, fontSize: "10px" } },
         axisBorder: { show: false },
         axisTicks: { show: false },
         tickAmount: 6,
@@ -336,13 +344,13 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
         forceNiceScale: true,
         tickAmount: 4,
         labels: {
-          style: { colors: "#94a3b8", fontSize: "10px" },
+          style: { colors: labelColor, fontSize: "10px" },
           formatter: (v) => String(Math.round(v)),
         },
       },
-      tooltip: { theme: "light", y: { formatter: (v) => `${v} req` } },
+      tooltip: { theme: isDark ? "dark" : "light", y: { formatter: (v) => `${v} req` } },
     };
-  }, [data?.volume_60m]);
+  }, [data?.volume_60m, isDark]);
 
   const volumeSeries = useMemo(
     () => [{ name: "Requests / min", data: (data?.volume_60m || []).map((b) => b.count) }],
@@ -353,11 +361,19 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
     const c = data?.totals_15m.by_classification || {};
     const present = CLASS_META.filter((m) => (c[m.key] || 0) > 0);
     const meta = present.length ? present : CLASS_META.slice(0, 5);
+    const labelColor = isDark ? "#a3a3a3" : "#737373";
+    const surfaceStroke = isDark ? "#171717" : "#ffffff";
     return {
       chart: { type: "donut", fontFamily: "inherit", animations: { enabled: true }, background: "transparent" },
       labels: meta.map((m) => m.label),
       colors: meta.map((m) => m.color),
-      legend: { position: "bottom", fontSize: "10px", markers: { size: 4 }, itemMargin: { horizontal: 4 } },
+      legend: {
+        position: "bottom",
+        fontSize: "10px",
+        labels: { colors: labelColor },
+        markers: { size: 4 },
+        itemMargin: { horizontal: 4 },
+      },
       dataLabels: { enabled: false },
       plotOptions: {
         pie: {
@@ -373,17 +389,17 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
                 label: "requests",
                 fontSize: "11px",
                 fontWeight: 600,
-                color: "#64748b",
+                color: labelColor,
                 formatter: () => String(classTotal),
               },
             },
           },
         },
       },
-      stroke: { width: 2, colors: ["#fff"] },
-      tooltip: { y: { formatter: (v) => `${v}` } },
+      stroke: { width: 2, colors: [surfaceStroke] },
+      tooltip: { theme: isDark ? "dark" : "light", y: { formatter: (v) => `${v}` } },
     };
-  }, [classTotal, data?.totals_15m.by_classification]);
+  }, [classTotal, data?.totals_15m.by_classification, isDark]);
 
   const classSeries = useMemo(() => {
     const c = data?.totals_15m.by_classification || {};
@@ -392,29 +408,30 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
     return meta.map((m) => c[m.key] || 0);
   }, [data?.totals_15m.by_classification]);
 
-  const sevOptions: ApexOptions = useMemo(
-    () => ({
+  const sevOptions: ApexOptions = useMemo(() => {
+    const gridColor = isDark ? "#262626" : "#ebebeb";
+    const labelColor = isDark ? "#a3a3a3" : "#737373";
+    return {
       chart: { type: "bar", toolbar: { show: false }, fontFamily: "inherit", animations: { enabled: true }, background: "transparent" },
       plotOptions: { bar: { borderRadius: 4, columnWidth: "52%", distributed: true } },
       colors: ["#94a3b8", "#0284c7", "#ca8a04", "#ea580c", "#dc2626"],
       dataLabels: { enabled: false },
       legend: { show: false },
-      grid: { borderColor: "#e8edf2", strokeDashArray: 3, padding: { left: 0, right: 0 } },
+      grid: { borderColor: gridColor, strokeDashArray: 3, padding: { left: 0, right: 0 } },
       xaxis: {
         categories: ["Info", "Low", "Med", "High", "Crit"],
-        labels: { style: { colors: "#94a3b8", fontSize: "10px" } },
+        labels: { style: { colors: labelColor, fontSize: "10px" } },
         axisBorder: { show: false },
         axisTicks: { show: false },
       },
       yaxis: {
         min: 0,
         forceNiceScale: true,
-        labels: { style: { colors: "#94a3b8", fontSize: "10px" } },
+        labels: { style: { colors: labelColor, fontSize: "10px" } },
       },
-      tooltip: { theme: "light" },
-    }),
-    []
-  );
+      tooltip: { theme: isDark ? "dark" : "light" },
+    };
+  }, [isDark]);
 
   const sevSeries = useMemo(() => {
     const s = data?.totals_15m.by_severity || {};
@@ -461,18 +478,21 @@ export function AdminSecurityPage({ defaultTab = "overview" }: { defaultTab?: Se
 
   return (
     <main className="admin-main sec-dash">
-      <header className="sec-dash-head">
-        <div>
-          <div className="eyebrow">SOC &amp; Compliance</div>
-          <h1>Security &amp; Audit</h1>
-        </div>
-        <div className="sec-dash-actions">
+      <BuiPageHeader
+        breadcrumbs={[
+          { label: "Administration", to: "/admin" },
+          { label: "Security & Audit" },
+        ]}
+        title="Security & Audit"
+        subtitle="Real-time HTTP traffic telemetry, AI countermeasures, and active IPS quarantine."
+        onOpenMobileNav={outlet?.onOpenMobileNav}
+        actions={
           <label className="sec-auto">
             <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
             <span>Live {wsConnected && autoRefresh ? "(WS)" : ""}</span>
           </label>
-        </div>
-      </header>
+        }
+      />
 
       {error ? (
         <div className="notice error" role="alert">

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useOutletContext } from "react-router-dom";
+import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 import { AVATARS, avatarUrl, formatStatus } from "../lib/avatars";
@@ -9,11 +10,12 @@ import { formatLocalDateTime } from "../lib/time";
 type ShellContext = {
   user: User;
   setUser: (user: User) => void;
+  onOpenMobileNav?: () => void;
 };
 
 /** User-only profile page at /user/profile — not shared with admin. */
 export function UserProfilePage() {
-  const { user: shellUser, setUser: setShellUser } = useOutletContext<ShellContext>();
+  const { user: shellUser, setUser: setShellUser, onOpenMobileNav } = useOutletContext<ShellContext>();
   const [user, setUser] = useState<User>(shellUser);
   const [selectedAvatar, setSelectedAvatar] = useState(shellUser.avatar || "slate");
   const [notice, setNotice] = useState<{ message: string; type: string } | null>(null);
@@ -52,13 +54,15 @@ export function UserProfilePage() {
 
   return (
     <main className="admin-main profile-main">
-      <header className="admin-header">
-        <div>
-          <div className="eyebrow">Account</div>
-          <h1>My profile</h1>
-          <p>Update how you appear across VERITAS.</p>
-        </div>
-      </header>
+      <BuiPageHeader
+        breadcrumbs={[
+          { label: "Workspace", to: "/user" },
+          { label: "Profile" },
+        ]}
+        title="My profile"
+        subtitle="Update how you appear across VERITAS."
+        onOpenMobileNav={onOpenMobileNav}
+      />
       <form className="profile-shell" onSubmit={onSubmit}>
         <div className={`notice ${notice?.type || ""}`} role="status">
           {notice?.message || ""}
