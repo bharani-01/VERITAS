@@ -765,8 +765,8 @@ def test_ai_report_uses_groq_primary_and_openrouter_fallback():
             post_calls = failover_client.__enter__.return_value.post.call_args_list
             assert client_cls.called
             assert len(post_calls) == 2
-            assert post_calls[0].kwargs["json"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
-            assert post_calls[1].kwargs["json"]["model"] == "meta/muse-ember-1.1:free"
+            assert post_calls[0].kwargs["json"]["model"] == "meta/muse-ember-1.1:free"
+            assert post_calls[1].kwargs["json"]["model"] == "nvidia/nemotron-3.5-super-vl:free"
             called_url = post_calls[1].args[0]
     assert res_or["status"] == "ok"
     assert res_or["provider"] == "openrouter"

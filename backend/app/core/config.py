@@ -90,9 +90,9 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_REPORT_MODEL = os.getenv("GROQ_REPORT_MODEL", "") or GROQ_MODEL
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_FREE_MODELS = (
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "meta/muse-ember-1.1:free",
     "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "z-ai/glm-5.3:free",
     "google/gemma-4-31b-it:free",
     "openrouter/free",

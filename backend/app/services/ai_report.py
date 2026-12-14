@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -26,8 +28,10 @@ logger = logging.getLogger(__name__)
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-_MAX_FINDINGS = 40
-_TIMEOUT = 52.0
+_MAX_FINDINGS = 20
+_TIMEOUT = 26.0
+_CANDIDATE_WALL_TIMEOUT = 32.0
+_TOTAL_WALL_TIMEOUT = 48.0
 _SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
 
@@ -171,13 +175,14 @@ def generate_final_report(
         "You are a security engineer writing a VERITAS scan report. "
         "Return JSON only with shape: "
         '{"summary_markdown":"...","fixes":[{"i":0,"steps":["step1","step2"]}]} . '
-        "summary_markdown MUST be GitHub-Flavored Markdown with real structure: "
+        "summary_markdown MUST be concise GitHub-Flavored Markdown (250-450 words): "
         "start with '# VERITAS Scan Executive Summary', then '##' sections "
-        "(Active Exploits & Threat Intelligence, Critical Issues, Themes, Prioritized Fixes, etc.), "
+        "(Active Exploits & Threat Intelligence, Critical Issues, Themes, Prioritized Fixes), "
         "highlight any CISA KEV actively exploited CVEs, top EPSS probability scores, and cross-layer "
         "deduplication savings first, use '- ' bullet lists for findings and P1/P2 fixes (bold the priority label), "
-        "and blank lines between sections. Never mention third-party scanner, tool, engine, or AI vendor names; "
-        "refer only to VERITAS analysis layers. Keep steps concrete. No surrounding prose outside JSON."
+        "and blank lines between sections. Provide concise 1-2 step fixes for at most the top 10 findings. "
+        "Never mention third-party scanner, tool, engine, or AI vendor names; refer only to VERITAS analysis layers. "
+        "No surrounding prose outside JSON."
     )
     user_msg = json.dumps(
         {
@@ -194,55 +199,79 @@ def generate_final_report(
     last_error: str | None = None
     parsed: dict[str, Any] | None = None
     used_model = candidate_models[0]
+    overall_deadline = time.monotonic() + _TOTAL_WALL_TIMEOUT
+    http_timeout = httpx.Timeout(connect=8.0, read=_TIMEOUT, write=10.0, pool=8.0)
+
+    def _call_candidate(payload_json: dict[str, Any]) -> httpx.Response:
+        with httpx.Client(timeout=http_timeout) as client:
+            resp = client.post(endpoint_url, headers=headers, json=payload_json)
+            if resp.status_code == 400:
+                err_low = (resp.text or "").lower()
+                retry_json = dict(payload_json)
+                changed = False
+                if "response_format" in err_low and "response_format" in retry_json:
+                    retry_json.pop("response_format", None)
+                    changed = True
+                if "reasoning" in err_low and "reasoning" in retry_json:
+                    retry_json.pop("reasoning", None)
+                    changed = True
+                if changed:
+                    resp = client.post(endpoint_url, headers=headers, json=retry_json)
+            return resp
 
     try:
-        with httpx.Client(timeout=_TIMEOUT) as client:
-            for candidate in candidate_models:
-                used_model = candidate
-                body_json: dict[str, Any] = {
-                    "model": candidate,
-                    "temperature": 0.2,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user_msg},
-                    ],
-                }
-                if provider_name == "openrouter":
-                    body_json["reasoning"] = {"effort": "low"}
-                resp = client.post(endpoint_url, headers=headers, json=body_json)
-                if resp.status_code == 400:
-                    err_low = (resp.text or "").lower()
-                    retry_json = dict(body_json)
-                    changed = False
-                    if "response_format" in err_low and "response_format" in retry_json:
-                        retry_json.pop("response_format", None)
-                        changed = True
-                    if "reasoning" in err_low and "reasoning" in retry_json:
-                        retry_json.pop("reasoning", None)
-                        changed = True
-                    if changed:
-                        resp = client.post(endpoint_url, headers=headers, json=retry_json)
-                if resp.status_code >= 400:
-                    last_status = "failed_http"
-                    last_code = resp.status_code
-                    logger.warning(
-                        "ai report (%s:%s) http %s: %s",
-                        provider_name,
-                        candidate,
-                        resp.status_code,
-                        (resp.text or "")[:200],
-                    )
-                    continue
+        for candidate in candidate_models:
+            remaining = overall_deadline - time.monotonic()
+            if remaining <= 2.0:
+                last_status = "failed_timeout"
+                break
+            used_model = candidate
+            body_json: dict[str, Any] = {
+                "model": candidate,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_msg},
+                ],
+            }
+            if provider_name == "openrouter":
+                body_json["reasoning"] = {"effort": "low"}
+                body_json["max_tokens"] = 1800
 
-                body = resp.json()
-                used_model = str(body.get("model") or candidate)
-                content = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
-                parsed = _parse_json_object(content)
-                if parsed:
-                    break
-                last_status = "failed_parse"
-                logger.warning("ai report (%s:%s) returned unparseable/empty JSON", provider_name, candidate)
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            fut = pool.submit(_call_candidate, body_json)
+            try:
+                resp = fut.result(timeout=min(_CANDIDATE_WALL_TIMEOUT, remaining))
+            except concurrent.futures.TimeoutError:
+                pool.shutdown(wait=False, cancel_futures=True)
+                last_status = "failed_timeout"
+                last_error = f"Timed out waiting for {candidate}"
+                logger.warning("ai report (%s:%s) wall-clock timeout", provider_name, candidate)
+                continue
+            finally:
+                pool.shutdown(wait=False)
+
+            if resp.status_code >= 400:
+                last_status = "failed_http"
+                last_code = resp.status_code
+                logger.warning(
+                    "ai report (%s:%s) http %s: %s",
+                    provider_name,
+                    candidate,
+                    resp.status_code,
+                    (resp.text or "")[:200],
+                )
+                continue
+
+            body = resp.json()
+            used_model = str(body.get("model") or candidate)
+            content = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+            parsed = _parse_json_object(content)
+            if parsed:
+                break
+            last_status = "failed_parse"
+            logger.warning("ai report (%s:%s) returned unparseable/empty JSON", provider_name, candidate)
 
         if not parsed:
             out: dict[str, Any] = {"status": last_status, "report_markdown": None, "countermeasures": {}}

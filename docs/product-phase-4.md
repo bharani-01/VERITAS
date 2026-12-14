@@ -28,7 +28,7 @@ No separate “finding triage” or external code-review stage. When `scan_mode=
 
 Env (server `.env` only — never commit):
 
-- `GROQ_API_KEY` / optional `GROQ_MODEL` / `GROQ_REPORT_MODEL` (or fallback `OPENROUTER_API_KEY` + free OpenRouter models defaulting to `nvidia/nemotron-3-ultra-550b-a55b:free` with failover)
+- `GROQ_API_KEY` / optional `GROQ_MODEL` / `GROQ_REPORT_MODEL` (or fallback `OPENROUTER_API_KEY` + free OpenRouter models defaulting to `meta/muse-ember-1.1:free` with failover)
 
 Legacy `ai_triage.py` remains in tree but is **not** used in the active pipeline.
 

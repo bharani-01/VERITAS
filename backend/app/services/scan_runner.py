@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from queue import Empty, Queue
 
@@ -81,11 +82,12 @@ def estimate_eta_seconds(
         "hadolint": 25,
         "shellcheck": 30,
     }
-    for engine in chosen:
-        total += costs.get(engine, 60)
-    level = {"basic": 0.7, "standard": 1.0, "strict": 1.4}.get((security_level or "standard").lower(), 1.0)
-    ai = 55 if (scan_mode or "") == "rules_plus_ai" else 0
-    return max(30, int(total * level + ai))
+    max_single = max((costs.get(engine, 60) for engine in chosen), default=60)
+    sum_cost = sum(costs.get(engine, 60) for engine in chosen)
+    parallel_engines = max(max_single, int(sum_cost / 2.4))
+    level = {"basic": 0.75, "standard": 1.0, "strict": 1.35}.get((security_level or "standard").lower(), 1.0)
+    ai = 25 if (scan_mode or "") == "rules_plus_ai" else 0
+    return max(25, int(total * 0.1 + parallel_engines * level + ai))
 
 
 def _initial_eta(scan: Scan) -> int:
@@ -697,35 +699,74 @@ def run_scan_job(scan_id: str) -> None:
                         ),
                     ]
 
-                    for (
-                        eng_name,
-                        phase,
-                        pct_start,
-                        pct_end,
-                        start_log,
-                        runner,
-                        started_msg,
-                        empty_msg,
-                        found_msg,
-                    ) in engine_steps:
-                        _check_cancel(session, scan)
+                    # Run longest-pole scanners first in a bounded 3-worker pool for speed without OOM.
+                    heavy_priority = {
+                        "semgrep": 0,
+                        "njsscan": 1,
+                        "gitleaks": 2,
+                        "trufflehog": 3,
+                        "detect_secrets": 4,
+                        "trivy": 5,
+                        "osv": 6,
+                        "bandit": 7,
+                        "checkov": 8,
+                        "pip_audit": 9,
+                        "hadolint": 10,
+                        "shellcheck": 11,
+                    }
+                    active_steps = []
+                    meta_slots: dict[str, dict] = {}
+                    for step in engine_steps:
+                        eng_name = step[0]
                         if eng_name not in enabled:
-                            engine_meta.append({"engine": eng_name, "skipped": "disabled"})
-                            continue
-                        _set_progress(session, scan, phase=phase, percent=pct_start, log=start_log)
-                        e_findings, e_meta = runner()
-                        engine_meta.append(e_meta)
-                        findings_out.extend(e_findings)
-                        _log_engine_results(
+                            meta_slots[eng_name] = {"engine": eng_name, "skipped": "disabled"}
+                        else:
+                            active_steps.append(step)
+
+                    if active_steps:
+                        _set_progress(
                             session,
                             scan,
-                            phase=phase,
-                            percent=pct_end,
-                            started_msg=started_msg,
-                            empty_msg=empty_msg,
-                            found_msg=found_msg,
-                            findings=e_findings,
+                            phase=active_steps[0][1],
+                            percent=18,
+                            log=f"Running {len(active_steps)} security analysis module(s) in parallel…",
                         )
+                        scheduled = sorted(active_steps, key=lambda s: heavy_priority.get(s[0], 99))
+                        done_count = 0
+                        pool = ThreadPoolExecutor(max_workers=min(3, len(scheduled)))
+                        try:
+                            future_map = {pool.submit(step[5]): step for step in scheduled}
+                            for fut in as_completed(future_map):
+                                step = future_map[fut]
+                                eng_name, phase, _ps, _pe, _slog, _runner, started_msg, empty_msg, found_msg = step
+                                _check_cancel(session, scan)
+                                try:
+                                    e_findings, e_meta = fut.result()
+                                except Exception as exc:
+                                    e_findings, e_meta = [], {"engine": eng_name, "error": str(exc)[:300]}
+                                meta_slots[eng_name] = e_meta
+                                findings_out.extend(e_findings)
+                                done_count += 1
+                                pct_now = 18 + int(64 * done_count / len(scheduled))
+                                _log_engine_results(
+                                    session,
+                                    scan,
+                                    phase=phase,
+                                    percent=pct_now,
+                                    started_msg=started_msg,
+                                    empty_msg=empty_msg,
+                                    found_msg=found_msg,
+                                    findings=e_findings,
+                                )
+                        except ScanCancelled:
+                            pool.shutdown(wait=False, cancel_futures=True)
+                            raise
+                        finally:
+                            pool.shutdown(wait=False)
+
+                    for step in engine_steps:
+                        if step[0] in meta_slots:
+                            engine_meta.append(meta_slots[step[0]])
 
                     # Phase 6A Step 1: Generate CycloneDX 1.5 SBOM & License Governance
                     sbom_res, sbom_meta = run_trivy_sbom(

@@ -505,7 +505,7 @@ export function BuiRingChartCard({
                       r={r}
                       fill="none"
                       stroke={seg.color}
-                      strokeOpacity={dimmed ? 0.35 : 0.96}
+                      strokeOpacity={dimmed ? 0.52 : 0.96}
                       strokeWidth={active ? 20 : 17}
                       strokeLinecap="round"
                       strokeDasharray={`${drawLen} ${circumference * 2}`}
@@ -549,7 +549,7 @@ export function BuiRingChartCard({
                     seg.active
                       ? "border-accent-500 bg-background-primary-default shadow-xs"
                       : "border-transparent bg-background-inner-default hover:border-separator-border",
-                    dimmed && "opacity-45",
+                    dimmed && "opacity-60",
                   )}
                 >
                   <div
@@ -965,7 +965,7 @@ export function BuiChartCard({
   return (
     <section
       className={cx(
-        "flex w-full min-w-0 flex-col gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default px-3.5 pt-3.5 pb-2.5",
+        "flex h-full w-full min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default px-4 pt-3.5 pb-3",
         className,
       )}
     >
