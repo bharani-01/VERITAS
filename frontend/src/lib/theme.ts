@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 
-export type ThemeId = "light" | "dark";
+export type ThemeId = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
 
 const KEY = "veritas.theme";
 const THEME_CHANGE_EVENT = "veritas:theme-change";
@@ -22,34 +23,57 @@ type ViewTransitionDocument = Document & {
 
 let themeTransitionRunning = false;
 
+function parseThemePref(raw: string | null | undefined): ThemeId {
+  if (raw === "light" || raw === "dark" || raw === "system") return raw;
+  return "system";
+}
+
+export function resolveTheme(pref?: ThemeId): ResolvedTheme {
+  const mode = pref ?? readTheme();
+  if (mode === "light" || mode === "dark") return mode;
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
 export function readTheme(): ThemeId {
-  if (typeof window === "undefined") return "light";
+  if (typeof window === "undefined") return "system";
   try {
-    return window.localStorage.getItem(KEY) === "dark" ? "dark" : "light";
+    return parseThemePref(window.localStorage.getItem(KEY));
   } catch {
-    return "light";
+    return "system";
   }
 }
 
 export function applyTheme(theme?: ThemeId, { persist = true }: { persist?: boolean } = {}) {
-  const next: ThemeId = theme === "dark" ? "dark" : "light";
+  const nextPref: ThemeId = theme === undefined ? readTheme() : parseThemePref(theme);
+  const resolved: ResolvedTheme = resolveTheme(nextPref);
   if (typeof document === "undefined") return;
-  document.documentElement.classList.toggle("dark", next === "dark");
-  document.documentElement.setAttribute("data-theme", next);
-  document.documentElement.style.colorScheme = next;
+  document.documentElement.classList.toggle("dark", resolved === "dark");
+  document.documentElement.setAttribute("data-theme", resolved);
+  document.documentElement.setAttribute("data-theme-preference", nextPref);
+  document.documentElement.style.colorScheme = resolved;
   if (persist) {
     try {
-      window.localStorage.setItem(KEY, next);
+      window.localStorage.setItem(KEY, nextPref);
     } catch {
       /* ignore */
     }
   }
-  window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: next }));
+  window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: { preference: nextPref, resolved } }));
 }
 
-function currentTheme(): ThemeId {
+function currentTheme(): ResolvedTheme {
   if (typeof document === "undefined") return "light";
   return document.documentElement.classList.contains("dark") ? "dark" : "light";
+}
+
+function currentPreference(): ThemeId {
+  if (typeof document === "undefined") return "system";
+  const attr = document.documentElement.getAttribute("data-theme-preference");
+  if (attr === "light" || attr === "dark" || attr === "system") return attr;
+  return readTheme();
 }
 
 function createBlurCircleMask() {
@@ -112,11 +136,15 @@ export async function applyThemeWithTransition(
     duration?: number;
   } = {},
 ) {
-  if (typeof document === "undefined" || currentTheme() === theme) return;
+  if (typeof document === "undefined") return;
+  const nextPref = parseThemePref(theme);
+  const nextResolved = resolveTheme(nextPref);
+  if (currentPreference() === nextPref && currentTheme() === nextResolved) return;
+
   const transitionDocument = document as ViewTransitionDocument;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!transitionDocument.startViewTransition || reduceMotion) {
-    applyTheme(theme);
+  if (!transitionDocument.startViewTransition || reduceMotion || nextResolved === currentTheme()) {
+    applyTheme(nextPref);
     return;
   }
   if (themeTransitionRunning) return;
@@ -134,12 +162,12 @@ export async function applyThemeWithTransition(
   const transitionStyle = installThemeTransitionStyle({ x, y }, radius, duration);
   try {
     const transition = transitionDocument.startViewTransition(() => {
-      flushSync(() => applyTheme(theme));
+      flushSync(() => applyTheme(nextPref));
     });
     await transition.ready;
     await transition.finished;
   } catch {
-    if (currentTheme() !== theme) applyTheme(theme);
+    applyTheme(nextPref);
   } finally {
     transitionStyle.remove();
     document.documentElement.classList.remove("theme-transitioning");
@@ -151,26 +179,41 @@ function subscribe(onStoreChange: () => void) {
   const onThemeChange = () => onStoreChange();
   const onStorage = (event: StorageEvent) => {
     if (event.key !== KEY) return;
-    applyTheme(event.newValue === "dark" ? "dark" : "light", { persist: false });
+    applyTheme(parseThemePref(event.newValue), { persist: false });
+  };
+  const mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const onMediaChange = () => {
+    if (readTheme() === "system") {
+      applyTheme("system", { persist: false });
+    }
   };
   window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
   window.addEventListener("storage", onStorage);
+  mq?.addEventListener("change", onMediaChange);
   return () => {
     window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
     window.removeEventListener("storage", onStorage);
+    mq?.removeEventListener("change", onMediaChange);
   };
 }
 
-export function useThemeMode(): ThemeId {
+export function useThemeMode(): ResolvedTheme {
   return useSyncExternalStore(subscribe, currentTheme, () => "light");
 }
 
+export function useThemePreference(): ThemeId {
+  return useSyncExternalStore(subscribe, currentPreference, () => "system");
+}
+
 export function cycleTheme(current?: ThemeId): ThemeId {
-  const next: ThemeId = (current ?? readTheme()) === "dark" ? "light" : "dark";
+  const cur = current ?? readTheme();
+  const next: ThemeId = cur === "system" ? "light" : cur === "light" ? "dark" : "system";
   applyTheme(next);
   return next;
 }
 
 export function themeLabel(theme?: ThemeId): string {
-  return (theme ?? readTheme()) === "dark" ? "Dark" : "Light";
+  const mode = theme ?? readTheme();
+  if (mode === "system") return "System";
+  return mode === "dark" ? "Dark" : "Light";
 }

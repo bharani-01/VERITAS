@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { Chip } from "../components/boardui/Chip";
 import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
+import { ThemeToggle } from "../components/boardui/ThemeToggle";
 import { readPreferences, writePreferences, type UserPreferences } from "../lib/preferences";
 
 /** User preferences — BoardUI card rows. */
@@ -34,6 +35,16 @@ export function UserSettingsPage() {
         />
 
       <div className="flex flex-col gap-3">
+        <section className="settings-section rr-row">
+          <div className="rr-meta">
+            <h2>Appearance</h2>
+            <p>Choose System default, Light, or Dark theme.</p>
+          </div>
+          <div className="rr-controls">
+            <ThemeToggle appearance="labeled" />
+          </div>
+        </section>
+
         <section className="settings-section rr-row">
           <div className="rr-meta">
             <h2>Security alerts</h2>

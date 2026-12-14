@@ -24,9 +24,9 @@
   - Accent & CTAs: `--color-accent-*` (`#3392ff` blue-400 ramp) powering `bg-button-primary` and `bg-button-danger` gradient utilities.
   - Status chips & severity: `--color-status-lime-*`, `--color-status-yellow-*`, `--color-status-rose-*`, `--color-status-orange-*`, `--color-status-blue-*`, `--color-status-purple-*`, `--color-status-cyan-*`.
 - **Theme Persistence** (`frontend/src/lib/theme.ts`):
-  - Persists user choice under `localStorage.getItem("veritas.theme")` (`"light"` | `"dark"`).
-  - Pre-hydration script in `frontend/index.html` applies `.dark`, `data-theme`, and `color-scheme` before first paint.
-  - `ThemeToggle` switches themes smoothly using `document.startViewTransition` circular reveal when supported.
+  - Persists user choice under `localStorage.getItem("veritas.theme")` (`"system"` default | `"light"` | `"dark"`).
+  - Pre-hydration script in `frontend/index.html` resolves `"system"` against `prefers-color-scheme: dark` and applies `.dark`, `data-theme`, `data-theme-preference`, and `color-scheme` before first paint.
+  - `ThemeToggle` switches seamlessly between System, Light, and Dark (cards on `/user/settings` & `/admin/settings`; compact switcher on Auth, Shared Reports, and Admin sidebar footer) using `document.startViewTransition` circular reveal when supported.
 
 ## Brand Assets
 

@@ -100,14 +100,17 @@
         var key = path.indexOf("/admin") === 0 ? "veritas.admin.navCollapsed" : "veritas.user.navCollapsed";
         if (localStorage.getItem(key) === "1") document.documentElement.classList.add("nav-pref-collapsed");
         var savedTheme = localStorage.getItem("veritas.theme");
-        var theme = savedTheme === "dark" ? "dark" : "light";
+        var pref = (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") ? savedTheme : "system";
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = pref === "system" ? (prefersDark ? "dark" : "light") : pref;
         document.documentElement.classList.toggle("dark", theme === "dark");
         document.documentElement.setAttribute("data-theme", theme);
+        document.documentElement.setAttribute("data-theme-preference", pref);
         document.documentElement.style.colorScheme = theme;
       } catch (e) {}
     </script>
-    <script type="module" crossorigin src="/assets/index-DXMYe71z.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-Dh5K8UwT.css">
+    <script type="module" crossorigin src="/assets/index-C5YFrNks.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CxYZ1rI6.css">
   </head>
   <body>
     <div id="root"></div>

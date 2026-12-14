@@ -3,7 +3,6 @@ import { Link, Outlet, useNavigate } from "react-router-dom";
 import { RiMenuLine } from "@remixicon/react";
 import { UserNav } from "./UserNav";
 import { LoadingMark } from "../components/LoadingMark";
-import { ThemeToggle } from "../components/boardui/ThemeToggle";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 import { readNavCollapsed, writeNavCollapsed } from "../lib/navPreference";
@@ -99,7 +98,6 @@ export function UserShell() {
                 <span className="text-body-semibold tracking-[0.06em] text-text-primary uppercase">VERITAS</span>
               </Link>
             </div>
-            <ThemeToggle appearance="icon" />
           </div>
 
           <div id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">

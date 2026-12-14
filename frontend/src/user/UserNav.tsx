@@ -1,23 +1,19 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
-  RiAddCircleLine,
   RiArrowUpDownLine,
   RiCloseLine,
   RiFolderShield2Line,
-  RiHome7Fill,
   RiHomeLine,
   RiLogoutBoxRLine,
   RiSearchLine,
   RiSettings4Line,
   RiSideBarFill,
-  RiUser3Fill,
   RiUserSmileLine,
 } from "@remixicon/react";
 import type { User } from "../lib/api";
 import { avatarUrl } from "../lib/avatars";
 import { initialsFromName } from "../lib/preferences";
-import { ThemeToggle } from "../components/boardui/ThemeToggle";
 import { Kbd } from "../components/boardui/Chip";
 import { cx } from "@/utils/cx";
 
@@ -66,14 +62,11 @@ function CollapseGlyph({ className }: { className?: string }) {
 export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, onLogout }: Props) {
   const { pathname } = useLocation();
   const homeActive = pathname === "/user" || pathname === "/user/";
-  const newProjectActive = pathname === "/user/projects/new";
   const projectsActive =
-    !newProjectActive && (pathname.startsWith("/user/projects") || pathname.startsWith("/user/scans"));
+    pathname.startsWith("/user/projects") || pathname.startsWith("/user/scans");
   const profileActive = pathname.startsWith("/user/profile");
   const settingsActive = pathname.startsWith("/user/settings");
 
-  const defaultTab = profileActive || settingsActive ? "account" : "workspace";
-  const [tab, setTab] = useState<"workspace" | "account">(defaultTab);
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -81,10 +74,6 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const handle = user.username ? `@${user.username}` : user.display_name;
-
-  useEffect(() => {
-    setTab(profileActive || settingsActive ? "account" : "workspace");
-  }, [profileActive, settingsActive]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -123,24 +112,21 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
     }
   }, [searchOpen]);
 
-  const workspaceEntries: NavEntry[] = [
+  const primaryEntries: NavEntry[] = [
     { key: "home", label: "Overview", to: "/user/", active: homeActive, icon: RiHomeLine },
     { key: "projects", label: "Projects", to: "/user/projects", active: projectsActive, icon: RiFolderShield2Line },
-    { key: "new-project", label: "New project", to: "/user/projects/new", active: newProjectActive, icon: RiAddCircleLine },
   ];
 
-  const accountEntries: NavEntry[] = [
+  const searchableEntries: NavEntry[] = [
+    ...primaryEntries,
     { key: "profile", label: "Profile", to: "/user/profile", active: profileActive, icon: RiUserSmileLine },
     { key: "settings", label: "Settings", to: "/user/settings", active: settingsActive, icon: RiSettings4Line },
   ];
 
-  const allEntries = [...workspaceEntries, ...accountEntries];
   const normalizedQuery = query.trim().toLowerCase();
   const visibleEntries = normalizedQuery
-    ? allEntries.filter((item) => item.label.toLowerCase().includes(normalizedQuery))
-    : tab === "workspace"
-      ? workspaceEntries
-      : accountEntries;
+    ? searchableEntries.filter((item) => item.label.toLowerCase().includes(normalizedQuery))
+    : primaryEntries;
 
   const renderSidebarBody = (isMobile: boolean) => {
     const isRail = !isMobile && collapsed;
@@ -153,46 +139,6 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
         )}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-visible [scrollbar-width:none]">
-          {/* Segmented top tabs */}
-          {!isRail && (
-            <div className="pb-1.5">
-              <div className="relative w-full rounded-xl bg-background-tertiary-default p-0.5">
-                <div role="tablist" aria-label="Navigation sections" className="relative flex w-full items-center gap-0.5">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === "workspace"}
-                    onClick={() => setTab("workspace")}
-                    className={cx(
-                      "flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-body-2-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-                      tab === "workspace"
-                        ? "bg-foreground-full text-text-primary shadow-[0_3px_4px_0_rgb(0_0_0/0.04),0_1px_0_0_rgb(0_0_0/0.05)]"
-                        : "text-text-secondary hover:bg-background-tertiary-hover/55",
-                    )}
-                  >
-                    <RiHome7Fill className="size-3.5 shrink-0 text-foreground-icon-sidebar-tab" aria-hidden />
-                    <span>Workspace</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === "account"}
-                    onClick={() => setTab("account")}
-                    className={cx(
-                      "flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-body-2-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-                      tab === "account"
-                        ? "bg-foreground-full text-text-primary shadow-[0_3px_4px_0_rgb(0_0_0/0.04),0_1px_0_0_rgb(0_0_0/0.05)]"
-                        : "text-text-secondary hover:bg-background-tertiary-hover/55",
-                    )}
-                  >
-                    <RiUser3Fill className="size-3.5 shrink-0 text-foreground-icon-sidebar-tab" aria-hidden />
-                    <span>Account</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Brand & collapse row */}
           <div className="flex w-full flex-col px-1.5 pt-1.5">
             <div
@@ -343,12 +289,33 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
           </div>
         </div>
 
-        {/* Bottom pinned utility & user switcher */}
+        {/* Bottom pinned settings & profile container */}
         <div className="flex w-full shrink-0 flex-col gap-1.5 p-1">
-          <div className={cx("flex items-center", isRail ? "justify-center" : "justify-between rounded-lg px-2 py-0.5")}>
-            {!isRail && <span className="text-caption-1-medium text-text-tertiary">Appearance</span>}
-            <ThemeToggle collapsed={isRail} appearance="sidebar-segmented" />
-          </div>
+          <Link
+            to="/user/settings"
+            aria-label="Settings"
+            aria-current={settingsActive ? "page" : undefined}
+            title={isRail ? "Settings" : undefined}
+            className={cx(
+              "flex items-center justify-between overflow-hidden rounded-lg no-underline transition-[width,background-color] duration-200",
+              isRail ? "mx-auto size-8 justify-center p-0" : "h-8 w-full px-2 py-1.5",
+              settingsActive
+                ? "bg-linear-to-b from-accent-500 to-accent-600 text-white shadow-nav-selected"
+                : "text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary",
+            )}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <RiSettings4Line
+                className={cx("size-4 shrink-0", settingsActive ? "text-white" : "text-foreground-icon-secondary")}
+                aria-hidden
+              />
+              {!isRail && (
+                <span className={cx("text-body-medium whitespace-nowrap", settingsActive ? "text-white" : "text-text-secondary")}>
+                  Settings
+                </span>
+              )}
+            </span>
+          </Link>
 
           <div className="relative" ref={wrapRef}>
             {menuOpen && (
@@ -384,15 +351,6 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
                 >
                   <RiUserSmileLine className="size-4 text-foreground-icon-secondary" aria-hidden />
                   Profile
-                </Link>
-                <Link
-                  to="/user/settings"
-                  role="menuitem"
-                  onClick={() => setMenuOpen(false)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-body-medium text-text-primary no-underline hover:bg-dropdown-item-hover-background"
-                >
-                  <RiSettings4Line className="size-4 text-foreground-icon-secondary" aria-hidden />
-                  Settings
                 </Link>
                 <div className="my-1 h-px bg-separator-border" />
                 <button
