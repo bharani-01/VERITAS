@@ -216,8 +216,18 @@ export function SharedReportPage() {
         </div>
 
         <header className="flex flex-col gap-1 px-0.5">
-          <h1 className="m-0 text-title-1-medium text-text-primary">{project.name}</h1>
-          <p className="m-0 flex flex-wrap items-center gap-1.5 text-body-regular text-text-secondary">
+          <div className="flex items-center gap-3">
+            <span
+              aria-hidden="true"
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-body-semibold text-white shadow-xs"
+            >
+              {project.name.slice(0, 1).toUpperCase()}
+            </span>
+            <h1 className="m-0 text-[1.625rem] leading-[1.2] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
+              {project.name}
+            </h1>
+          </div>
+          <p className="m-0 flex flex-wrap items-center gap-1.5 text-[0.875rem] leading-[1.45] text-text-secondary">
             <span>{scan.target}</span>
             {headShort ? (
               <>

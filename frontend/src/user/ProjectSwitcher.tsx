@@ -129,7 +129,7 @@ export function ProjectSwitcher({
           aria-label={`Switch project, current ${label}`}
           onClick={() => setOpen((v) => !v)}
           className={cx(
-            "group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl px-1.5 py-0.5 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+            "group inline-flex max-w-full cursor-pointer items-center gap-2.5 rounded-2xl px-1.5 py-1 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
             open
               ? "bg-background-secondary-default"
               : "hover:bg-background-secondary-default/80",
@@ -137,15 +137,17 @@ export function ProjectSwitcher({
         >
           <span
             aria-hidden="true"
-            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-500/12 text-caption-1-semibold text-accent-600 dark:bg-accent-500/20 dark:text-accent-300"
+            className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-body-semibold text-white shadow-xs"
           >
             {initial}
           </span>
-          <span className="truncate text-title-2-semibold text-text-primary">{label}</span>
+          <span className="truncate text-[1.625rem] leading-[1.2] font-semibold tracking-[-0.025em] text-text-primary sm:text-[1.875rem]">
+            {label}
+          </span>
           <RiArrowDownSLine
             aria-hidden
             className={cx(
-              "size-4.5 shrink-0 text-text-tertiary transition-transform duration-150 group-hover:text-text-secondary",
+              "size-5 shrink-0 text-text-tertiary transition-transform duration-150 group-hover:text-text-secondary",
               open && "rotate-180 text-accent-500",
             )}
           />

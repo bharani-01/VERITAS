@@ -21,9 +21,11 @@ import { BuiButtonLink } from "../components/boardui/Button";
 import { Chip, StatusDot } from "../components/boardui/Chip";
 import {
   BuiChartCard,
+  BuiFlowFunnelCard,
   BuiFunnelCard,
   BuiHalfGaugeCard,
   BuiPageHeader,
+  BuiRingChartCard,
   BuiSearchPill,
   BuiStatRow,
   BuiTabbedProgressCard,
@@ -132,7 +134,7 @@ export function UserDashboardPage() {
   const runOptions: ApexOptions = useMemo(
     () => ({
       chart: {
-        type: "line",
+        type: "area",
         toolbar: { show: false },
         fontFamily: "inherit",
         animations: { enabled: true },
@@ -141,9 +143,10 @@ export function UserDashboardPage() {
       },
       theme: { mode: isDark ? "dark" : "light" },
       colors: [...SEV_COLORS],
-      stroke: { curve: "smooth", width: 2.5 },
+      stroke: { curve: "smooth", width: 2.25 },
+      fill: { type: "gradient", gradient: { opacityFrom: 0.22, opacityTo: 0.01 } },
       markers: {
-        size: runs.length <= 8 ? 4 : 3,
+        size: runs.length <= 6 ? 3.5 : 0,
         strokeWidth: 0,
         hover: { size: 6 },
       },
@@ -159,6 +162,7 @@ export function UserDashboardPage() {
       grid: {
         borderColor: gridBorderColor,
         strokeDashArray: 4,
+        xaxis: { lines: { show: false } },
         padding: { left: 4, right: 8, top: 0, bottom: 0 },
       },
       xaxis: {
@@ -215,63 +219,6 @@ export function UserDashboardPage() {
   const singleRun = runs.length === 1 ? runs[0] : null;
   const isSingleRun = runs.length === 1;
 
-  const singleRunSevSeries = useMemo(
-    () =>
-      singleRun
-        ? [
-            {
-              name: "Findings",
-              data: SEV_ORDER.map((sev) => Number(singleRun.by_severity?.[sev] || 0)),
-            },
-          ]
-        : [],
-    [singleRun],
-  );
-
-  const singleRunSevOptions: ApexOptions = useMemo(
-    () => ({
-      chart: {
-        type: "bar",
-        toolbar: { show: false },
-        fontFamily: "inherit",
-        background: "transparent",
-      },
-      theme: { mode: isDark ? "dark" : "light" },
-      plotOptions: {
-        bar: {
-          horizontal: true,
-          distributed: true,
-          borderRadius: 6,
-          barHeight: "56%",
-        },
-      },
-      colors: [...SEV_COLORS],
-      dataLabels: {
-        enabled: true,
-        formatter: (val) => (Number(val) > 0 ? String(val) : ""),
-        style: { fontSize: "11px", fontWeight: 600 },
-      },
-      legend: { show: false },
-      grid: { borderColor: gridBorderColor, strokeDashArray: 4, xaxis: { lines: { show: true } }, yaxis: { lines: { show: false } } },
-      xaxis: {
-        categories: [...SEV_LABELS],
-        min: 0,
-        forceNiceScale: true,
-        labels: {
-          style: { colors: axisTextColor, fontSize: "11px" },
-          formatter: (v) => String(Math.round(Number(v))),
-        },
-      },
-      yaxis: {
-        labels: {
-          style: { colors: isDark ? "#d4d4d4" : "#404040", fontSize: "11px", fontWeight: 500 },
-        },
-      },
-      tooltip: { theme: isDark ? "dark" : "light" },
-    }),
-    [isDark, axisTextColor, gridBorderColor],
-  );
-
   const velocitySeries = useMemo(
     () => [
       {
@@ -306,7 +253,7 @@ export function UserDashboardPage() {
       fill: { type: "gradient", gradient: { opacityFrom: 0.28, opacityTo: 0.02 } },
       dataLabels: { enabled: false },
       legend: { show: false },
-      grid: { borderColor: gridBorderColor, strokeDashArray: 4 },
+      grid: { borderColor: gridBorderColor, strokeDashArray: 4, xaxis: { lines: { show: false } } },
       xaxis: {
         categories: runCategories,
         labels: {
@@ -328,59 +275,6 @@ export function UserDashboardPage() {
       tooltip: { theme: isDark ? "dark" : "light" },
     }),
     [runCategories, runs.length, isDark, axisTextColor, gridBorderColor],
-  );
-
-  const singleTierSeries = useMemo(
-    () => [
-      {
-        name: "Open count",
-        data: [runTotalsBySev.critHigh, runTotalsBySev.med, runTotalsBySev.lowInfo],
-      },
-    ],
-    [runTotalsBySev],
-  );
-
-  const singleTierOptions: ApexOptions = useMemo(
-    () => ({
-      chart: {
-        type: "bar",
-        toolbar: { show: false },
-        fontFamily: "inherit",
-        background: "transparent",
-      },
-      theme: { mode: isDark ? "dark" : "light" },
-      plotOptions: {
-        bar: {
-          distributed: true,
-          borderRadius: 6,
-          columnWidth: "44%",
-        },
-      },
-      colors: ["#f43f5e", "#eab308", "#38bdf8"],
-      dataLabels: {
-        enabled: true,
-        formatter: (val) => (Number(val) > 0 ? String(val) : ""),
-        style: { fontSize: "11px", fontWeight: 600 },
-      },
-      legend: { show: false },
-      grid: { borderColor: gridBorderColor, strokeDashArray: 4 },
-      xaxis: {
-        categories: ["Critical & High", "Medium", "Low & Info"],
-        labels: { style: { colors: isDark ? "#d4d4d4" : "#404040", fontSize: "11px", fontWeight: 500 } },
-        axisBorder: { show: false },
-        axisTicks: { show: false },
-      },
-      yaxis: {
-        min: 0,
-        forceNiceScale: true,
-        labels: {
-          style: { colors: axisTextColor, fontSize: "11px" },
-          formatter: (v) => String(Math.round(v)),
-        },
-      },
-      tooltip: { theme: isDark ? "dark" : "light" },
-    }),
-    [isDark, axisTextColor, gridBorderColor],
   );
 
   const filteredScans = useMemo(() => {
@@ -645,67 +539,141 @@ export function UserDashboardPage() {
         />
       </section>
 
-      {/* Row 3: Deep Analytics Charts (adaptive for single run vs multi-run trend) */}
+      {/* Row 3: Deep Analytics Charts (Luminous Ring + Flow Funnel for single run; gradient spline for multi-run) */}
       {runs.length > 0 && (
-        <section className="grid w-full grid-cols-1 gap-3 lg:grid-cols-2" aria-label="Scan analytics">
-          <BuiChartCard
-            title={isSingleRun ? `Findings breakdown · ${scopeLabel}` : `Findings by run · ${scopeLabel}`}
-            headline={runTotalsBySev.total}
-            delta={`${runs.length} ${runs.length === 1 ? "run" : "runs"}`}
-            deltaColor="blue"
-            controls={
-              projectOptions.length > 0 ? (
-                <select
-                  aria-label="Filter chart by project"
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value)}
-                  className="h-7 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default px-2 text-body-2-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                >
-                  <option value="all">All projects</option>
-                  {projectOptions.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              ) : undefined
-            }
-            tiles={[
-              { label: "Critical & High", value: runTotalsBySev.critHigh, color: "#f43f5e" },
-              { label: "Medium", value: runTotalsBySev.med, color: "#eab308" },
-              { label: "Low & Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
-            ]}
-          >
-            {isSingleRun ? (
-              <Chart key="single-bar" options={singleRunSevOptions} series={singleRunSevSeries} type="bar" height={172} />
-            ) : (
-              <Chart key="multi-line" options={runOptions} series={runSeries} type="line" height={172} />
-            )}
-          </BuiChartCard>
+        isSingleRun ? (
+          <section className="grid w-full grid-cols-1 gap-3 lg:grid-cols-2" aria-label="Scan analytics">
+            <BuiRingChartCard
+              title={`Severity distribution · ${scopeLabel}`}
+              headline={runTotalsBySev.total}
+              delta="Latest scan"
+              deltaColor="blue"
+              centerLabel="Findings"
+              controls={
+                projectOptions.length > 0 ? (
+                  <select
+                    aria-label="Filter chart by project"
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value)}
+                    className="h-7 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default px-2 text-body-2-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  >
+                    <option value="all">All projects</option>
+                    {projectOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : undefined
+              }
+              segments={SEV_ORDER.map((sev, idx) => ({
+                key: sev,
+                label: SEV_LABELS[idx],
+                value: Number(singleRun?.by_severity?.[sev] || 0),
+                color: SEV_COLORS[idx],
+              })).filter((s) => s.value > 0)}
+            />
 
-          <BuiChartCard
-            title={isSingleRun ? "Exposure tiers" : "Severity trend"}
-            headline={runTotalsBySev.critHigh}
-            delta={runTotalsBySev.critHigh === 0 ? "Low exposure" : "High+ priority"}
-            deltaColor={runTotalsBySev.critHigh === 0 ? "lime" : "rose"}
-            controls={
-              <span className="inline-flex h-7 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2 text-caption-1-medium text-text-secondary shadow-xs">
-                {runs.length === 1 ? `Latest run${singleRun?.label ? ` · ${singleRun.label}` : ""}` : `Last ${runs.length} runs`}
-              </span>
-            }
-            tiles={[
-              { label: "Immediate focus", value: runTotalsBySev.critHigh, color: "#f43f5e" },
-              { label: "Scheduled fix", value: runTotalsBySev.med, color: "#eab308" },
-              { label: "Low / Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
-            ]}
-          >
-            {isSingleRun ? (
-              <Chart key="single-col" options={singleTierOptions} series={singleTierSeries} type="bar" height={172} />
-            ) : (
-              <Chart key="multi-area" options={velocityOptions} series={velocitySeries} type="area" height={172} />
-            )}
-          </BuiChartCard>
-        </section>
+            <BuiFlowFunnelCard
+              title="Risk escalation funnel"
+              headline={runTotalsBySev.critHigh}
+              delta={runTotalsBySev.critHigh === 0 ? "Low exposure" : "High+ priority"}
+              deltaColor={runTotalsBySev.critHigh === 0 ? "lime" : "rose"}
+              controls={
+                <span className="inline-flex h-7 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-medium text-text-secondary shadow-xs">
+                  {singleRun?.label ? `Latest · ${singleRun.label}` : "Latest scan"}
+                </span>
+              }
+              stages={(() => {
+                const total = Math.max(1, runTotalsBySev.total);
+                const crit = Number(singleRun?.by_severity?.critical || 0);
+                const medPlus = runTotalsBySev.critHigh + runTotalsBySev.med;
+                return [
+                  {
+                    key: "all",
+                    label: "Total findings",
+                    value: runTotalsBySev.total,
+                    percent: runTotalsBySev.total > 0 ? 100 : 0,
+                    color: "var(--color-chart-2)",
+                  },
+                  {
+                    key: "med_plus",
+                    label: "Medium+",
+                    value: medPlus,
+                    percent: runTotalsBySev.total > 0 ? Math.round((medPlus / total) * 100) : 0,
+                    color: "var(--color-chart-6)",
+                  },
+                  {
+                    key: "high_plus",
+                    label: "High & Crit",
+                    value: runTotalsBySev.critHigh,
+                    percent: runTotalsBySev.total > 0 ? Math.round((runTotalsBySev.critHigh / total) * 100) : 0,
+                    color: "var(--color-chart-5)",
+                  },
+                  {
+                    key: "crit",
+                    label: "Critical",
+                    value: crit,
+                    percent: runTotalsBySev.total > 0 ? Math.round((crit / total) * 100) : 0,
+                    color: "var(--color-chart-3)",
+                  },
+                ];
+              })()}
+            />
+          </section>
+        ) : (
+          <section className="grid w-full grid-cols-1 gap-3 lg:grid-cols-2" aria-label="Scan analytics">
+            <BuiChartCard
+              title={`Findings by run · ${scopeLabel}`}
+              headline={runTotalsBySev.total}
+              delta={`${runs.length} runs`}
+              deltaColor="blue"
+              controls={
+                projectOptions.length > 0 ? (
+                  <select
+                    aria-label="Filter chart by project"
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value)}
+                    className="h-7 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default px-2 text-body-2-medium text-text-primary shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  >
+                    <option value="all">All projects</option>
+                    {projectOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : undefined
+              }
+              tiles={[
+                { label: "Critical & High", value: runTotalsBySev.critHigh, color: "#f43f5e" },
+                { label: "Medium", value: runTotalsBySev.med, color: "#eab308" },
+                { label: "Low & Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
+              ]}
+            >
+              <Chart key="multi-area-sev" options={runOptions} series={runSeries} type="area" height={180} />
+            </BuiChartCard>
+
+            <BuiChartCard
+              title="Severity trend"
+              headline={runTotalsBySev.critHigh}
+              delta={runTotalsBySev.critHigh === 0 ? "Low exposure" : "High+ priority"}
+              deltaColor={runTotalsBySev.critHigh === 0 ? "lime" : "rose"}
+              controls={
+                <span className="inline-flex h-7 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2 text-caption-1-medium text-text-secondary shadow-xs">
+                  {`Last ${runs.length} runs`}
+                </span>
+              }
+              tiles={[
+                { label: "Immediate focus", value: runTotalsBySev.critHigh, color: "#f43f5e" },
+                { label: "Scheduled fix", value: runTotalsBySev.med, color: "#eab308" },
+                { label: "Low / Info", value: runTotalsBySev.lowInfo, color: "#38bdf8" },
+              ]}
+            >
+              <Chart key="multi-area" options={velocityOptions} series={velocitySeries} type="area" height={180} />
+            </BuiChartCard>
+          </section>
+        )
       )}
 
       {/* Row 4: Bordered Scans Data Table */}

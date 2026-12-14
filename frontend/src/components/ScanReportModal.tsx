@@ -24,7 +24,15 @@ import {
 import { cx } from "@/utils/cx";
 import { BuiButton } from "./boardui/Button";
 import { Chip, Counter, StatusDot, type ChipColor } from "./boardui/Chip";
-import { BuiPageHeader, BuiStatRow, type BuiStatItem } from "./boardui/MarketingWidgets";
+import {
+  BuiFlowFunnelCard,
+  BuiPageHeader,
+  BuiRingChartCard,
+  BuiStatRow,
+  type BuiStatItem,
+  type FlowFunnelStage,
+  type RingSegment,
+} from "./boardui/MarketingWidgets";
 import { LoadingMark } from "./LoadingMark";
 import { MarkdownReport } from "./MarkdownReport";
 import { OrbitLoader } from "./OrbitLoader";
@@ -73,12 +81,20 @@ const EXPORT_OPTIONS: { value: ExportFormat; label: string }[] = [
   { value: "sarif", label: "SARIF (.sarif)" },
 ];
 
-const SEV_META: Array<{ key: string; label: string; color: ChipColor; barClass: string }> = [
-  { key: "critical", label: "Critical", color: "rose", barClass: "bg-rose-500" },
-  { key: "high", label: "High", color: "orange", barClass: "bg-orange-500" },
-  { key: "medium", label: "Medium", color: "yellow", barClass: "bg-amber-500" },
-  { key: "low", label: "Low", color: "blue", barClass: "bg-sky-500" },
-  { key: "info", label: "Info", color: "neutral", barClass: "bg-neutral-400" },
+const SEVERITY_FUNNEL_META: Array<{ key: string; label: string; hex: string }> = [
+  { key: "critical", label: "Critical", hex: "var(--color-rose-500)" },
+  { key: "high", label: "High", hex: "var(--color-orange-500)" },
+  { key: "medium", label: "Medium", hex: "var(--color-amber-500)" },
+  { key: "low", label: "Low", hex: "var(--color-chart-6)" },
+  { key: "info", label: "Info", hex: "var(--color-chart-5)" },
+];
+
+const LAYER_FUNNEL_COLORS = [
+  "var(--color-chart-2)",
+  "var(--color-chart-6)",
+  "var(--color-chart-5)",
+  "var(--color-chart-3)",
+  "var(--color-chart-1)",
 ];
 
 function severityChipColor(sev?: string | null): ChipColor {
@@ -192,6 +208,7 @@ export function ScanReportModal({
   const [sortBy, setSortBy] = useState<SortOption>("risk_desc");
   const [groupBy, setGroupBy] = useState<GroupByOption>("none");
   const [severityFilter, setSeverityFilter] = useState("all");
+  const [distributionMode, setDistributionMode] = useState<"flow" | "severity" | "layers">("flow");
   const [threatFilter, setThreatFilter] = useState<ThreatFilter>("all");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [compliance, setCompliance] = useState<ScanComplianceResponse | null>(null);
@@ -272,9 +289,11 @@ export function ScanReportModal({
       const label = detectionCategoryLabel(f.engine, f.vuln_family);
       map.set(label, (map.get(label) || 0) + 1);
     }
-    return Array.from(map.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 4);
+    const sortedEntries = Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+    if (sortedEntries.length <= 5) return sortedEntries;
+    const head = sortedEntries.slice(0, 4);
+    const tailCount = sortedEntries.slice(4).reduce((sum, [, c]) => sum + c, 0);
+    return [...head, ["Other layers", tailCount] as [string, number]];
   }, [findings]);
 
   const computedMaxRisk = useMemo(() => {
@@ -615,8 +634,66 @@ export function ScanReportModal({
   const critHighCount = (severityCounts.critical || 0) + (severityCounts.high || 0);
   const openCount = findings.filter((f) => f.status === "open").length;
   const kevCount = findings.filter((f) => f.is_kev).length;
-  const totalForBar = Math.max(1, findings.length);
   const aiPreview = aiReport ? extractAiPreview(aiReport) : "";
+
+  const funnelStages = useMemo<FlowFunnelStage[]>(() => {
+    const total = Math.max(1, findings.length);
+    const medPlus = findings.length - (severityCounts.low || 0) - (severityCounts.info || 0);
+    const stages = [
+      {
+        key: "all",
+        label: "All findings",
+        value: findings.length,
+        percent: findings.length > 0 ? 100 : 0,
+        color: "var(--color-chart-2)",
+        active: severityFilter === "all" && !searchQuery.trim(),
+      },
+      {
+        key: "medium",
+        label: "Medium+",
+        value: medPlus,
+        percent: findings.length > 0 ? Math.round((medPlus / total) * 100) : 0,
+        color: "var(--color-chart-6)",
+        active: severityFilter === "medium",
+      },
+      {
+        key: "high",
+        label: "High & Crit",
+        value: critHighCount,
+        percent: findings.length > 0 ? Math.round((critHighCount / total) * 100) : 0,
+        color: "var(--color-chart-5)",
+        active: severityFilter === "high",
+      },
+      {
+        key: "critical",
+        label: "Critical",
+        value: severityCounts.critical || 0,
+        percent: findings.length > 0 ? Math.round(((severityCounts.critical || 0) / total) * 100) : 0,
+        color: "var(--color-chart-3)",
+        active: severityFilter === "critical",
+      },
+    ];
+    return stages;
+  }, [findings.length, severityCounts, critHighCount, severityFilter, searchQuery]);
+
+  const ringSegments = useMemo<RingSegment[]>(() => {
+    if (distributionMode === "layers") {
+      return categoryCounts.map(([label, count], idx) => ({
+        key: label,
+        label,
+        value: count,
+        color: LAYER_FUNNEL_COLORS[idx % LAYER_FUNNEL_COLORS.length],
+        active: searchQuery.trim().toLowerCase() === label.toLowerCase(),
+      }));
+    }
+    return SEVERITY_FUNNEL_META.map((s) => ({
+      key: s.key,
+      label: s.label,
+      value: severityCounts[s.key] || 0,
+      color: s.hex,
+      active: severityFilter === s.key,
+    })).filter((s) => s.value > 0);
+  }, [distributionMode, categoryCounts, severityCounts, severityFilter, searchQuery]);
 
   const kpiItems: BuiStatItem[] = [
     {
@@ -789,7 +866,7 @@ export function ScanReportModal({
             : undefined
         }
         title={
-          <span className="inline-flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex flex-wrap items-center gap-3">
             {variant === "modal" && (
               <BuiButton
                 type="button"
@@ -801,6 +878,12 @@ export function ScanReportModal({
                 Close
               </BuiButton>
             )}
+            <span
+              aria-hidden="true"
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-body-semibold text-white shadow-xs"
+            >
+              {resolvedProjectName.slice(0, 1).toUpperCase()}
+            </span>
             <span id="scan-report-title">{resolvedProjectName}</span>
             {scan.status !== "completed" && scan.status !== "succeeded" && (
               <StatusDot tone={scanStatusTone(scan.status)} label={scan.status.toLowerCase()} />
@@ -1170,104 +1253,133 @@ export function ScanReportModal({
             />
           ) : null}
 
-          {/* Side-by-side Bento Intelligence Row: Breakdown + AI Preview (Left) | Compact 5x5 Risk Matrix (Right) */}
+          {/* Side-by-side Bento Intelligence Row: Flow Funnel / Ring Charts (Left) | Constellation Risk Map (Right) */}
           {sorted.length > 0 ? (
             <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
-              <section className="flex flex-col justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5 xl:col-span-7">
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border pb-2">
-                    <div>
-                      <h3 className="m-0 text-body-semibold text-text-primary">Severity &amp; layer distribution</h3>
-                      <span className="text-caption-1-regular text-text-tertiary">
-                        Click a severity tier below to filter the findings table
-                      </span>
-                    </div>
-                    {severityFilter !== "all" && (
-                      <BuiButton type="button" variant="ghost" size="xs" onClick={() => setSeverityFilter("all")}>
-                        Clear severity ({severityFilter})
-                      </BuiButton>
-                    )}
-                  </div>
-
-                  {/* Proportional stacked bar */}
-                  <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-background-tertiary-default">
-                    {SEV_META.map((s) => {
-                      const count = severityCounts[s.key] || 0;
-                      if (!count) return null;
-                      return (
-                        <div
-                          key={s.key}
-                          className={cx("h-full transition-all", s.barClass)}
-                          style={{ width: `${Math.max(3, (count / totalForBar) * 100)}%` }}
-                          title={`${s.label}: ${count}`}
-                        />
-                      );
-                    })}
-                  </div>
-
-                  {/* Interactive severity filter chips */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {SEV_META.map((s) => {
-                      const count = severityCounts[s.key] || 0;
-                      const active = severityFilter === s.key;
-                      return (
-                        <button
-                          key={s.key}
+              <div className="xl:col-span-7">
+                {(() => {
+                  const chartControls = (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(severityFilter !== "all" || (distributionMode === "layers" && searchQuery.trim())) && (
+                        <BuiButton
                           type="button"
-                          onClick={() => setSeverityFilter(active ? "all" : s.key)}
-                          className={cx(
-                            "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-caption-1-medium transition-all",
-                            active
-                              ? "border-accent-500 bg-background-primary-default text-text-primary ring-2 ring-accent-500/20"
-                              : "border-separator-border bg-background-primary-default/70 text-text-secondary hover:bg-background-primary-default hover:text-text-primary",
-                            count === 0 && !active && "opacity-55",
-                          )}
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            if (distributionMode === "layers") {
+                              setSearchQuery("");
+                            } else {
+                              setSeverityFilter("all");
+                            }
+                          }}
                         >
-                          <span className={cx("size-2 rounded-full", s.barClass)} />
-                          <span>{s.label}</span>
-                          <strong className="tabular-nums text-text-primary">{count}</strong>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                          Clear
+                        </BuiButton>
+                      )}
+                      <div
+                        role="group"
+                        aria-label="Distribution breakdown view"
+                        className="inline-flex items-center rounded-lg border border-border-button-default bg-background-primary-default p-0.5 shadow-2xs"
+                      >
+                        {(
+                          [
+                            { id: "flow", label: "Triage flow" },
+                            { id: "severity", label: "Severity" },
+                            { id: "layers", label: "Layers" },
+                          ] as const
+                        ).map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            aria-pressed={distributionMode === mode.id}
+                            onClick={() => setDistributionMode(mode.id)}
+                            className={cx(
+                              "cursor-pointer rounded-md border-0 px-2.5 py-1 text-caption-1-medium transition-colors",
+                              distributionMode === mode.id
+                                ? "bg-background-secondary-default font-semibold text-text-primary shadow-2xs"
+                                : "bg-transparent text-text-tertiary hover:text-text-primary",
+                            )}
+                          >
+                            {mode.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
 
-                {/* Top analysis categories */}
-                {categoryCounts.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-separator-border pt-2.5">
-                    <span className="mr-1 text-caption-1-medium text-text-tertiary">Top layers:</span>
-                    {categoryCounts.map(([label, count]) => (
-                      <Chip key={label} variant="caption" color="neutral">
-                        {label} · {count}
-                      </Chip>
-                    ))}
-                  </div>
-                )}
-
-                {/* Concise AI Executive Preview with jump-to-tab button */}
-                {aiReport && (
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-separator-border bg-background-primary-default px-3 py-2.5">
-                    <div className="flex min-w-0 flex-1 items-start gap-2">
-                      <RiSparklingLine className="mt-0.5 size-4 shrink-0 text-accent-500" aria-hidden />
-                      <div className="min-w-0">
-                        <span className="block text-caption-1-semibold text-text-primary">AI Executive Summary</span>
-                        <p className="m-0 line-clamp-2 text-caption-1-regular text-text-secondary">
+                  const aiFooter = aiReport ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <RiSparklingLine className="size-4 shrink-0 text-accent-500" aria-hidden />
+                        <p className="m-0 line-clamp-1 text-body-2-regular text-text-secondary">
+                          <strong className="font-semibold text-text-primary">AI Summary:</strong>{" "}
                           {aiPreview || "Executive risk analysis and prioritized remediation steps ready."}
                         </p>
                       </div>
+                      <BuiButton
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        trailingIcon={RiArrowRightSLine}
+                        onClick={() => setActiveTab("ai")}
+                      >
+                        Full AI summary
+                      </BuiButton>
                     </div>
-                    <BuiButton
-                      type="button"
-                      variant="secondary"
-                      size="xs"
-                      trailingIcon={RiArrowRightSLine}
-                      onClick={() => setActiveTab("ai")}
-                    >
-                      Full AI summary
-                    </BuiButton>
-                  </div>
-                )}
-              </section>
+                  ) : undefined;
+
+                  if (distributionMode === "flow") {
+                    return (
+                      <BuiFlowFunnelCard
+                        title="Severity escalation & exposure"
+                        headline={findings.length}
+                        delta={critHighCount > 0 ? `${critHighCount} high+` : "Low exposure"}
+                        deltaColor={critHighCount > 0 ? "rose" : "lime"}
+                        stages={funnelStages}
+                        onStageClick={(key) => {
+                          if (key === "all") {
+                            setSeverityFilter("all");
+                          } else {
+                            setSeverityFilter((prev) => (prev === key ? "all" : key));
+                          }
+                        }}
+                        controls={chartControls}
+                        footer={aiFooter}
+                      />
+                    );
+                  }
+
+                  return (
+                    <BuiRingChartCard
+                      title={distributionMode === "layers" ? "Security layer coverage" : "Severity breakdown"}
+                      headline={findings.length}
+                      delta={
+                        distributionMode === "layers"
+                          ? `${categoryCounts.length} active layers`
+                          : critHighCount > 0
+                            ? `${critHighCount} high+`
+                            : "Low exposure"
+                      }
+                      deltaColor={distributionMode === "layers" ? "blue" : critHighCount > 0 ? "rose" : "lime"}
+                      centerLabel={distributionMode === "layers" ? "Findings" : "Total"}
+                      segments={ringSegments}
+                      onSegmentClick={(key) => {
+                        if (distributionMode === "layers") {
+                          if (key === "Other layers") {
+                            setSearchQuery("");
+                          } else {
+                            setSearchQuery((prev) => (prev.trim().toLowerCase() === key.toLowerCase() ? "" : key));
+                          }
+                        } else {
+                          setSeverityFilter((prev) => (prev === key ? "all" : key));
+                        }
+                      }}
+                      controls={chartControls}
+                      footer={aiFooter}
+                    />
+                  );
+                })()}
+              </div>
 
               <div className="xl:col-span-5">
                 <RiskMatrixCard findings={sorted} selectedCell={matrixCell} onSelectCell={setMatrixCell} />
