@@ -33,12 +33,14 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 _STREAM_CONNECT_TIMEOUT = 8.0
-_STREAM_READ_TIMEOUT = 28.0
-_TURN_WALL_TIMEOUT = 32.0
-_TOTAL_WALL_TIMEOUT = 75.0
+_STREAM_READ_TIMEOUT = 32.0
+_TURN_WALL_TIMEOUT = 45.0
+_TOTAL_WALL_TIMEOUT = 100.0
 _MAP_WALL_TIMEOUT = 15.0
 _LARGE_SCAN_THRESHOLD = 150
 _MAX_TOOL_TURNS = 5
+_MAX_CONTINUATIONS = 2
+_OPENROUTER_MAX_TOKENS = 6000
 _STREAM_FLUSH_INTERVAL = 0.045
 _STREAM_FLUSH_CHARS = 18
 
@@ -493,6 +495,75 @@ def _run_large_scan_map_phase(
     toolbox.map_digests = digests
 
 
+def _continue_if_truncated(
+    client: httpx.Client,
+    *,
+    provider_name: str,
+    endpoint_url: str,
+    headers: dict[str, str],
+    candidate: str,
+    messages: list[dict[str, Any]],
+    last_result: _TurnResult,
+    streamer: _SafeMarkdownStreamer,
+    deadline: float,
+    on_event: AiEventCallback | None,
+    tool_schemas: list[dict[str, Any]] | None = None,
+) -> _TurnResult:
+    """Automatically continue generation if a reasoning/content turn hits finish_reason=='length'."""
+    cur_res = last_result
+    cont_messages = list(messages)
+    for cont_idx in range(_MAX_CONTINUATIONS):
+        if cur_res.finish_reason != "length":
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 5.0:
+            break
+        _emit(
+            on_event,
+            {
+                "event": "status",
+                "stage": "streaming",
+                "detail": f"Completing final report sections ({cont_idx + 1}/{_MAX_CONTINUATIONS})…",
+            },
+        )
+        tail_preview = (cur_res.text or "")[-120:]
+        cont_messages.append({"role": "assistant", "content": cur_res.text or ""})
+        cont_messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"Your previous output stopped mid-sentence because it hit the token limit right after:\n"
+                    f"`{tail_preview}`\n\n"
+                    "Continue seamlessly from the EXACT next character (do NOT repeat headings or earlier text) "
+                    "and concisely complete the remaining Markdown sections."
+                ),
+            }
+        )
+        cont_body: dict[str, Any] = {
+            "model": candidate,
+            "temperature": 0.2,
+            "messages": cont_messages,
+        }
+        if tool_schemas:
+            cont_body["tools"] = tool_schemas
+            cont_body["tool_choice"] = "none"
+        if provider_name == "openrouter":
+            cont_body["reasoning"] = {"effort": "low"}
+            cont_body["max_tokens"] = _OPENROUTER_MAX_TOKENS
+        next_res = _stream_single_turn(
+            client,
+            url=endpoint_url,
+            headers=headers,
+            body_json=cont_body,
+            turn_deadline=min(deadline, time.monotonic() + min(_TURN_WALL_TIMEOUT, remaining)),
+            on_text_piece=streamer.feed,
+        )
+        if next_res.http_status >= 400 or next_res.timed_out or not next_res.text.strip():
+            break
+        cur_res = next_res
+    return cur_res
+
+
 def _stream_plain_fallback(
     toolbox: ScanFindingToolbox,
     *,
@@ -549,7 +620,7 @@ def _stream_plain_fallback(
         }
         if provider_name == "openrouter":
             body["reasoning"] = {"effort": "low"}
-            body["max_tokens"] = 2200
+            body["max_tokens"] = _OPENROUTER_MAX_TOKENS
 
         with httpx.Client(timeout=http_timeout) as client:
             res = _stream_single_turn(
@@ -568,6 +639,19 @@ def _stream_plain_fallback(
                     },
                 ),
             )
+            if res.http_status == 200 and res.text.strip() and res.finish_reason == "length":
+                res = _continue_if_truncated(
+                    client,
+                    provider_name=provider_name,
+                    endpoint_url=endpoint_url,
+                    headers=headers,
+                    candidate=candidate,
+                    messages=body["messages"],
+                    last_result=res,
+                    streamer=streamer,
+                    deadline=deadline,
+                    on_event=on_event,
+                )
 
         if res.http_status == 200 and res.text.strip():
             final_md = streamer.finish(toolbox)
@@ -662,9 +746,11 @@ def generate_final_report(
         "`get_cluster_digests` for medium/low patterns) so you cover every security layer and finding tier.\n"
         "3. Optionally call `get_finding_detail` on critical/KEV finding IDs for code context.\n"
         "4. Call `save_finding_remediations` once with actionable step-by-step remediations for up to the top 10 highest-priority findings.\n"
-        "5. Output ONLY raw GitHub-Flavored Markdown starting with `# VERITAS Scan Executive Summary` and `##` sections: "
+        "5. Output ONLY concise, complete GitHub-Flavored Markdown (target ~400-650 words so every section finishes cleanly) "
+        "starting with `# VERITAS Scan Executive Summary` and `##` sections: "
         "Active Exploits & Threat Intelligence (when KEV/EPSS/dedup exist), Priority Risk Breakdown, "
         "Coverage Across Security Layers & File Hotspots, and Prioritized Fix Roadmap (`- **P1 ...**`, `- **P2 ...**`). "
+        "Summarize patterns cleanly rather than listing every individual finding one-by-one. "
         "Never cite third-party scanner, tool, or AI model vendor names; refer only to VERITAS analysis layers."
     )
 
@@ -721,7 +807,7 @@ def generate_final_report(
 
                 if provider_name == "openrouter":
                     body["reasoning"] = {"effort": "low"}
-                    body["max_tokens"] = 2200
+                    body["max_tokens"] = _OPENROUTER_MAX_TOKENS
 
                 if not allow_tools:
                     _emit(
@@ -847,7 +933,22 @@ def generate_final_report(
                         )
                     continue
 
-                # Final narrative turn completed cleanly!
+                # Final narrative turn completed (auto-continue if token limit cut text mid-sentence).
+                if res.finish_reason == "length" and res.text.strip():
+                    _continue_if_truncated(
+                        client,
+                        provider_name=provider_name,
+                        endpoint_url=endpoint_url,
+                        headers=headers,
+                        candidate=candidate,
+                        messages=messages,
+                        last_result=res,
+                        streamer=streamer,
+                        deadline=deadline,
+                        on_event=on_event,
+                        tool_schemas=tool_schemas,
+                    )
+
                 final_md = streamer.finish(toolbox)
                 if final_md:
                     report_markdown = final_md

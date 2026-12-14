@@ -836,6 +836,62 @@ def test_ai_report_large_scan_map_reduce_and_plain_fallback():
     assert any(e.get("stage") == "fallback" for e in events if e.get("event") == "status")
 
 
+def test_ai_report_continues_when_finish_reason_is_length():
+    from app.services.ai_report import generate_final_report
+    from app.services.engines.normalize import NormalizedFinding
+
+    finding = NormalizedFinding(
+        engine="gitleaks",
+        title="Hardcoded API token",
+        severity="critical",
+        file_path="settings.py",
+        line_start=5,
+        message="Rotate token immediately.",
+    )
+
+    turn_truncated = _fake_sse_stream(
+        [
+            _sse_data({"model": "meta/muse-ember-1.1:free", "choices": [{"delta": {"content": "# VERITAS Scan Executive Summary\n\n## Prioritized Fix Roadmap\n\n- **P1**: Rotate/red"}, "finish_reason": "length"}]}),
+            "data: [DONE]",
+        ]
+    )
+    turn_continued = _fake_sse_stream(
+        [
+            _sse_data({"model": "meta/muse-ember-1.1:free", "choices": [{"delta": {"content": "act all exposed credentials cleanly."}, "finish_reason": "stop"}]}),
+            "data: [DONE]",
+        ]
+    )
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.stream.side_effect = [turn_truncated, turn_continued]
+    events: list[dict] = []
+
+    with patch.dict(
+        os.environ,
+        {"GROQ_API_KEY": "", "AI_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-test-key"},
+        clear=False,
+    ):
+        with (
+            patch("app.services.ai_report.GROQ_API_KEY", ""),
+            patch("app.services.ai_report.OPENROUTER_API_KEY", "sk-or-test-key"),
+            patch("app.services.ai_report.reload_env"),
+            patch("app.services.ai_report.httpx.Client", return_value=mock_client),
+        ):
+            res = generate_final_report(
+                [finding],
+                project_name="TruncCheck",
+                target="org/trunc",
+                on_event=events.append,
+            )
+
+    calls = mock_client.__enter__.return_value.stream.call_args_list
+    assert len(calls) == 2
+    assert calls[0].kwargs["json"]["max_tokens"] >= 6000
+    assert calls[1].kwargs["json"]["tool_choice"] == "none"
+    assert res["status"] == "ok"
+    assert "- **P1**: Rotate/redact all exposed credentials cleanly." in (res["report_markdown"] or "")
+    assert not any(e.get("reset") for e in events if e.get("event") == "delta" and e is not events[-1])
+
+
 def test_ai_report_uses_groq_primary_and_openrouter_fallback():
     from app.services.ai_report import generate_final_report
     from app.services.engines.normalize import NormalizedFinding
