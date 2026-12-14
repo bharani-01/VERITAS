@@ -8,7 +8,7 @@
 
 | Area | Path | Ownership |
 |------|------|-----------|
-| Auth & Shared Reports | `/`, `/signup`, `/forgot`, `/reset`, `/verify`, `/report/:token` | `frontend/src/components/AuthShell.tsx`, `frontend/src/pages/` |
+| Auth & Shared Reports | `/`, `/signup`, `/forgot`, `/reset`, `/verify`, `/report/:token` | `frontend/src/components/AuthShell.tsx`, `frontend/src/styles/auth-redesign.css`, `frontend/src/pages/` |
 | Admin | `/admin/`, `/admin/directory`, `/admin/directory/:userId`, `/admin/files`, `/admin/audit`, `/admin/security`, `/admin/profile`, `/admin/settings` | `frontend/src/admin/` (`AdminShell.tsx`, `AdminNav.tsx`) |
 | User | `/user/`, `/user/projects`, `/user/projects/new`, `/user/projects/:projectId`, `/user/projects/:projectId/scans/:scanId`, `/user/profile`, `/user/settings` | `frontend/src/user/` (`UserShell.tsx`, `UserNav.tsx`) |
 
@@ -17,7 +17,7 @@
 
 ## Tokens & Stylesheets
 
-- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs.
+- **Typography**: Self-hosted `Inter Variable` (`--font-sans`) calibrated to dense developer-console scale (`13px` / `0.8125rem` `body`, `12px` `body-2`, `11px` `caption-1`, `16px` `title-3`, `18px` `title-2` page titles, `20px` `title-1` KPIs, `24px` `display-4`) alongside monospace system stack (`--font-mono`) for commits, fingerprints, IPs, and rule IDs. Public auth screens (`AuthShell.tsx` + `auth-redesign.css`) pair self-hosted `Plus Jakarta Sans Variable` and `JetBrains Mono Variable` inside a split obsidian-showcase (`#131519`) + high-contrast credential sheet layout with interactive VERITAS studio mockups (`frontend/src/assets/auth-mockup-*.jpg`).
 - **BoardUI Semantic Tokens** (`frontend/src/styles/boardui-theme.css`):
   - Canvas & surfaces: `--color-background-canvas`, `--color-background-primary-default`, `--color-background-secondary-default`, `--color-background-inner-default`, `--color-stat-card-icon-background`.
   - Borders & elevation: `--color-border-table`, `--color-border-button-default`, `--color-separator-border`, `--shadow-sidebar`, `--shadow-nav-selected`, `--shadow-card`, `--shadow-dropdown`.
