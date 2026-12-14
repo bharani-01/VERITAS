@@ -34,13 +34,14 @@ export function ForgotPage() {
 
   return (
     <AuthShell
-      title="Reset password"
+      title="Reset Password"
       lede="We will email a reset link if an active account uses this address."
+      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
       showcaseTitle={
         <>
-          Account
+          Reset
           <br />
-          recovery
+          your password
         </>
       }
     >
@@ -61,11 +62,6 @@ export function ForgotPage() {
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="email" className="v-auth-label">
-              Email
-            </label>
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="email"
@@ -73,7 +69,8 @@ export function ForgotPage() {
               type="email"
               required
               autoComplete="email"
-              placeholder="name@organization.com"
+              aria-label="Email"
+              placeholder="Email"
               className="v-auth-input"
             />
           </div>
@@ -88,7 +85,7 @@ export function ForgotPage() {
           ) : (
             <>
               <RiMailSendLine className="size-4" aria-hidden="true" />
-              <span>Send reset link</span>
+              <span>Send Reset Link</span>
             </>
           )}
         </button>

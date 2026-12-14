@@ -48,13 +48,13 @@ export function SignupPage() {
 
   return (
     <AuthShell
-      title="Create account"
-      lede="Register with a strong password. Email verification is required."
+      title="Create Account"
+      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
       showcaseTitle={
         <>
-          Governed
+          Create
           <br />
-          repo access
+          your account
         </>
       }
     >
@@ -75,11 +75,6 @@ export function SignupPage() {
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="display_name" className="v-auth-label">
-              Display name
-            </label>
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="display_name"
@@ -87,18 +82,14 @@ export function SignupPage() {
               required
               maxLength={120}
               autoComplete="name"
-              placeholder="Your name"
+              aria-label="Display name"
+              placeholder="Display name"
               className="v-auth-input"
             />
           </div>
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="email" className="v-auth-label">
-              Email
-            </label>
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="email"
@@ -106,23 +97,14 @@ export function SignupPage() {
               type="email"
               required
               autoComplete="email"
-              placeholder="name@organization.com"
+              aria-label="Email"
+              placeholder="Email"
               className="v-auth-input"
             />
           </div>
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="password" className="v-auth-label">
-              Password
-            </label>
-            {capsLock ? (
-              <span className="v-auth-capslock" role="status">
-                Caps Lock
-              </span>
-            ) : null}
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="password"
@@ -131,30 +113,34 @@ export function SignupPage() {
               required
               minLength={12}
               autoComplete="new-password"
-              placeholder="At least 12 characters"
-              aria-describedby="password-hint"
+              aria-label="Password"
+              placeholder="Password (min. 12 characters)"
               className="v-auth-input has-trailing"
               onKeyDown={syncCapsLock}
               onKeyUp={syncCapsLock}
               onBlur={() => setCapsLock(false)}
             />
-            <button
-              type="button"
-              className="v-auth-eye-btn"
-              aria-label={showPassword ? "Hide password" : "Show password"}
-              aria-pressed={showPassword}
-              onClick={() => setShowPassword((prev) => !prev)}
-            >
-              {showPassword ? (
-                <RiEyeLine className="size-4" aria-hidden="true" />
-              ) : (
-                <RiEyeOffLine className="size-4" aria-hidden="true" />
-              )}
-            </button>
+            <div className="v-auth-trailing">
+              {capsLock ? (
+                <span className="v-auth-capslock" role="status">
+                  CAPS
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="v-auth-eye-btn"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? (
+                  <RiEyeLine className="size-4" aria-hidden="true" />
+                ) : (
+                  <RiEyeOffLine className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
-          <p id="password-hint" className="v-auth-hint">
-            At least 12 characters.
-          </p>
         </div>
 
         <button type="submit" className="v-auth-submit" disabled={busy}>
@@ -166,7 +152,7 @@ export function SignupPage() {
           ) : (
             <>
               <RiUserAddLine className="size-4" aria-hidden="true" />
-              <span>Create account</span>
+              <span>Create Account</span>
             </>
           )}
         </button>

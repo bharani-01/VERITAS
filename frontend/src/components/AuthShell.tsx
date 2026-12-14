@@ -1,13 +1,18 @@
 import { useEffect, useId, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { RiUserAddLine, RiLoginBoxLine } from "@remixicon/react";
 import authMockupDevice from "../assets/auth-mockup-device.jpg";
 import { applyTheme, readTheme } from "../lib/theme";
 
 type AuthShellProps = {
   title: string;
-  lede: string;
+  lede?: string;
   showcaseTitle?: ReactNode;
-  showcaseSubtitle?: string;
+  topAction?: {
+    to: string;
+    label: string;
+    kind: "signup" | "signin";
+  };
   children: ReactNode;
 };
 
@@ -41,13 +46,7 @@ function VeritasPrismMark() {
   );
 }
 
-export function AuthShell({
-  title,
-  lede,
-  showcaseTitle,
-  showcaseSubtitle = "Code intelligence and vulnerability governance for security teams.",
-  children,
-}: AuthShellProps) {
+export function AuthShell({ title, lede, showcaseTitle, topAction, children }: AuthShellProps) {
   useEffect(() => {
     applyTheme("system", { persist: false });
     const mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -61,14 +60,12 @@ export function AuthShell({
 
   return (
     <main className="v-auth-page">
-      <section className="v-auth-showcase" aria-label="VERITAS overview">
+      <section className="v-auth-showcase" aria-label="VERITAS">
         <div className="v-auth-rings" aria-hidden="true">
           <div className="v-auth-ring v-auth-ring-1" />
           <div className="v-auth-ring v-auth-ring-2" />
           <div className="v-auth-ring v-auth-ring-3" />
         </div>
-
-        <p className="v-auth-showcase-top">{showcaseSubtitle}</p>
 
         <div className="v-auth-showcase-hero">
           <h1 className="v-auth-showcase-title">
@@ -85,7 +82,7 @@ export function AuthShell({
         <div className="v-auth-mockup-stage" aria-hidden="true">
           <img
             src={authMockupDevice}
-            alt="VERITAS security scan verification preview"
+            alt="VERITAS security scan preview"
             decoding="async"
             className="v-auth-mockup-img"
           />
@@ -98,10 +95,21 @@ export function AuthShell({
             <VeritasPrismMark />
             <span className="v-auth-brand-wordmark">VERITAS</span>
           </Link>
+
+          {topAction ? (
+            <Link to={topAction.to} className="v-auth-top-link">
+              {topAction.kind === "signup" ? (
+                <RiUserAddLine className="size-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <RiLoginBoxLine className="size-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>{topAction.label}</span>
+            </Link>
+          ) : null}
         </header>
 
         <div className="v-auth-body">
-          <h2 className="v-auth-title">{title}</h2>
+          <h2 className={`v-auth-title ${lede ? "has-lede" : ""}`}>{title}</h2>
           {lede ? <p className="v-auth-lede">{lede}</p> : null}
           {children}
         </div>

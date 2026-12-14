@@ -37,11 +37,11 @@ export function VerifyPage() {
 
   return (
     <AuthShell
-      title="Confirm your email"
-      lede="We are validating your verification link."
+      title="Confirm Email"
+      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
       showcaseTitle={
         <>
-          Confirm
+          Verify
           <br />
           your email
         </>

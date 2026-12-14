@@ -48,13 +48,14 @@ export function ResetPage() {
 
   return (
     <AuthShell
-      title="Choose a new password"
-      lede="Use at least 12 characters for your replacement password."
+      title="New Password"
+      lede="At least 12 characters."
+      topAction={{ to: "/", label: "Sign In", kind: "signin" }}
       showcaseTitle={
         <>
-          Account
+          Reset
           <br />
-          recovery
+          your password
         </>
       }
     >
@@ -75,16 +76,6 @@ export function ResetPage() {
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="password" className="v-auth-label">
-              New password
-            </label>
-            {capsLock ? (
-              <span className="v-auth-capslock" role="status">
-                Caps Lock
-              </span>
-            ) : null}
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="password"
@@ -93,25 +84,33 @@ export function ResetPage() {
               required
               minLength={12}
               autoComplete="new-password"
-              placeholder="At least 12 characters"
+              aria-label="New password"
+              placeholder="New password"
               className="v-auth-input has-trailing"
               onKeyDown={syncCapsLock}
               onKeyUp={syncCapsLock}
               onBlur={() => setCapsLock(false)}
             />
-            <button
-              type="button"
-              className="v-auth-eye-btn"
-              aria-label={showPassword ? "Hide password" : "Show password"}
-              aria-pressed={showPassword}
-              onClick={() => setShowPassword((prev) => !prev)}
-            >
-              {showPassword ? (
-                <RiEyeLine className="size-4" aria-hidden="true" />
-              ) : (
-                <RiEyeOffLine className="size-4" aria-hidden="true" />
-              )}
-            </button>
+            <div className="v-auth-trailing">
+              {capsLock ? (
+                <span className="v-auth-capslock" role="status">
+                  CAPS
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="v-auth-eye-btn"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? (
+                  <RiEyeLine className="size-4" aria-hidden="true" />
+                ) : (
+                  <RiEyeOffLine className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -124,7 +123,7 @@ export function ResetPage() {
           ) : (
             <>
               <RiKey2Line className="size-4" aria-hidden="true" />
-              <span>Update password</span>
+              <span>Update Password</span>
             </>
           )}
         </button>

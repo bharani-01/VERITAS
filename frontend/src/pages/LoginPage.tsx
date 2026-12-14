@@ -9,7 +9,7 @@ import {
   RiLoader4Line,
   RiLoginBoxLine,
 } from "@remixicon/react";
-import { AuthLinks, AuthShell, Link } from "../components/AuthShell";
+import { AuthShell, Link } from "../components/AuthShell";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
 
@@ -60,7 +60,7 @@ export function LoginPage() {
       setEmail(next.email);
       setPassword(next.password);
       setNotice({
-        message: `Filled ${kind} credentials — click Sign in.`,
+        message: `Filled ${kind} credentials — click Sign In.`,
         type: "success",
       });
     },
@@ -95,7 +95,7 @@ export function LoginPage() {
         : null;
 
   return (
-    <AuthShell title="Sign in" lede="Use your approved VERITAS account credentials.">
+    <AuthShell title="Sign In" topAction={{ to: "/signup", label: "Sign Up", kind: "signup" }}>
       <form onSubmit={onSubmit}>
         <div
           className={`v-auth-notice ${notice ? `is-visible is-${notice.type}` : ""}`}
@@ -113,11 +113,6 @@ export function LoginPage() {
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="email" className="v-auth-label">
-              Email
-            </label>
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="email"
@@ -125,7 +120,8 @@ export function LoginPage() {
               type="email"
               required
               autoComplete="email"
-              placeholder="name@organization.com"
+              aria-label="Email"
+              placeholder="Email"
               className="v-auth-input"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -134,16 +130,6 @@ export function LoginPage() {
         </div>
 
         <div className="v-auth-field">
-          <div className="v-auth-label-row">
-            <label htmlFor="password" className="v-auth-label">
-              Password
-            </label>
-            {capsLock ? (
-              <span className="v-auth-capslock" role="status">
-                Caps Lock
-              </span>
-            ) : null}
-          </div>
           <div className="v-auth-input-wrap">
             <input
               id="password"
@@ -151,7 +137,8 @@ export function LoginPage() {
               type={showPassword ? "text" : "password"}
               required
               autoComplete="current-password"
-              placeholder="Enter your password"
+              aria-label="Password"
+              placeholder="Password"
               className="v-auth-input has-trailing"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -159,20 +146,33 @@ export function LoginPage() {
               onKeyUp={syncCapsLock}
               onBlur={() => setCapsLock(false)}
             />
-            <button
-              type="button"
-              className="v-auth-eye-btn"
-              aria-label={showPassword ? "Hide password" : "Show password"}
-              aria-pressed={showPassword}
-              onClick={() => setShowPassword((prev) => !prev)}
-            >
-              {showPassword ? (
-                <RiEyeLine className="size-4" aria-hidden="true" />
-              ) : (
-                <RiEyeOffLine className="size-4" aria-hidden="true" />
-              )}
-            </button>
+            <div className="v-auth-trailing">
+              {capsLock ? (
+                <span className="v-auth-capslock" role="status">
+                  CAPS
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="v-auth-eye-btn"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? (
+                  <RiEyeLine className="size-4" aria-hidden="true" />
+                ) : (
+                  <RiEyeOffLine className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
+        </div>
+
+        <div className="v-auth-forgot-row">
+          <Link to="/forgot" className="v-auth-link">
+            Forgot password?
+          </Link>
         </div>
 
         <button type="submit" className="v-auth-submit" disabled={busy}>
@@ -184,22 +184,12 @@ export function LoginPage() {
           ) : (
             <>
               <RiLoginBoxLine className="size-4" aria-hidden="true" />
-              <span>Sign in</span>
+              <span>Sign In</span>
             </>
           )}
         </button>
 
-        <AuthLinks>
-          <Link to="/signup" className="v-auth-link">
-            Create account
-          </Link>
-          <Link to="/forgot" className="v-auth-link">
-            Forgot password?
-          </Link>
-        </AuthLinks>
-
-        <div className="v-auth-demo-wrap" aria-label="Quick fill demo accounts">
-          <span className="v-auth-demo-label">Quick fill</span>
+        <div className="v-auth-demo-wrap" aria-label="Demo accounts">
           <div className="v-auth-demo-grid">
             <button
               type="button"
