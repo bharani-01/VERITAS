@@ -617,16 +617,18 @@ export function UserProjectDetailPage() {
       label: "Total scans",
       value: scans.length,
       icon: RiRadarLine,
-      delta: latestScan ? formatStatus(latestScan.status) : "Ready",
+      delta: !latestScan
+        ? "Ready"
+        : latestScan.status === "completed" || latestScan.status === "succeeded"
+          ? undefined
+          : formatStatus(latestScan.status),
       deltaColor: !latestScan
         ? "neutral"
-        : latestScan.status === "completed"
-          ? "lime"
-          : latestScan.status === "failed"
-            ? "rose"
-            : latestScan.status === "running" || latestScan.status === "queued"
-              ? "yellow"
-              : "neutral",
+        : latestScan.status === "failed"
+          ? "rose"
+          : latestScan.status === "running" || latestScan.status === "queued"
+            ? "yellow"
+            : "neutral",
       subtitle: latestSha || (scanRef || defaultBranch),
     },
     {

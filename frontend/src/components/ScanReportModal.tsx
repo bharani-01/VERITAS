@@ -651,8 +651,22 @@ export function ScanReportModal({
       label: "Peak risk score",
       value: scanning ? "—" : computedMaxRisk,
       icon: RiPulseLine,
-      delta: scan.status,
-      deltaColor: scan.status === "completed" ? "purple" : scan.status === "failed" ? "rose" : "neutral",
+      delta: scanning
+        ? "Pending"
+        : Number(computedMaxRisk) >= 75
+          ? "Critical / High"
+          : Number(computedMaxRisk) >= 40
+            ? "Moderate"
+            : Number(computedMaxRisk) > 0
+              ? "Low"
+              : undefined,
+      deltaColor: scanning
+        ? "neutral"
+        : Number(computedMaxRisk) >= 75
+          ? "rose"
+          : Number(computedMaxRisk) >= 40
+            ? "orange"
+            : "lime",
       subtitle: scanTriggerLabel(scan),
     },
     {
@@ -788,7 +802,9 @@ export function ScanReportModal({
               </BuiButton>
             )}
             <span id="scan-report-title">{resolvedProjectName}</span>
-            <StatusDot tone={scanStatusTone(scan.status)} label={scan.status.toLowerCase()} />
+            {scan.status !== "completed" && scan.status !== "succeeded" && (
+              <StatusDot tone={scanStatusTone(scan.status)} label={scan.status.toLowerCase()} />
+            )}
             {scan.summary?.policy_failed && (
               <Chip variant="bold" color="rose">
                 Policy failed ≥ {scan.summary.fail_severity}
