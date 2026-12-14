@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import {
+  RiAddLine,
+  RiArrowDownSLine,
+  RiCheckLine,
+  RiFolderLine,
+  RiSearchLine,
+} from "@remixicon/react";
+import { cx } from "@/utils/cx";
 import { api } from "../lib/api";
 import type { Project } from "../lib/workspace";
 
@@ -12,6 +20,8 @@ type Props = {
   showAllLink?: boolean;
   /** Optional create action (e.g. open New project modal on the list page). */
   onNewProject?: () => void;
+  /** Display style: heading integrates directly as page H1 switcher; pill renders boxed trigger. */
+  variant?: "heading" | "pill";
   /** Compact pill for header actions (name + chevron only). */
   compact?: boolean;
   /** Align dropdown to the right edge of the trigger. */
@@ -25,6 +35,7 @@ export function ProjectSwitcher({
   projects: seeded,
   showAllLink = true,
   onNewProject,
+  variant = "pill",
   compact = false,
   menuAlign = "left",
   className,
@@ -94,6 +105,7 @@ export function ProjectSwitcher({
   }, [items, query]);
 
   const label = current?.name || "All projects";
+  const initial = (current?.name || "P").slice(0, 1).toUpperCase();
 
   function selectProject(id: string) {
     setOpen(false);
@@ -102,56 +114,115 @@ export function ProjectSwitcher({
 
   return (
     <div
-      className={`project-switcher ${compact ? "compact" : ""} ${menuAlign === "right" ? "menu-right" : ""} ${className || ""} ${open ? "open" : ""}`}
       ref={wrapRef}
+      className={cx(
+        "relative inline-flex max-w-full",
+        variant === "heading" && "-ml-1.5",
+        className,
+      )}
     >
-      <button
-        type="button"
-        className="project-switcher-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={`Switch project, current ${label}`}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="project-switcher-mark" aria-hidden="true">
-          {(current?.name || "P").slice(0, 1).toUpperCase()}
-        </span>
-        <span className="project-switcher-copy">
-          <span className="project-switcher-kicker">Project</span>
-          <span className="project-switcher-label">{label}</span>
-        </span>
-        <svg className="project-switcher-chevron" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      </button>
+      {variant === "heading" ? (
+        <button
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-label={`Switch project, current ${label}`}
+          onClick={() => setOpen((v) => !v)}
+          className={cx(
+            "group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl px-1.5 py-0.5 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+            open
+              ? "bg-background-secondary-default"
+              : "hover:bg-background-secondary-default/80",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-500/12 text-caption-1-semibold text-accent-600 dark:bg-accent-500/20 dark:text-accent-300"
+          >
+            {initial}
+          </span>
+          <span className="truncate text-title-2-semibold text-text-primary">{label}</span>
+          <RiArrowDownSLine
+            aria-hidden
+            className={cx(
+              "size-4.5 shrink-0 text-text-tertiary transition-transform duration-150 group-hover:text-text-secondary",
+              open && "rotate-180 text-accent-500",
+            )}
+          />
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-label={`Switch project, current ${label}`}
+          onClick={() => setOpen((v) => !v)}
+          className={cx(
+            "inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+            open
+              ? "border-accent-500 ring-2 ring-accent-500/15"
+              : "hover:border-border-button-hover hover:bg-background-primary-hover",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent-500/12 text-caption-1-semibold text-accent-600 dark:bg-accent-500/20 dark:text-accent-300"
+          >
+            {initial}
+          </span>
+          <span className="min-w-0 flex-1">
+            {!compact && (
+              <span className="block text-[10px] font-semibold tracking-wider text-text-tertiary uppercase">
+                Project
+              </span>
+            )}
+            <span className="block max-w-[170px] truncate text-body-medium text-text-primary">
+              {label}
+            </span>
+          </span>
+          <RiArrowDownSLine
+            aria-hidden
+            className={cx(
+              "size-4 shrink-0 text-text-tertiary transition-transform duration-150",
+              open && "rotate-180 text-accent-500",
+            )}
+          />
+        </button>
+      )}
 
       {open ? (
-        <div className="project-switcher-menu" role="listbox" aria-label="Switch project">
-          <label className="project-switcher-search">
-            <svg className="project-switcher-search-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
-              <path d="M16.5 16.5 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-            </svg>
-            <input
-              ref={searchRef}
-              className="project-switcher-search-input"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Find a project…"
-              aria-label="Find a project"
-            />
-          </label>
+        <div
+          role="listbox"
+          aria-label="Switch project"
+          className={cx(
+            "absolute top-full z-50 mt-1.5 w-[min(340px,calc(100vw-32px))] overflow-hidden rounded-xl border border-separator-border bg-background-primary-default shadow-lg",
+            menuAlign === "right" ? "right-0" : "left-0",
+          )}
+        >
+          <div className="p-2.5 pb-1.5">
+            <label className="flex h-9 cursor-text items-center gap-2 rounded-lg border border-border-button-default bg-background-secondary-default/70 px-2.5 text-foreground-icon-tertiary transition-colors focus-within:border-accent-500 focus-within:bg-background-primary-default focus-within:ring-2 focus-within:ring-border-focus-ring">
+              <RiSearchLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+              <input
+                ref={searchRef}
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Find a project…"
+                aria-label="Find a project"
+                className="min-w-0 flex-1 border-0 bg-transparent p-0 text-body-2-regular text-text-primary outline-none placeholder:text-text-tertiary"
+              />
+            </label>
+          </div>
 
-          <div className="project-switcher-meta">
+          <div className="flex items-center justify-between px-3 py-1 text-[11px] font-semibold tracking-wider text-text-tertiary uppercase">
             <span>{loading ? "Loading" : `${filtered.length} project${filtered.length === 1 ? "" : "s"}`}</span>
           </div>
 
-          <div className="project-switcher-list">
+          <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto px-1.5 pb-2">
             {loading ? (
-              <p className="project-switcher-empty">Loading projects…</p>
+              <p className="m-0 py-4 text-center text-body-2-regular text-text-tertiary">Loading projects…</p>
             ) : !filtered.length ? (
-              <p className="project-switcher-empty">
+              <p className="m-0 py-4 text-center text-body-2-regular text-text-tertiary">
                 {query.trim() ? "No matches for that search." : "No projects yet."}
               </p>
             ) : (
@@ -163,68 +234,69 @@ export function ProjectSwitcher({
                     type="button"
                     role="option"
                     aria-selected={active}
-                    className={`project-switcher-item ${active ? "active" : ""}`}
                     onClick={() => selectProject(p.id)}
+                    className={cx(
+                      "flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 px-2 py-2 text-left transition-colors",
+                      active
+                        ? "bg-accent-500/10 text-text-primary dark:bg-accent-500/15"
+                        : "bg-transparent text-text-primary hover:bg-background-secondary-default",
+                    )}
                   >
-                    <span className="project-switcher-item-mark" aria-hidden="true">
+                    <span
+                      aria-hidden="true"
+                      className={cx(
+                        "flex size-7 shrink-0 items-center justify-center rounded-md text-caption-1-semibold",
+                        active
+                          ? "bg-accent-500 text-white"
+                          : "bg-background-secondary-default text-text-secondary border border-separator-border",
+                      )}
+                    >
                       {p.name.slice(0, 1).toUpperCase()}
                     </span>
-                    <span className="project-switcher-item-text">
-                      <b>{p.name}</b>
-                      <small>{p.github_repo_full_name || "No GitHub repo linked"}</small>
-                    </span>
-                    {active ? (
-                      <span className="project-switcher-badge" aria-hidden="true">
-                        Current
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-body-medium text-text-primary">{p.name}</span>
+                      <span className="block truncate font-mono text-caption-1-regular text-text-tertiary">
+                        {p.github_repo_full_name || "No GitHub repo linked"}
                       </span>
-                    ) : null}
+                    </span>
+                    {active && <RiCheckLine className="size-4 shrink-0 text-accent-500" aria-hidden />}
                   </button>
                 );
               })
             )}
           </div>
 
-          <div className="project-switcher-foot">
+          <div className="flex items-center gap-1.5 border-t border-separator-border bg-background-secondary-default/55 p-2">
             {showAllLink ? (
-              <Link to="/user/projects" className="project-switcher-foot-link" onClick={() => setOpen(false)}>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    d="M4 6h16M4 12h16M4 18h10"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                  />
-                </svg>
+              <Link
+                to="/user/projects"
+                onClick={() => setOpen(false)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption-1-semibold text-text-secondary no-underline transition-colors hover:bg-background-primary-default hover:text-text-primary"
+              >
+                <RiFolderLine className="size-3.5" aria-hidden />
                 All projects
               </Link>
             ) : null}
             {onNewProject ? (
               <button
                 type="button"
-                className="project-switcher-foot-btn"
                 onClick={() => {
                   setOpen(false);
                   onNewProject();
                 }}
+                className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-caption-1-semibold text-text-secondary transition-colors hover:bg-background-primary-default hover:text-text-primary"
               >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-                </svg>
+                <RiAddLine className="size-3.5" aria-hidden />
                 New project
               </button>
             ) : (
-              <Link to="/user/projects" className="project-switcher-foot-link" onClick={() => setOpen(false)}>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    d="M5 7h14M5 12h14M5 17h8"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                Manage projects
+              <Link
+                to="/user/projects/new"
+                onClick={() => setOpen(false)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption-1-semibold text-text-secondary no-underline transition-colors hover:bg-background-primary-default hover:text-text-primary"
+              >
+                <RiAddLine className="size-3.5" aria-hidden />
+                New project
               </Link>
             )}
           </div>

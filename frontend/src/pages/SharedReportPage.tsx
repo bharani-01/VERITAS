@@ -7,7 +7,10 @@ import {
   RiArrowLeftSLine,
   RiArrowRightSLine,
   RiBugLine,
+  RiCloseLine,
+  RiCodeSSlashLine,
   RiDownloadLine,
+  RiExternalLinkLine,
   RiPulseLine,
   RiShieldFlashLine,
   RiSparklingLine,
@@ -372,10 +375,20 @@ export function SharedReportPage() {
 
       {selected
         ? createPortal(
-            <div className="modal-root finding-drawer-root" role="presentation">
-              <button type="button" className="modal-backdrop" aria-label="Close finding" onClick={() => setSelected(null)} />
-              <aside className="finding-drawer" role="dialog" aria-modal="true" aria-labelledby="shared-finding-title">
-                <div className="finding-drawer-top">
+            <div className="fixed inset-0 z-50 flex justify-end" role="presentation">
+              <button
+                type="button"
+                aria-label="Close finding"
+                onClick={() => setSelected(null)}
+                className="fixed inset-0 cursor-pointer border-0 bg-black/45 backdrop-blur-[2px]"
+              />
+              <aside
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="shared-finding-title"
+                className="relative z-10 flex h-full w-full max-w-[680px] flex-col border-l border-separator-border bg-background-primary-default text-text-primary shadow-2xl"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-5 py-3.5">
                   <BuiButton
                     type="button"
                     variant="secondary"
@@ -385,51 +398,126 @@ export function SharedReportPage() {
                   >
                     Back
                   </BuiButton>
-                </div>
-                <div className="finding-drawer-head">
-                  <p className="modal-kicker">Finding</p>
-                  <h2 id="shared-finding-title">{sanitizeFindingText(selected.title)}</h2>
-                </div>
-                <div className="finding-drawer-body">
-                  <div className="finding-head">
-                    <Chip variant="bold" color={severityChipColor(selected.severity)}>
+                  <div className="flex items-center gap-2">
+                    <Chip variant="bold" color={severityChipColor(selected.severity)} className="capitalize">
                       {selected.severity}
                     </Chip>
-                    <Chip variant="caption" color="neutral">
-                      {selected.status.replace(/_/g, " ")}
+                    <Chip variant="caption" color="purple" className="tabular-nums">
+                      Risk {selected.risk_score.toFixed(1)}
                     </Chip>
-                    <Chip variant="caption" color="purple">
-                      risk {selected.risk_score.toFixed(1)}
-                    </Chip>
+                    <button
+                      type="button"
+                      aria-label="Close"
+                      onClick={() => setSelected(null)}
+                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-text-secondary hover:text-text-primary"
+                    >
+                      <RiCloseLine className="size-4" aria-hidden />
+                    </button>
                   </div>
-                  <p className="muted small">
-                    {detectionCategoryLabel(selected.engine, selected.vuln_family)}
-                    {sanitizeRuleId(selected.rule_id) ? ` · ${sanitizeRuleId(selected.rule_id)}` : ""}
-                  </p>
-                  {selected.file_path ? (
-                    <p>
-                      {blobHref ? (
-                        <a href={blobHref} target="_blank" rel="noreferrer" className="scan-git-link">
-                          {selected.file_path}
-                          {selected.line_start ? `:${selected.line_start}` : ""}
-                        </a>
-                      ) : (
-                        <code>
-                          {selected.file_path}
-                          {selected.line_start ? `:${selected.line_start}` : ""}
-                        </code>
-                      )}
-                    </p>
+                </div>
+
+                <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5">
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold tracking-wider text-text-tertiary uppercase">
+                        Finding detail
+                      </span>
+                      <span className="text-text-tertiary">·</span>
+                      <Chip variant="caption" color="neutral" className="capitalize">
+                        {selected.status.replace(/_/g, " ")}
+                      </Chip>
+                    </div>
+                    <h2 id="shared-finding-title" className="m-0 text-title-3-semibold text-text-primary break-words">
+                      {sanitizeFindingText(selected.title)}
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 rounded-xl border border-separator-border bg-background-secondary-default/55 p-3.5 sm:grid-cols-2">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-caption-1-medium text-text-tertiary">Analysis layer</span>
+                      <span className="text-body-2-medium text-text-primary">
+                        {detectionCategoryLabel(selected.engine, selected.vuln_family)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-caption-1-medium text-text-tertiary">Rule identifier</span>
+                      <span className="font-mono text-caption-1-medium text-text-primary break-all">
+                        {sanitizeRuleId(selected.rule_id) || "Standard security check"}
+                      </span>
+                    </div>
+                    {selected.file_path && (
+                      <div className="flex flex-col gap-0.5 sm:col-span-2">
+                        <span className="text-caption-1-medium text-text-tertiary">Source location</span>
+                        {blobHref ? (
+                          <a
+                            href={blobHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex w-fit items-center gap-1.5 font-mono text-body-2-medium text-accent-500 hover:underline break-all"
+                          >
+                            <span>
+                              {selected.file_path}
+                              {selected.line_start ? `:${selected.line_start}` : ""}
+                            </span>
+                            <RiExternalLinkLine className="size-3.5 shrink-0" aria-hidden />
+                          </a>
+                        ) : (
+                          <code className="font-mono text-body-2-medium text-text-primary break-all">
+                            {selected.file_path}
+                            {selected.line_start ? `:${selected.line_start}` : ""}
+                          </code>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {selected.message ? (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-caption-1-semibold tracking-wider text-text-tertiary uppercase">
+                        Summary &amp; context
+                      </span>
+                      <p className="m-0 rounded-xl border border-separator-border bg-background-secondary-default/35 p-3.5 text-body-2-regular leading-relaxed text-text-primary">
+                        {sanitizeFindingText(selected.message)}
+                      </p>
+                    </div>
                   ) : null}
-                  {selected.message ? <p>{sanitizeFindingText(selected.message)}</p> : null}
-                  {selected.snippet ? <pre className="finding-snippet">{selected.snippet}</pre> : null}
+
+                  {selected.snippet ? (
+                    <div className="overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default/45">
+                      <div className="flex items-center justify-between border-b border-separator-border px-3.5 py-2 text-caption-1-medium text-text-secondary">
+                        <span className="inline-flex items-center gap-1.5">
+                          <RiCodeSSlashLine className="size-3.5" aria-hidden />
+                          Code context
+                        </span>
+                        {selected.line_start ? (
+                          <span className="font-mono text-text-tertiary">Line {selected.line_start}</span>
+                        ) : null}
+                      </div>
+                      <pre className="m-0 overflow-x-auto bg-background-primary-default p-3.5 font-mono text-caption-1-regular leading-relaxed text-text-primary whitespace-pre-wrap">
+                        {selected.snippet}
+                      </pre>
+                    </div>
+                  ) : null}
+
                   {selected.ai_verdict ? (
-                    <p>
-                      <b>AI:</b> {selected.ai_verdict}
-                      {selected.ai_rationale ? ` — ${selected.ai_rationale}` : ""}
-                    </p>
+                    <div className="flex items-start gap-2.5 rounded-xl border border-separator-border bg-status-purple-background/40 p-3.5">
+                      <RiSparklingLine className="mt-0.5 size-4 shrink-0 text-status-purple-text" aria-hidden />
+                      <div className="min-w-0">
+                        <span className="block text-body-2-semibold text-text-primary">
+                          AI Assessment: {selected.ai_verdict}
+                        </span>
+                        {selected.ai_rationale && (
+                          <p className="m-0 mt-1 text-caption-1-regular leading-relaxed text-text-secondary">
+                            {sanitizeFindingText(selected.ai_rationale)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   ) : null}
-                  <p className="muted small">Read-only shared view — sign in to change status or suppress.</p>
+
+                  <p className="m-0 text-caption-1-regular text-text-tertiary">
+                    Read-only shared view — sign in to change status or suppress.
+                  </p>
                 </div>
               </aside>
             </div>,

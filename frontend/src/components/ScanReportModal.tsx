@@ -1,16 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import {
+  RiAlarmWarningLine,
+  RiArrowDownSLine,
+  RiArrowLeftSLine,
+  RiArrowRightSLine,
+  RiBugLine,
+  RiCheckLine,
+  RiCloseLine,
+  RiCodeSSlashLine,
+  RiDownloadLine,
+  RiExternalLinkLine,
+  RiFileCopyLine,
+  RiGitBranchLine,
+  RiGitCommitLine,
+  RiGitPullRequestLine,
+  RiPulseLine,
+  RiRadarLine,
+  RiShareLine,
+  RiShieldCheckLine,
+  RiSparklingLine,
+} from "@remixicon/react";
+import { cx } from "@/utils/cx";
+import { BuiButton } from "./boardui/Button";
+import { Chip, Counter, StatusDot, type ChipColor } from "./boardui/Chip";
+import { BuiPageHeader, BuiStatRow, type BuiStatItem } from "./boardui/MarketingWidgets";
 import { LoadingMark } from "./LoadingMark";
 import { MarkdownReport } from "./MarkdownReport";
 import { OrbitLoader } from "./OrbitLoader";
-import {
-  DeduplicationCalloutBanner,
-  Phase6AFindingBadges,
-} from "./scan/Phase6AFindingBadges";
+import { DeduplicationCalloutBanner, Phase6AFindingBadges } from "./scan/Phase6AFindingBadges";
 import {
   FindingsToolbar,
-  type SortOption,
   type GroupByOption,
+  type SortOption,
   type ThreatFilter,
 } from "./scan/FindingsToolbar";
 import { RiskMatrixCard, computeFindingRiskCell, type RiskCellCoord } from "./scan/RiskMatrixCard";
@@ -28,7 +50,6 @@ import { exportScanReport, sortFindingsByRisk, type ExportFormat } from "../lib/
 import { formatScanDuration, scanTriggerLabel, shortCommit } from "../lib/scanDisplay";
 import { scanProgressLabel } from "../lib/scanProgress";
 import type { Finding, Scan, ScanComplianceResponse } from "../lib/workspace";
-
 
 type Props = {
   scan: Scan;
@@ -52,45 +73,30 @@ const EXPORT_OPTIONS: { value: ExportFormat; label: string }[] = [
   { value: "sarif", label: "SARIF (.sarif)" },
 ];
 
-function IconExport() {
-  return (
-    <svg className="report-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        d="M12 3v10m0 0l3.5-3.5M12 13L8.5 9.5M5 15v3a2 2 0 002 2h10a2 2 0 002-2v-3"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+const SEV_META: Array<{ key: string; label: string; color: ChipColor; barClass: string }> = [
+  { key: "critical", label: "Critical", color: "rose", barClass: "bg-rose-500" },
+  { key: "high", label: "High", color: "orange", barClass: "bg-orange-500" },
+  { key: "medium", label: "Medium", color: "yellow", barClass: "bg-amber-500" },
+  { key: "low", label: "Low", color: "blue", barClass: "bg-sky-500" },
+  { key: "info", label: "Info", color: "neutral", barClass: "bg-neutral-400" },
+];
+
+function severityChipColor(sev?: string | null): ChipColor {
+  const s = (sev || "").toLowerCase();
+  if (s === "critical") return "rose";
+  if (s === "high") return "orange";
+  if (s === "medium") return "yellow";
+  if (s === "low") return "blue";
+  return "neutral";
 }
 
-function IconBack() {
-  return (
-    <svg className="finding-back-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        d="M15 6l-6 6 6 6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function IconShare() {
-  return (
-    <svg className="report-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="18" cy="5" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
-      <circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
-      <circle cx="18" cy="19" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
-      <path d="M8.4 10.8l7.2-4.6M8.4 13.2l7.2 4.6" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-    </svg>
-  );
+function scanStatusTone(status: string): "green" | "yellow" | "indigo" | "rose" | "neutral" {
+  const s = status.toLowerCase();
+  if (s === "completed" || s === "succeeded") return "green";
+  if (s === "running" || s === "queued") return "yellow";
+  if (s === "failed") return "rose";
+  if (s === "cancelled") return "neutral";
+  return "indigo";
 }
 
 function shareCaption(scan: Scan, projectName?: string) {
@@ -99,23 +105,20 @@ function shareCaption(scan: Scan, projectName?: string) {
   return version ? `${name} · ${version}` : name;
 }
 
-function CommitLink({
-  short,
-  sha,
-  repo,
-}: {
-  short: string;
-  sha?: string | null;
-  repo?: string | null;
-}) {
-  const display = shortCommit(short, sha) || short.slice(0, 7);
-  const href = githubCommitUrl(repo, sha || short);
-  if (!href) return <code title={sha || undefined}>{display}</code>;
-  return (
-    <a className="scan-git-link" href={href} target="_blank" rel="noreferrer" title={`Open ${display} on GitHub`}>
-      <code>{display}</code>
-    </a>
-  );
+function extractAiPreview(md: string): string {
+  const lines = md
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^[-*]\s+/, "")
+        .replace(/\*\*(.*?)\*\*/g, "$1")
+        .replace(/__(.*?)__/g, "$1")
+        .replace(/`([^`]*)`/g, "$1")
+        .trim(),
+    )
+    .filter((line) => line && !line.startsWith("```") && !line.startsWith("|"));
+  return lines.slice(0, 3).join(" ").slice(0, 240);
 }
 
 function toPhase6AFinding(f: Finding, scanProjectId: string): ScanFindingPhase6A {
@@ -180,10 +183,11 @@ export function ScanReportModal({
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [diffCopied, setDiffCopied] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportPos, setExportPos] = useState<{ top: number; left: number } | null>(null);
   const [selected, setSelected] = useState<Finding | null>(null);
-  const [activeTab, setActiveTab] = useState<"findings" | "sbom" | "compliance">("findings");
+  const [activeTab, setActiveTab] = useState<"findings" | "ai" | "sbom" | "compliance">("findings");
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("risk_desc");
   const [groupBy, setGroupBy] = useState<GroupByOption>("none");
@@ -203,8 +207,36 @@ export function ScanReportModal({
   } | null>(null);
   const [fixPlanBusy, setFixPlanBusy] = useState(false);
 
+  const exportWrapRef = useRef<HTMLDivElement>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const liveLogRef = useRef<HTMLDivElement>(null);
+
+  const scanning = scan.status === "queued" || scan.status === "running";
+  const progressPct = Math.max(0, Math.min(100, Number(scan.progress?.percent ?? (scanning ? 2 : 100))));
+  const progressLabel = scanProgressLabel(scan.progress, scan.status);
+  const liveLogs = scan.progress?.logs || [];
+  const findingsSoFar = scan.progress?.findings_so_far ?? 0;
+
+  const aiReport = scan.summary?.ai_report?.trim()
+    ? sanitizeFindingText(scan.summary.ai_report.trim())
+    : null;
+
   useEffect(() => {
-    if (activeTab !== "compliance" || (scan.status !== "completed" && scan.status !== "succeeded" && scan.status !== "failed") || !scan.project_id || !scan.id) return;
+    if (activeTab === "ai" && !aiReport) {
+      setActiveTab("findings");
+    }
+  }, [activeTab, aiReport]);
+
+  useEffect(() => {
+    if (
+      activeTab !== "compliance" ||
+      (scan.status !== "completed" && scan.status !== "succeeded" && scan.status !== "failed") ||
+      !scan.project_id ||
+      !scan.id
+    ) {
+      return;
+    }
     let cancelled = false;
     setComplianceLoading(true);
     setComplianceError(null);
@@ -223,12 +255,27 @@ export function ScanReportModal({
     };
   }, [activeTab, scan.status, scan.project_id, scan.id]);
 
-  const exportWrapRef = useRef<HTMLDivElement>(null);
-  const exportBtnRef = useRef<HTMLButtonElement>(null);
-  const exportMenuRef = useRef<HTMLDivElement>(null);
-  const liveLogRef = useRef<HTMLDivElement>(null);
-
   const sorted = useMemo(() => sortFindingsByRisk(findings), [findings]);
+
+  const severityCounts = useMemo(() => {
+    const counts: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+    for (const f of findings) {
+      const k = (f.severity || "info").toLowerCase();
+      counts[k] = (counts[k] || 0) + 1;
+    }
+    return counts;
+  }, [findings]);
+
+  const categoryCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const f of findings) {
+      const label = detectionCategoryLabel(f.engine, f.vuln_family);
+      map.set(label, (map.get(label) || 0) + 1);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4);
+  }, [findings]);
 
   const computedMaxRisk = useMemo(() => {
     const fromSummary = scan.risk_summary?.max_risk ?? scan.summary?.max_risk;
@@ -246,7 +293,7 @@ export function ScanReportModal({
       );
       return maxVal > 0 ? maxVal.toFixed(1) : "0.0";
     }
-    return "—";
+    return "0.0";
   }, [scan.risk_summary, scan.summary, findings]);
 
   const filteredAndSortedFindings = useMemo(() => {
@@ -317,9 +364,9 @@ export function ScanReportModal({
         case "epss_desc":
           return (b.epss_score || 0) - (a.epss_score || 0);
         case "title_asc":
-          return a.title.localeCompare(b.title);
+          return sanitizeFindingText(a.title).localeCompare(sanitizeFindingText(b.title));
         case "title_desc":
-          return b.title.localeCompare(a.title);
+          return sanitizeFindingText(b.title).localeCompare(sanitizeFindingText(a.title));
         case "engine_asc":
           return detectionCategoryLabel(a.engine, a.vuln_family).localeCompare(
             detectionCategoryLabel(b.engine, b.vuln_family),
@@ -459,66 +506,6 @@ export function ScanReportModal({
     }));
   };
 
-  const renderFindingRow = (f: Finding) => (
-    <li key={f.id}>
-      <button
-        type="button"
-        className="finding-row-btn"
-        onClick={() => {
-          setSelected(f);
-          setFixPlan(null);
-        }}
-      >
-        <span className={`badge ${f.severity}`}>{f.severity}</span>
-        <span className="finding-row-main">
-          <b>{sanitizeFindingText(f.title)}</b>
-          <span className="muted small">
-            {detectionCategoryLabel(f.engine, f.vuln_family)}
-            {f.file_path
-              ? ` · ${f.file_path}${f.line_start ? `:${f.line_start}` : ""}`
-              : ""}
-            {f.ai_verdict ? ` · AI ${f.ai_verdict}` : ""}
-          </span>
-          <Phase6AFindingBadges
-            finding={toPhase6AFinding(f, scan.project_id)}
-          />
-        </span>
-        <span className="finding-row-status">
-          {f.status.replace(/_/g, " ")}
-        </span>
-        <span
-          className="finding-row-risk"
-          title={`Risk Score: ${f.risk_score.toFixed(1)} | Effective Priority Score: ${(f.effective_priority_score ?? f.risk_score).toFixed(1)}`}
-        >
-          {(f.effective_priority_score ?? f.risk_score).toFixed(1)}
-        </span>
-        <span className="finding-row-chevron" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path
-              d="M9 6l6 6-6 6"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </span>
-      </button>
-    </li>
-  );
-
-  const caption = shareCaption(scan, projectName);
-  const scanning = scan.status === "queued" || scan.status === "running";
-  const progressPct = Math.max(0, Math.min(100, Number(scan.progress?.percent ?? (scanning ? 2 : 100))));
-  const progressLabel = scanProgressLabel(scan.progress, scan.status);
-  const liveLogs = scan.progress?.logs || [];
-  const findingsSoFar = scan.progress?.findings_so_far ?? 0;
-
-  const aiReport = scan.summary?.ai_report?.trim()
-    ? sanitizeFindingText(scan.summary.ai_report.trim())
-    : null;
-
   useEffect(() => {
     const el = liveLogRef.current;
     if (!el) return;
@@ -552,7 +539,7 @@ export function ScanReportModal({
       const btn = exportBtnRef.current;
       if (!btn || !exportOpen) return;
       const r = btn.getBoundingClientRect();
-      const width = 208;
+      const width = 212;
       const left = Math.min(Math.max(8, r.right - width), window.innerWidth - width - 8);
       setExportPos({ top: r.bottom + 6, left });
     }
@@ -575,7 +562,7 @@ export function ScanReportModal({
       const btn = exportBtnRef.current;
       if (btn) {
         const r = btn.getBoundingClientRect();
-        const width = 208;
+        const width = 212;
         const left = Math.min(Math.max(8, r.right - width), window.innerWidth - width - 8);
         setExportPos({ top: r.bottom + 6, left });
       }
@@ -617,136 +604,318 @@ export function ScanReportModal({
     }
   }
 
+  const caption = shareCaption(scan, projectName);
+  const resolvedProjectName = projectName || scan.project_name || "Scan report";
+  const commitDisplay = shortCommit(scan.commit_short, scan.commit_sha);
+  const commitHref = commitDisplay ? githubCommitUrl(githubRepoFullName, scan.commit_sha || commitDisplay) : null;
   const blobHref = selected
     ? githubBlobUrl(githubRepoFullName, scan.commit_sha || scan.commit_short, selected.file_path, selected.line_start)
     : null;
 
-  const commitDisplay = shortCommit(scan.commit_short, scan.commit_sha);
+  const critHighCount = (severityCounts.critical || 0) + (severityCounts.high || 0);
+  const openCount = findings.filter((f) => f.status === "open").length;
+  const kevCount = findings.filter((f) => f.is_kev).length;
+  const totalForBar = Math.max(1, findings.length);
+  const aiPreview = aiReport ? extractAiPreview(aiReport) : "";
 
-  const reportBody = (
-    <>
-      <div className="report-chrome modal-body-pad">
-        <div className="report-topbar">
-          <button type="button" className="report-back-btn" onClick={onClose}>
-            <IconBack />
-            <span>{variant === "page" ? "Back to scans" : "Close"}</span>
-          </button>
-          <div className="report-top-actions">
-            <div className="report-export-menu" ref={exportWrapRef}>
-              <button
+  const kpiItems: BuiStatItem[] = [
+    {
+      label: "Total findings",
+      value: scanning ? findingsSoFar : findingsLoading ? scan.summary?.findings_count ?? "…" : sorted.length,
+      icon: RiBugLine,
+      delta: scanning
+        ? "In progress"
+        : findingsLoading
+          ? "Loading"
+          : sorted.length === 0
+            ? "Clean pass"
+            : `${openCount} open`,
+      deltaColor: scanning ? "yellow" : sorted.length === 0 ? "lime" : "blue",
+      subtitle: scan.target,
+    },
+    {
+      label: "Critical & high",
+      value: scanning ? "—" : critHighCount,
+      icon: RiAlarmWarningLine,
+      delta: scanning
+        ? "Evaluating"
+        : kevCount > 0
+          ? `${kevCount} KEV exploit${kevCount > 1 ? "s" : ""}`
+          : critHighCount > 0
+            ? "Action needed"
+            : "Clear",
+      deltaColor: scanning ? "neutral" : kevCount > 0 || critHighCount > 0 ? "rose" : "lime",
+      subtitle: scan.summary?.policy_failed ? `Policy failed ≥ ${scan.summary.fail_severity}` : "Priority exposure",
+    },
+    {
+      label: "Peak risk score",
+      value: scanning ? "—" : computedMaxRisk,
+      icon: RiPulseLine,
+      delta: scan.status,
+      deltaColor: scan.status === "completed" ? "purple" : scan.status === "failed" ? "rose" : "neutral",
+      subtitle: scanTriggerLabel(scan),
+    },
+    {
+      label: scanning ? "Live progress" : "Telemetry & AI",
+      value: scanning ? `${progressPct}%` : formatScanDuration(scan),
+      icon: RiRadarLine,
+      delta: scanning ? "Active" : aiReport ? "AI summary" : "Deterministic",
+      deltaColor: scanning ? "yellow" : aiReport ? "blue" : "neutral",
+      subtitle: scanning
+        ? progressLabel || "Running"
+        : scan.raw_findings_count && scan.raw_findings_count > sorted.length
+          ? `${scan.raw_findings_count - sorted.length} duplicates merged`
+          : commitDisplay
+            ? `commit ${commitDisplay}`
+            : undefined,
+    },
+  ];
+
+  const renderFindingTable = (rows: Finding[]) => (
+    <div className="w-full overflow-x-auto">
+      <table className="bui-table">
+        <thead>
+          <tr>
+            <th className="w-[100px]">Severity</th>
+            <th>Finding</th>
+            <th className="hidden md:table-cell">Layer</th>
+            <th className="hidden sm:table-cell">Status</th>
+            <th className="text-right">Risk</th>
+            <th className="text-right w-[84px]">Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((f) => {
+            const layerLabel = detectionCategoryLabel(f.engine, f.vuln_family);
+            const effScore = f.risk_score.toFixed(1);
+            const pScoreVal = f.effective_priority_score && f.effective_priority_score > 0 ? f.effective_priority_score.toFixed(1) : null;
+            return (
+              <tr
+                key={f.id}
+                onClick={() => {
+                  setSelected(f);
+                  setFixPlan(null);
+                  setDiffCopied(false);
+                }}
+                className="cursor-pointer transition-colors hover:bg-background-secondary-default/70"
+              >
+                <td className="align-top pt-3">
+                  <Chip variant="bold" color={severityChipColor(f.severity)} className="capitalize">
+                    {f.severity}
+                  </Chip>
+                </td>
+                <td className="min-w-0">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="line-clamp-2 text-body-medium text-text-primary">
+                      {sanitizeFindingText(f.title)}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption-1-regular text-text-tertiary">
+                      <span className="md:hidden">{layerLabel}</span>
+                      {f.file_path && (
+                        <code className="font-mono text-text-secondary">
+                          {f.file_path}
+                          {f.line_start ? `:${f.line_start}` : ""}
+                        </code>
+                      )}
+                      {f.ai_verdict && (
+                        <span className="text-status-purple-text">· AI {f.ai_verdict}</span>
+                      )}
+                    </div>
+                    <Phase6AFindingBadges finding={toPhase6AFinding(f, scan.project_id)} />
+                  </div>
+                </td>
+                <td className="hidden whitespace-nowrap text-caption-1-medium text-text-secondary md:table-cell">
+                  {layerLabel}
+                </td>
+                <td className="hidden sm:table-cell">
+                  <Chip variant="caption" color={f.status === "open" ? "neutral" : f.status === "fixed" ? "lime" : "blue"} className="capitalize">
+                    {f.status.replace(/_/g, " ")}
+                  </Chip>
+                </td>
+                <td
+                  className="text-right tabular-nums text-body-medium text-text-primary"
+                  title={pScoreVal ? `Risk Score: ${effScore} | Priority Score: ${pScoreVal}/10` : `Risk Score: ${effScore}`}
+                >
+                  {effScore}
+                </td>
+                <td className="text-right">
+                  <BuiButton
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    trailingIcon={RiArrowRightSLine}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelected(f);
+                      setFixPlan(null);
+                      setDiffCopied(false);
+                    }}
+                  >
+                    Inspect
+                  </BuiButton>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  const reportContent = (
+    <div className="flex w-full flex-col gap-3.5">
+      <BuiPageHeader
+        breadcrumbs={
+          variant === "page"
+            ? [
+                { label: "Projects", to: "/user/projects" },
+                { label: resolvedProjectName, to: `/user/projects/${scan.project_id}` },
+                { label: commitDisplay || "Scan report" },
+              ]
+            : undefined
+        }
+        title={
+          <span className="inline-flex flex-wrap items-center gap-2.5">
+            {variant === "modal" && (
+              <BuiButton
                 type="button"
+                variant="secondary"
+                size="small"
+                leadingIcon={RiArrowLeftSLine}
+                onClick={onClose}
+              >
+                Close
+              </BuiButton>
+            )}
+            <span id="scan-report-title">{resolvedProjectName}</span>
+            <StatusDot tone={scanStatusTone(scan.status)} label={scan.status.toLowerCase()} />
+            {scan.summary?.policy_failed && (
+              <Chip variant="bold" color="rose">
+                Policy failed ≥ {scan.summary.fail_severity}
+              </Chip>
+            )}
+          </span>
+        }
+        subtitle={
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>{scan.target}</span>
+            <span>· {scanTriggerLabel(scan)}</span>
+            {commitDisplay && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <RiGitCommitLine className="size-3.5 text-text-tertiary" aria-hidden />
+                  {commitHref ? (
+                    <a className="font-mono text-accent-500 hover:underline" href={commitHref} target="_blank" rel="noreferrer">
+                      {commitDisplay}
+                    </a>
+                  ) : (
+                    <code className="font-mono">{commitDisplay}</code>
+                  )}
+                </span>
+              </>
+            )}
+            {scan.commit_message && <span className="max-w-[52ch] truncate">— {scan.commit_message}</span>}
+            {scan.commit_author && <span className="text-text-tertiary">({scan.commit_author})</span>}
+          </span>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {variant === "page" && (
+              <BuiButton
+                type="button"
+                variant="secondary"
+                leadingIcon={RiArrowLeftSLine}
+                onClick={onClose}
+              >
+                Back to scans
+              </BuiButton>
+            )}
+            {scanning && onCancelScan && (
+              <BuiButton
+                type="button"
+                variant="danger"
+                disabled={cancelBusy || !!scan.cancel_requested}
+                onClick={onCancelScan}
+              >
+                {scan.cancel_requested || cancelBusy ? "Cancelling…" : "Cancel scan"}
+              </BuiButton>
+            )}
+            <div ref={exportWrapRef} className="relative">
+              <BuiButton
                 ref={exportBtnRef}
-                className="btn ghost report-action-btn"
+                type="button"
+                variant="secondary"
+                leadingIcon={RiDownloadLine}
+                trailingIcon={RiArrowDownSLine}
                 aria-haspopup="menu"
                 aria-expanded={exportOpen}
                 disabled={findingsLoading}
                 onClick={toggleExport}
               >
-                <IconExport />
                 Export
-                <span className="report-action-caret" aria-hidden>
-                  ▾
-                </span>
-              </button>
+              </BuiButton>
             </div>
-            <button type="button" className="btn ghost report-action-btn" onClick={() => void openShare()}>
-              <IconShare />
+            <BuiButton
+              type="button"
+              variant="primary"
+              leadingIcon={RiShareLine}
+              onClick={() => void openShare()}
+            >
               Share
-            </button>
+            </BuiButton>
           </div>
-        </div>
+        }
+      />
 
-        <header className="report-title-block">
-          <p className="modal-kicker">Report</p>
-          <h2 id="scan-report-title">{projectName || scan.project_name || "Scan report"}</h2>
-        </header>
+      {/* 4-Card KPI Strip matching BoardUI Dashboard & Shared Report */}
+      <BuiStatRow items={kpiItems} />
 
-        <div className="report-meta">
-          <div>
-            <span className="muted">Target</span>
-            <div>
-              <b>{scan.target}</b>
-            </div>
-            {scan.source ? <div className="muted small">{scanTriggerLabel(scan)}</div> : null}
-          </div>
-          <div>
-            <span className="muted">Git version</span>
-            <div>
-              {commitDisplay ? (
-                <>
-                  <CommitLink short={commitDisplay} sha={scan.commit_sha} repo={githubRepoFullName} />
-                  {scan.commit_message ? <span className="muted"> — {scan.commit_message}</span> : null}
-                </>
-              ) : (
-                <span className="muted">Not available</span>
-              )}
-            </div>
-            {scan.commit_author ? <div className="muted small">{scan.commit_author}</div> : null}
-          </div>
-          <div>
-            <span className="muted">Risk</span>
-            {scanning ? (
-              <div className="report-meta-scanning-risk" title="Assessing risk and counting findings…">
-                <OrbitLoader size="sm" />
-                <span className="report-meta-scanning-label">
-                  {findingsSoFar > 0 ? `${findingsSoFar} finding${findingsSoFar === 1 ? "" : "s"} so far` : "Assessing…"}
-                </span>
-              </div>
-            ) : (
-              <>
-                <div>
-                  <b>{computedMaxRisk}</b>
-                  <span className="muted">
-                    {" "}
-                    ·{" "}
-                    {findingsLoading
-                      ? `${scan.summary?.findings_count ?? (findings.length > 0 ? findings.length : "…")} findings`
-                      : `${sorted.length} findings`}
-                  </span>
-                </div>
-                {scan.summary?.policy_failed ? (
-                  <div className="muted small">Policy failed (≥ {scan.summary.fail_severity})</div>
-                ) : null}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-
+      {/* Live Scanning Progress & Telemetry Console */}
       {scanning ? (
-        <section className="scan-live modal-body-pad" aria-live="polite" aria-busy="true">
-          <div className="scan-live-head">
-            <div>
-              <p className="modal-kicker">Scanning</p>
-              <h3 className="scan-live-title">{progressLabel || "Working…"}</h3>
-              <p className="muted small">
-                {formatScanDuration(scan)}
-                {findingsSoFar > 0 ? ` · ${findingsSoFar} finding${findingsSoFar === 1 ? "" : "s"} so far` : ""}
-              </p>
+        <section
+          aria-live="polite"
+          aria-busy="true"
+          className="flex flex-col gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <OrbitLoader size="sm" />
+              <div>
+                <h2 className="m-0 text-body-semibold text-text-primary">{progressLabel || "Scanning repository…"}</h2>
+                <p className="m-0 text-caption-1-regular text-text-secondary">
+                  {formatScanDuration(scan)}
+                  {findingsSoFar > 0 ? ` · ${findingsSoFar} finding${findingsSoFar === 1 ? "" : "s"} identified so far` : ""}
+                </p>
+              </div>
             </div>
-            {onCancelScan ? (
-              <button
-                type="button"
-                className="btn ghost report-tool-btn"
-                disabled={cancelBusy || !!scan.cancel_requested}
-                onClick={onCancelScan}
-              >
-                {scan.cancel_requested || cancelBusy ? "Cancelling…" : "Cancel scan"}
-              </button>
-            ) : null}
+            <span className="font-mono text-title-3-semibold text-text-primary tabular-nums">{progressPct}%</span>
           </div>
-          <div className="scan-live-bar" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
-            <div className="scan-live-bar-fill" style={{ width: `${progressPct}%` }} />
+
+          <div
+            role="progressbar"
+            aria-valuenow={progressPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-2 w-full overflow-hidden rounded-full bg-background-tertiary-default"
+          >
+            <div
+              className="h-full rounded-full bg-accent-500 transition-[width] duration-300 ease-out"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
-          <div className="scan-live-pct muted small">{progressPct}%</div>
-          <div className="scan-live-log" ref={liveLogRef}>
+
+          <div
+            ref={liveLogRef}
+            className="max-h-56 overflow-y-auto rounded-lg border border-separator-border bg-background-primary-default p-3 font-mono text-caption-1-regular text-text-secondary"
+          >
             {!liveLogs.length ? (
-              <p className="muted small">Waiting for scanner output…</p>
+              <p className="m-0 text-text-tertiary">Waiting for scanner telemetry…</p>
             ) : (
-              <ul>
+              <ul className="m-0 flex list-none flex-col gap-1 p-0">
                 {liveLogs.map((row, i) => (
-                  <li key={`${row.t || "log"}-${i}`}>
-                    <span className="scan-live-log-msg">{sanitizeProgressLog(row.msg)}</span>
+                  <li key={`${row.t || "log"}-${i}`} className="leading-relaxed">
+                    {sanitizeProgressLog(row.msg)}
                   </li>
                 ))}
               </ul>
@@ -755,112 +924,135 @@ export function ScanReportModal({
         </section>
       ) : null}
 
-      {aiReport && !scanning ? (
-        <div className="report-ai modal-body-pad">
-          <h3 className="report-section-title">AI final report</h3>
-          <MarkdownReport source={aiReport} className="ai-report-body" />
-        </div>
-      ) : null}
-
-      <div className="report-findings modal-body-pad">
-        {/* Tab switcher: Findings vs SBOM vs Compliance */}
-        <div
-          role="tablist"
-          aria-label="Scan report views"
-          className="inline-flex flex-wrap items-center gap-1 rounded-2lg bg-background-secondary-default p-1 mb-4"
-        >
+      {/* Main Segmented Workspace Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border">
+        <div role="tablist" aria-label="Scan report sections" className="flex flex-wrap items-center gap-5">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "findings"}
-            className={`px-3.5 py-1.5 rounded-lg text-body-medium transition-all cursor-pointer border-0 ${
-              activeTab === "findings"
-                ? "bg-background-primary-default text-text-primary shadow-card"
-                : "bg-transparent text-text-secondary hover:text-text-primary"
-            }`}
             onClick={() => setActiveTab("findings")}
+            className={cx(
+              "-mb-px inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 bg-transparent py-2.5 text-body-medium outline-none transition-colors",
+              activeTab === "findings"
+                ? "border-accent-500 text-text-primary"
+                : "border-transparent text-text-secondary hover:text-text-primary",
+            )}
           >
-            Findings ({findings.length})
+            <RiBugLine className="size-4 text-text-tertiary" aria-hidden />
+            <span>Findings</span>
+            <Counter color={activeTab === "findings" ? "primary" : "neutral"}>{findings.length}</Counter>
           </button>
+
+          {aiReport ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "ai"}
+              onClick={() => setActiveTab("ai")}
+              className={cx(
+                "-mb-px inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 bg-transparent py-2.5 text-body-medium outline-none transition-colors",
+                activeTab === "ai"
+                  ? "border-accent-500 text-text-primary"
+                  : "border-transparent text-text-secondary hover:text-text-primary",
+              )}
+            >
+              <RiSparklingLine className="size-4 text-accent-500" aria-hidden />
+              <span>AI Summary</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "sbom"}
-            className={`px-3.5 py-1.5 rounded-lg text-body-medium transition-all cursor-pointer border-0 ${
-              activeTab === "sbom"
-                ? "bg-background-primary-default text-text-primary shadow-card"
-                : "bg-transparent text-text-secondary hover:text-text-primary"
-            }`}
             onClick={() => setActiveTab("sbom")}
+            className={cx(
+              "-mb-px inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 bg-transparent py-2.5 text-body-medium outline-none transition-colors",
+              activeTab === "sbom"
+                ? "border-accent-500 text-text-primary"
+                : "border-transparent text-text-secondary hover:text-text-primary",
+            )}
           >
-            SBOM &amp; Licenses
+            <RiGitBranchLine className="size-4 text-text-tertiary" aria-hidden />
+            <span>SBOM &amp; Licenses</span>
           </button>
+
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "compliance"}
-            className={`px-3.5 py-1.5 rounded-lg text-body-medium transition-all cursor-pointer border-0 ${
-              activeTab === "compliance"
-                ? "bg-background-primary-default text-text-primary shadow-card"
-                : "bg-transparent text-text-secondary hover:text-text-primary"
-            }`}
             onClick={() => setActiveTab("compliance")}
+            className={cx(
+              "-mb-px inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 bg-transparent py-2.5 text-body-medium outline-none transition-colors",
+              activeTab === "compliance"
+                ? "border-accent-500 text-text-primary"
+                : "border-transparent text-text-secondary hover:text-text-primary",
+            )}
           >
-            Compliance &amp; SLA
+            <RiShieldCheckLine className="size-4 text-text-tertiary" aria-hidden />
+            <span>Compliance &amp; SLA</span>
           </button>
         </div>
+      </div>
 
-        {activeTab === "compliance" ? (
-          <section className="scan-report-section">
-            {complianceLoading ? (
-              <div className="report-findings-loading">
-                <LoadingMark label="Evaluating OWASP Top 10, SOC 2 Type II & ISO 27001 controls…" />
+      {/* Tab Content */}
+      {activeTab === "ai" && aiReport ? (
+        <section className="flex flex-col gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex size-8 items-center justify-center rounded-lg border border-separator-border bg-stat-card-icon-background text-accent-500 shadow-xs">
+                <RiSparklingLine className="size-4" aria-hidden />
+              </span>
+              <div>
+                <h2 className="m-0 text-body-semibold text-text-primary">AI Executive Security Report</h2>
+                <span className="text-caption-1-regular text-text-tertiary">
+                  Prioritized risk narrative and remediation guidance
+                </span>
               </div>
-            ) : complianceError || !compliance ? (
-              <p className="muted small">{complianceError || "Compliance posture unavailable."}</p>
-            ) : (
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-background-secondary-default p-4">
-                  <div>
-                    <h4 className="m-0 text-title-3-medium text-text-primary">
-                      Overall Readiness: {compliance.overall_readiness_score}% · {compliance.overall_verdict}
-                    </h4>
-                    <span className="text-caption-1-regular text-text-secondary">
-                      Overdue SLA: {compliance.total_overdue_sla} · Pending Suppressions: {compliance.pending_suppressions_count} · SBOM Verified:{" "}
-                      {compliance.sbom_verified ? "Yes" : "No"}
-                    </span>
-                  </div>
-                  <a
-                    className="btn primary btn-sm"
-                    href={`/workspace/projects/${scan.project_id}/scans/${scan.id}/compliance/export`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Download Audit Certificate (.html / Print PDF)
-                  </a>
+            </div>
+            <Chip variant="caption" color="purple">
+              VERITAS AI
+            </Chip>
+          </div>
+          <div className="rounded-xl border border-separator-border bg-background-primary-default p-4 sm:p-5">
+            <MarkdownReport source={aiReport} className="md-report max-w-none" />
+          </div>
+        </section>
+      ) : activeTab === "compliance" ? (
+        <section className="flex flex-col gap-3.5">
+          {complianceLoading ? (
+            <div className="rounded-xl border border-separator-border bg-background-secondary-default p-10">
+              <LoadingMark label="Evaluating OWASP Top 10, SOC 2 Type II & ISO 27001 controls…" />
+            </div>
+          ) : complianceError || !compliance ? (
+            <div className="rounded-xl border border-separator-border bg-background-secondary-default p-6 text-body-2-regular text-text-secondary">
+              {complianceError || "Compliance posture unavailable for this scan."}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-4">
+                <div>
+                  <h3 className="m-0 text-headline-semibold text-text-primary">
+                    Overall Readiness: {compliance.overall_readiness_score}% · {compliance.overall_verdict}
+                  </h3>
+                  <span className="text-caption-1-regular text-text-secondary">
+                    Overdue SLA: {compliance.total_overdue_sla} · Pending Suppressions: {compliance.pending_suppressions_count} · SBOM Verified:{" "}
+                    {compliance.sbom_verified ? "Yes" : "No"}
+                  </span>
                 </div>
+                <a
+                  href={`/workspace/projects/${scan.project_id}/scans/${scan.id}/compliance/export`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-button-primary px-3 text-body-2-medium text-text-white no-underline shadow-xs"
+                >
+                  <RiDownloadLine className="size-4" aria-hidden />
+                  Audit Certificate (.html / PDF)
+                </a>
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(
-                    [
-                      compliance.frameworks.owasp_top_10,
-                      compliance.frameworks.soc2,
-                      compliance.frameworks.iso27001,
-                    ] as const
-                  ).map((fw) => (
-                    <div
-                      key={fw.name}
-                      className="rounded-2xl bg-background-secondary-default p-4 flex flex-col justify-between gap-2 border-t-2 border-accent-500"
-                    >
-                      <div className="text-body-medium text-text-secondary">{fw.name}</div>
-                      <div className="text-title-1-medium text-text-primary tabular-nums">{fw.readiness_score}%</div>
-                      <div className="text-caption-1-regular text-text-tertiary">
-                        Pass: {fw.pass_count} · Warn: {fw.warn_count} · Fail: {fw.fail_count}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {(
                   [
                     compliance.frameworks.owasp_top_10,
@@ -870,91 +1062,205 @@ export function ScanReportModal({
                 ).map((fw) => (
                   <div
                     key={fw.name}
-                    className="rounded-2xl border border-border-table bg-background-primary-default overflow-hidden"
+                    className="flex flex-col justify-between gap-1.5 rounded-xl border border-separator-border border-t-2 border-t-accent-500 bg-background-secondary-default p-3.5"
                   >
-                    <div className="px-4 py-2.5 bg-background-secondary-default text-text-primary border-b border-border-table text-body-semibold">
-                      {fw.name} ({fw.verdict})
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="bui-table">
-                        <thead>
-                          <tr>
-                            <th>Control</th>
-                            <th>Objective</th>
-                            <th>Status</th>
-                            <th>Open Findings</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {fw.controls.map((ctrl) => (
-                            <tr key={ctrl.control_id}>
-                              <td>
-                                <code>{ctrl.control_id}</code>
-                              </td>
-                              <td>
-                                <strong className="text-text-primary">{ctrl.title}</strong>
-                                <div className="text-caption-1-regular text-text-tertiary">{ctrl.description}</div>
-                              </td>
-                              <td>
-                                <span
-                                  className={`badge ${
-                                    ctrl.status === "pass"
-                                      ? "info"
-                                      : ctrl.status === "warn"
-                                        ? "medium"
-                                        : "critical"
-                                  }`}
-                                >
-                                  {ctrl.status.toUpperCase()}
-                                </span>
-                              </td>
-                              <td className="tabular-nums">{ctrl.finding_count}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div className="text-body-2-medium text-text-secondary">{fw.name}</div>
+                    <div className="text-title-1-semibold text-text-primary tabular-nums">{fw.readiness_score}%</div>
+                    <div className="text-caption-1-regular text-text-tertiary">
+                      Pass: {fw.pass_count} · Warn: {fw.warn_count} · Fail: {fw.fail_count}
                     </div>
                   </div>
                 ))}
               </div>
-            )}
-          </section>
-        ) : activeTab === "sbom" ? (
-          <ScanSbomTab projectId={scan.project_id} scanId={scan.id} />
-        ) : scanning ? null : findingsLoading ? (
 
-          <div className="report-findings-loading">
-            <LoadingMark
-              size="sm"
-              label={
-                scan.summary?.findings_count
-                  ? `Loading ${scan.summary.findings_count} findings…`
-                  : "Loading findings…"
-              }
+              {(
+                [
+                  compliance.frameworks.owasp_top_10,
+                  compliance.frameworks.soc2,
+                  compliance.frameworks.iso27001,
+                ] as const
+              ).map((fw) => (
+                <div
+                  key={fw.name}
+                  className="overflow-hidden rounded-xl border border-border-table bg-background-primary-default"
+                >
+                  <div className="flex items-center justify-between border-b border-separator-border bg-background-secondary-default/65 px-4 py-2.5 text-body-2-semibold text-text-primary">
+                    <span>{fw.name}</span>
+                    <Chip variant="caption" color={fw.verdict.toLowerCase().includes("pass") ? "lime" : "orange"}>
+                      {fw.verdict}
+                    </Chip>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="bui-table">
+                      <thead>
+                        <tr>
+                          <th>Control</th>
+                          <th>Objective</th>
+                          <th>Status</th>
+                          <th className="text-right">Open Findings</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {fw.controls.map((ctrl) => (
+                          <tr key={ctrl.control_id}>
+                            <td>
+                              <code className="font-mono text-caption-1-medium">{ctrl.control_id}</code>
+                            </td>
+                            <td>
+                              <strong className="text-text-primary">{ctrl.title}</strong>
+                              <div className="text-caption-1-regular text-text-tertiary">{ctrl.description}</div>
+                            </td>
+                            <td>
+                              <Chip
+                                variant="caption"
+                                color={ctrl.status === "pass" ? "lime" : ctrl.status === "warn" ? "yellow" : "rose"}
+                              >
+                                {ctrl.status.toUpperCase()}
+                              </Chip>
+                            </td>
+                            <td className="text-right tabular-nums">{ctrl.finding_count}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : activeTab === "sbom" ? (
+        <ScanSbomTab projectId={scan.project_id} scanId={scan.id} />
+      ) : scanning ? null : findingsLoading ? (
+        <div className="rounded-xl border border-separator-border bg-background-secondary-default p-12">
+          <LoadingMark
+            size="sm"
+            label={
+              scan.summary?.findings_count
+                ? `Loading ${scan.summary.findings_count} findings…`
+                : "Loading findings…"
+            }
+          />
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3.5">
+          {/* Phase 6A Correlation Banner */}
+          {(scan.raw_findings_count && scan.raw_findings_count > (scan.correlated_findings_count ?? findings.length)) ||
+          (scan.kev_findings_count ?? 0) > 0 ? (
+            <DeduplicationCalloutBanner
+              rawCount={scan.raw_findings_count || findings.length}
+              correlatedCount={scan.correlated_findings_count || findings.length}
+              kevCount={scan.kev_findings_count || 0}
             />
-          </div>
-        ) : (
-          <>
-            {/* Phase 6A Correlation Callout Banner */}
-            {(scan.raw_findings_count && scan.raw_findings_count > (scan.correlated_findings_count ?? findings.length)) ||
-            (scan.kev_findings_count ?? 0) > 0 ? (
-              <DeduplicationCalloutBanner
-                rawCount={scan.raw_findings_count || findings.length}
-                correlatedCount={scan.correlated_findings_count || findings.length}
-                kevCount={scan.kev_findings_count || 0}
-              />
-            ) : null}
+          ) : null}
 
-            {/* 5x5 Quantitative Risk Assessment Matrix */}
-            {!scanning && sorted.length > 0 ? (
-              <RiskMatrixCard
-                findings={sorted}
-                selectedCell={matrixCell}
-                onSelectCell={setMatrixCell}
-              />
-            ) : null}
+          {/* Side-by-side Bento Intelligence Row: Breakdown + AI Preview (Left) | Compact 5x5 Risk Matrix (Right) */}
+          {sorted.length > 0 ? (
+            <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
+              <section className="flex flex-col justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5 xl:col-span-7">
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border pb-2">
+                    <div>
+                      <h3 className="m-0 text-body-semibold text-text-primary">Severity &amp; layer distribution</h3>
+                      <span className="text-caption-1-regular text-text-tertiary">
+                        Click a severity tier below to filter the findings table
+                      </span>
+                    </div>
+                    {severityFilter !== "all" && (
+                      <BuiButton type="button" variant="ghost" size="xs" onClick={() => setSeverityFilter("all")}>
+                        Clear severity ({severityFilter})
+                      </BuiButton>
+                    )}
+                  </div>
 
-            {/* Findings Toolbar: Search, Sort By, Group By, Severity & Threat Filtering */}
+                  {/* Proportional stacked bar */}
+                  <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-background-tertiary-default">
+                    {SEV_META.map((s) => {
+                      const count = severityCounts[s.key] || 0;
+                      if (!count) return null;
+                      return (
+                        <div
+                          key={s.key}
+                          className={cx("h-full transition-all", s.barClass)}
+                          style={{ width: `${Math.max(3, (count / totalForBar) * 100)}%` }}
+                          title={`${s.label}: ${count}`}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  {/* Interactive severity filter chips */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {SEV_META.map((s) => {
+                      const count = severityCounts[s.key] || 0;
+                      const active = severityFilter === s.key;
+                      return (
+                        <button
+                          key={s.key}
+                          type="button"
+                          onClick={() => setSeverityFilter(active ? "all" : s.key)}
+                          className={cx(
+                            "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-caption-1-medium transition-all",
+                            active
+                              ? "border-accent-500 bg-background-primary-default text-text-primary ring-2 ring-accent-500/20"
+                              : "border-separator-border bg-background-primary-default/70 text-text-secondary hover:bg-background-primary-default hover:text-text-primary",
+                            count === 0 && !active && "opacity-55",
+                          )}
+                        >
+                          <span className={cx("size-2 rounded-full", s.barClass)} />
+                          <span>{s.label}</span>
+                          <strong className="tabular-nums text-text-primary">{count}</strong>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Top analysis categories */}
+                {categoryCounts.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-separator-border pt-2.5">
+                    <span className="mr-1 text-caption-1-medium text-text-tertiary">Top layers:</span>
+                    {categoryCounts.map(([label, count]) => (
+                      <Chip key={label} variant="caption" color="neutral">
+                        {label} · {count}
+                      </Chip>
+                    ))}
+                  </div>
+                )}
+
+                {/* Concise AI Executive Preview with jump-to-tab button */}
+                {aiReport && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-separator-border bg-background-primary-default px-3 py-2.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <RiSparklingLine className="mt-0.5 size-4 shrink-0 text-accent-500" aria-hidden />
+                      <div className="min-w-0">
+                        <span className="block text-caption-1-semibold text-text-primary">AI Executive Summary</span>
+                        <p className="m-0 line-clamp-2 text-caption-1-regular text-text-secondary">
+                          {aiPreview || "Executive risk analysis and prioritized remediation steps ready."}
+                        </p>
+                      </div>
+                    </div>
+                    <BuiButton
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      trailingIcon={RiArrowRightSLine}
+                      onClick={() => setActiveTab("ai")}
+                    >
+                      Full AI summary
+                    </BuiButton>
+                  </div>
+                )}
+              </section>
+
+              <div className="xl:col-span-5">
+                <RiskMatrixCard findings={sorted} selectedCell={matrixCell} onSelectCell={setMatrixCell} />
+              </div>
+            </div>
+          ) : null}
+
+          {/* Findings Table Container */}
+          <section className="overflow-hidden rounded-xl border border-border-table bg-background-primary-default">
             <FindingsToolbar
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
@@ -973,99 +1279,80 @@ export function ScanReportModal({
             />
 
             {!filteredAndSortedFindings.length ? (
-              <div className="empty-state compact">
-                {findings.length === 0
-                  ? "No findings."
-                  : "No findings match the selected filters."}
+              <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+                <p className="m-0 text-body-semibold text-text-primary">
+                  {findings.length === 0 ? "No vulnerabilities found" : "No findings match the active filters"}
+                </p>
+                <p className="m-0 text-body-2-regular text-text-secondary">
+                  {findings.length === 0
+                    ? "All active security coverage modules finished cleanly."
+                    : "Try clearing search terms or resetting matrix/severity filters."}
+                </p>
+                {hasActiveFilters && (
+                  <BuiButton type="button" variant="secondary" size="small" onClick={resetAllFilters}>
+                    Reset filters
+                  </BuiButton>
+                )}
               </div>
             ) : groupBy !== "none" ? (
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-col divide-y divide-separator-border">
                 {groupedFindings.map((group) => {
                   const isCollapsed = collapsedGroups[group.key];
                   return (
-                    <div
-                      key={group.key}
-                      className="rounded-2xl border border-border-table bg-background-primary-default overflow-hidden"
-                    >
+                    <div key={group.key}>
                       <button
                         type="button"
                         onClick={() => toggleGroup(group.key)}
-                        className={`w-full flex items-center justify-between px-4 py-2.5 bg-background-secondary-default border-0 cursor-pointer text-left ${
-                          isCollapsed ? "" : "border-b border-border-table"
-                        }`}
+                        className="flex w-full cursor-pointer items-center justify-between border-0 bg-background-secondary-default/60 px-4 py-2.5 text-left transition-colors hover:bg-background-secondary-default"
                       >
                         <div className="flex items-center gap-2">
-                          <span className="text-caption-1-medium text-text-tertiary">
-                            {isCollapsed ? "▶" : "▼"}
-                          </span>
-                          <strong className="text-body-semibold text-text-primary">
-                            {group.label}
-                          </strong>
-                          <span className="rounded-full bg-background-primary-default border border-border-button-default px-2 py-0.5 text-caption-1-semibold text-text-secondary">
-                            {group.items.length}
-                          </span>
+                          <RiArrowRightSLine
+                            className={cx(
+                              "size-4 text-text-tertiary transition-transform duration-150",
+                              !isCollapsed && "rotate-90",
+                            )}
+                            aria-hidden
+                          />
+                          <strong className="text-body-2-semibold text-text-primary">{group.label}</strong>
+                          <Counter>{group.items.length}</Counter>
                         </div>
                         <span className="text-caption-1-medium text-text-secondary">
                           Max Risk: <strong className="text-text-primary tabular-nums">{group.maxRisk.toFixed(1)}</strong>
                         </span>
                       </button>
-
-                      {!isCollapsed ? (
-                        <div className="finding-table !m-0 !border-0 !rounded-none">
-                          <div className="finding-table-head" aria-hidden="true">
-                            <span>Severity</span>
-                            <span>Finding</span>
-                            <span>Status</span>
-                            <span>Risk</span>
-                            <span />
-                          </div>
-                          <ul className="finding-list">
-                            {group.items.map(renderFindingRow)}
-                          </ul>
-                        </div>
-                      ) : null}
+                      {!isCollapsed ? renderFindingTable(group.items) : null}
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="finding-table">
-                <div className="finding-table-head" aria-hidden="true">
-                  <span>Severity</span>
-                  <span>Finding</span>
-                  <span>Status</span>
-                  <span>Risk</span>
-                  <span />
-                </div>
-                <ul className="finding-list">
-                  {filteredAndSortedFindings.map(renderFindingRow)}
-                </ul>
-              </div>
+              renderFindingTable(filteredAndSortedFindings)
             )}
-          </>
-        )}
-      </div>
-    </>
+          </section>
+        </div>
+      )}
+    </div>
   );
 
   const drawers = (
     <>
+      {/* Export Dropdown Portal */}
       {exportOpen && exportPos
         ? createPortal(
             <div
               ref={exportMenuRef}
-              className="report-export-dropdown portal"
               role="menu"
-              style={{ top: exportPos.top, left: exportPos.left, width: 208 }}
+              style={{ top: exportPos.top, left: exportPos.left, width: 212 }}
+              className="fixed z-50 rounded-xl border border-separator-border bg-background-primary-default p-1.5 shadow-lg"
             >
-              <p className="report-export-label">Export as</p>
+              <p className="m-0 px-2.5 py-1 text-caption-1-semibold text-text-tertiary">Export report as</p>
               {EXPORT_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   role="menuitem"
-                  className="report-export-item"
                   onClick={() => runExport(opt.value)}
+                  className="flex w-full cursor-pointer items-center rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-body-2-medium text-text-primary transition-colors hover:bg-background-secondary-default"
                 >
                   {opt.label}
                 </button>
@@ -1075,104 +1362,226 @@ export function ScanReportModal({
           )
         : null}
 
+      {/* Slide-Over Finding Inspector Drawer */}
       {selected
         ? createPortal(
-            <div className="modal-root finding-drawer-root" role="presentation">
-              <button type="button" className="modal-backdrop" aria-label="Close finding" onClick={() => setSelected(null)} />
-              <aside className="finding-drawer" role="dialog" aria-modal="true" aria-labelledby="finding-drawer-title">
-                <div className="finding-drawer-top">
-                  <button type="button" className="finding-back-btn" aria-label="Back to findings" onClick={() => setSelected(null)}>
-                    <IconBack />
-                    <span>Back</span>
-                  </button>
-                </div>
-                <div className="finding-drawer-head">
-                  <p className="modal-kicker">Finding</p>
-                  <h2 id="finding-drawer-title">{sanitizeFindingText(selected.title)}</h2>
-                </div>
-                <div className="finding-drawer-body">
-                  <div className="finding-head">
-                    <span className={`badge ${selected.severity}`}>{selected.severity}</span>
-                    <span className="badge muted">{selected.vuln_family}</span>
-                    <span className="badge muted">risk {selected.risk_score.toFixed(1)}</span>
-                  </div>
-                  <div style={{ marginTop: "10px", marginBottom: "10px" }}>
-                    <Phase6AFindingBadges
-                      finding={toPhase6AFinding(selected, scan.project_id)}
-                    />
-                  </div>
-                  <p className="muted small">
-                    {detectionCategoryLabel(selected.engine, selected.vuln_family)}
-                    {sanitizeRuleId(selected.rule_id) ? ` · ${sanitizeRuleId(selected.rule_id)}` : ""}
-                    {selected.cwe ? ` · ${selected.cwe}` : ""}
-                  </p>
-                  {selected.file_path ? (
-                    <p>
-                      {blobHref ? (
-                        <a href={blobHref} target="_blank" rel="noreferrer" className="scan-git-link">
-                          {selected.file_path}
-                          {selected.line_start ? `:${selected.line_start}` : ""}
-                        </a>
-                      ) : (
-                        <code>
-                          {selected.file_path}
-                          {selected.line_start ? `:${selected.line_start}` : ""}
-                        </code>
-                      )}
-                    </p>
-                  ) : null}
-                  {selected.message ? <p>{sanitizeFindingText(selected.message)}</p> : null}
-                  {selected.snippet ? <pre className="finding-snippet">{selected.snippet}</pre> : null}
-
-                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+            <div className="fixed inset-0 z-50 flex justify-end" role="presentation">
+              <button
+                type="button"
+                aria-label="Close finding inspector"
+                onClick={() => setSelected(null)}
+                className="fixed inset-0 cursor-pointer border-0 bg-black/45 backdrop-blur-[2px]"
+              />
+              <aside
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="finding-drawer-title"
+                className="relative z-10 flex h-full w-full max-w-[680px] flex-col border-l border-separator-border bg-background-primary-default text-text-primary shadow-2xl"
+              >
+                {/* Sticky Drawer Header */}
+                <div className="flex items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-5 py-3.5">
+                  <BuiButton
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiArrowLeftSLine}
+                    aria-label="Back to findings"
+                    onClick={() => setSelected(null)}
+                  >
+                    Back
+                  </BuiButton>
+                  <div className="flex items-center gap-2">
+                    <Chip variant="bold" color={severityChipColor(selected.severity)} className="capitalize">
+                      {selected.severity}
+                    </Chip>
+                    <Chip variant="caption" color="purple" className="tabular-nums">
+                      Risk {selected.risk_score.toFixed(1)}
+                    </Chip>
                     <button
                       type="button"
-                      className="btn"
-                      disabled={fixPlanBusy}
-                      onClick={async () => {
-                        setFixPlanBusy(true);
-                        try {
-                          const plan = await api<{
-                            branch_name: string;
-                            commit_message: string;
-                            pr_title: string;
-                            pr_body: string;
-                            unified_diff: string;
-                          }>(`/workspace/findings/${selected.id}/fix-plan`, { method: "POST" });
-                          setFixPlan(plan);
-                        } finally {
-                          setFixPlanBusy(false);
-                        }
-                      }}
+                      aria-label="Close"
+                      onClick={() => setSelected(null)}
+                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-text-secondary hover:text-text-primary"
                     >
-                      {fixPlanBusy ? "Generating Patch…" : "Generate Fix Patch / PR"}
+                      <RiCloseLine className="size-4" aria-hidden />
                     </button>
                   </div>
+                </div>
 
-                  {fixPlan ? (
-                    <div className="mt-3 p-3.5 rounded-2xl border border-border-table bg-background-secondary-default">
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <strong className="text-body-medium text-text-primary">Branch: <code>{fixPlan.branch_name}</code></strong>
-                        <button
-                          type="button"
-                          className="btn ghost"
-                          onClick={() => navigator.clipboard.writeText(fixPlan.unified_diff)}
-                        >
-                          Copy Unified Diff
-                        </button>
+                {/* Drawer Scrollable Body */}
+                <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5">
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold tracking-wider text-text-tertiary uppercase">
+                        Finding detail
+                      </span>
+                      <span className="text-text-tertiary">·</span>
+                      <Chip variant="caption" color="neutral" className="uppercase">
+                        {selected.vuln_family}
+                      </Chip>
+                      <Chip variant="caption" color={selected.status === "open" ? "neutral" : "lime"} className="capitalize">
+                        {selected.status.replace(/_/g, " ")}
+                      </Chip>
+                    </div>
+                    <h2 id="finding-drawer-title" className="m-0 text-title-3-semibold text-text-primary break-words">
+                      {sanitizeFindingText(selected.title)}
+                    </h2>
+                    <Phase6AFindingBadges finding={toPhase6AFinding(selected, scan.project_id)} />
+                  </div>
+
+                  {/* Structured 2-Col Metadata Card */}
+                  <div className="grid grid-cols-1 gap-3 rounded-xl border border-separator-border bg-background-secondary-default/55 p-3.5 sm:grid-cols-2">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-caption-1-medium text-text-tertiary">Analysis layer</span>
+                      <span className="text-body-2-medium text-text-primary">
+                        {detectionCategoryLabel(selected.engine, selected.vuln_family)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-caption-1-medium text-text-tertiary">Rule &amp; taxonomy</span>
+                      <span className="font-mono text-caption-1-medium text-text-primary break-all">
+                        {sanitizeRuleId(selected.rule_id) || "Standard security check"}
+                        {selected.cwe ? ` · ${selected.cwe}` : ""}
+                      </span>
+                    </div>
+                    {selected.file_path && (
+                      <div className="flex flex-col gap-0.5 sm:col-span-2">
+                        <span className="text-caption-1-medium text-text-tertiary">Source location</span>
+                        {blobHref ? (
+                          <a
+                            href={blobHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex w-fit items-center gap-1.5 font-mono text-body-2-medium text-accent-500 hover:underline break-all"
+                          >
+                            <span>
+                              {selected.file_path}
+                              {selected.line_start ? `:${selected.line_start}` : ""}
+                            </span>
+                            <RiExternalLinkLine className="size-3.5 shrink-0" aria-hidden />
+                          </a>
+                        ) : (
+                          <code className="font-mono text-body-2-medium text-text-primary break-all">
+                            {selected.file_path}
+                            {selected.line_start ? `:${selected.line_start}` : ""}
+                          </code>
+                        )}
                       </div>
-                      <div className="muted small mb-1.5">
-                        Commit: <code>{fixPlan.commit_message}</code>
-                      </div>
-                      <pre className="finding-snippet">{fixPlan.unified_diff}</pre>
+                    )}
+                  </div>
+
+                  {/* Description */}
+                  {selected.message ? (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-caption-1-semibold tracking-wider text-text-tertiary uppercase">
+                        Summary &amp; context
+                      </span>
+                      <p className="m-0 rounded-xl border border-separator-border bg-background-secondary-default/35 p-3.5 text-body-2-regular leading-relaxed text-text-primary">
+                        {sanitizeFindingText(selected.message)}
+                      </p>
                     </div>
                   ) : null}
-                  {selected.ai_verdict ? (
-                    <p>
-                      <b>AI:</b> {selected.ai_verdict}
-                      {selected.ai_rationale ? ` — ${sanitizeFindingText(selected.ai_rationale)}` : ""}
-                    </p>
+
+                  {/* Code Snippet */}
+                  {selected.snippet ? (
+                    <div className="overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default/45">
+                      <div className="flex items-center justify-between border-b border-separator-border px-3.5 py-2 text-caption-1-medium text-text-secondary">
+                        <span className="inline-flex items-center gap-1.5">
+                          <RiCodeSSlashLine className="size-3.5" aria-hidden />
+                          Code context
+                        </span>
+                        {selected.line_start ? (
+                          <span className="font-mono text-text-tertiary">Line {selected.line_start}</span>
+                        ) : null}
+                      </div>
+                      <pre className="m-0 overflow-x-auto bg-background-primary-default p-3.5 font-mono text-caption-1-regular leading-relaxed text-text-primary whitespace-pre-wrap">
+                        {selected.snippet}
+                      </pre>
+                    </div>
                   ) : null}
+
+                  {/* AI Triage Verdict */}
+                  {selected.ai_verdict ? (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-separator-border bg-status-purple-background/40 p-3.5">
+                      <RiSparklingLine className="mt-0.5 size-4 shrink-0 text-status-purple-text" aria-hidden />
+                      <div className="min-w-0">
+                        <span className="block text-body-2-semibold text-text-primary">
+                          AI Assessment: {selected.ai_verdict}
+                        </span>
+                        {selected.ai_rationale && (
+                          <p className="m-0 mt-1 text-caption-1-regular leading-relaxed text-text-secondary">
+                            {sanitizeFindingText(selected.ai_rationale)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Remediation Patch / PR Action */}
+                  <div className="flex flex-col gap-3 border-t border-separator-border pt-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="m-0 text-body-2-semibold text-text-primary">Remediation patch</h3>
+                        <p className="m-0 text-caption-1-regular text-text-tertiary">
+                          Generate a targeted code patch and pull request template for this finding.
+                        </p>
+                      </div>
+                      <BuiButton
+                        type="button"
+                        variant="primary"
+                        leadingIcon={RiGitPullRequestLine}
+                        disabled={fixPlanBusy}
+                        onClick={async () => {
+                          setFixPlanBusy(true);
+                          setDiffCopied(false);
+                          try {
+                            const plan = await api<{
+                              branch_name: string;
+                              commit_message: string;
+                              pr_title: string;
+                              pr_body: string;
+                              unified_diff: string;
+                            }>(`/workspace/findings/${selected.id}/fix-plan`, { method: "POST" });
+                            setFixPlan(plan);
+                          } finally {
+                            setFixPlanBusy(false);
+                          }
+                        }}
+                      >
+                        {fixPlanBusy ? "Generating Patch…" : "Generate Fix Patch / PR"}
+                      </BuiButton>
+                    </div>
+
+                    {fixPlan ? (
+                      <div className="overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default/45">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-3.5 py-2.5">
+                          <div className="flex min-w-0 flex-col">
+                            <span className="text-caption-1-semibold text-text-primary">
+                              Branch: <code className="font-mono text-accent-500">{fixPlan.branch_name}</code>
+                            </span>
+                            <span className="truncate font-mono text-[11px] text-text-tertiary">
+                              Commit: {fixPlan.commit_message}
+                            </span>
+                          </div>
+                          <BuiButton
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            leadingIcon={diffCopied ? RiCheckLine : RiFileCopyLine}
+                            onClick={() => {
+                              void navigator.clipboard.writeText(fixPlan.unified_diff);
+                              setDiffCopied(true);
+                            }}
+                          >
+                            {diffCopied ? "Copied" : "Copy Unified Diff"}
+                          </BuiButton>
+                        </div>
+                        <pre className="m-0 overflow-x-auto bg-background-primary-default p-3.5 font-mono text-caption-1-regular leading-relaxed text-text-primary whitespace-pre-wrap">
+                          {fixPlan.unified_diff}
+                        </pre>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               </aside>
             </div>,
@@ -1180,46 +1589,57 @@ export function ScanReportModal({
           )
         : null}
 
+      {/* Share Report Modal */}
       {shareOpen
         ? createPortal(
             <div className="modal-root share-sheet-root" role="presentation">
-              <button type="button" className="modal-backdrop" aria-label="Close share" onClick={() => setShareOpen(false)} />
+              <button
+                type="button"
+                className="modal-backdrop"
+                aria-label="Close share"
+                onClick={() => setShareOpen(false)}
+              />
               <div className="modal-panel share-sheet" role="dialog" aria-modal="true" aria-labelledby="share-report-title">
-                <div className="share-sheet-head">
+                <div className="modal-head">
                   <div>
+                    <p className="modal-kicker">Share read-only</p>
                     <h2 id="share-report-title">Share report</h2>
-                    <p className="share-sheet-meta">{caption}</p>
+                    <p className="m-0 text-caption-1-regular text-text-secondary">{caption}</p>
                   </div>
                   <button
                     type="button"
-                    className="share-sheet-close"
+                    className="modal-close"
                     aria-label="Close"
                     onClick={() => setShareOpen(false)}
                   >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        d="M18 6 6 18M6 6l12 12"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.75"
-                        strokeLinecap="round"
-                      />
-                    </svg>
+                    <RiCloseLine className="size-4" aria-hidden />
                   </button>
                 </div>
-                <div className="share-sheet-body">
-                  {shareBusy ? <LoadingMark size="sm" label="Creating link…" /> : null}
+                <div className="pt-2">
+                  {shareBusy ? <LoadingMark size="sm" label="Creating share link…" /> : null}
                   {shareError ? (
                     <p className="notice error" role="alert">
                       {shareError}
                     </p>
                   ) : null}
                   {shareUrl ? (
-                    <div className="share-link-row">
-                      <input className="share-link-input" type="text" readOnly value={shareUrl} aria-label="Share link" onFocus={(e) => e.currentTarget.select()} />
-                      <button type="button" className="btn share-copy-btn" onClick={() => void copyShare()}>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-border-button-default bg-background-secondary-default/55 px-2.5 font-mono text-caption-1-regular text-text-primary outline-none focus:border-accent-500"
+                        type="text"
+                        readOnly
+                        value={shareUrl}
+                        aria-label="Share link"
+                        onFocus={(e) => e.currentTarget.select()}
+                      />
+                      <BuiButton
+                        type="button"
+                        variant="primary"
+                        leadingIcon={copied ? RiCheckLine : RiFileCopyLine}
+                        onClick={() => void copyShare()}
+                      >
                         {copied ? "Copied" : "Copy"}
-                      </button>
+                      </BuiButton>
                     </div>
                   ) : null}
                 </div>
@@ -1234,17 +1654,27 @@ export function ScanReportModal({
   if (variant === "page") {
     return (
       <main className="admin-main scan-report-page">
-        <div className="report-page-panel">{reportBody}</div>
+        <div className="projects-wrap">{reportContent}</div>
         {drawers}
       </main>
     );
   }
 
   return createPortal(
-    <div className="modal-root" role="presentation">
-      <button type="button" className="modal-backdrop" aria-label="Close dialog" onClick={onClose} />
-      <div className="modal-panel report-modal" role="dialog" aria-modal="true" aria-labelledby="scan-report-title">
-        {reportBody}
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5" role="presentation">
+      <button
+        type="button"
+        aria-label="Close dialog"
+        onClick={onClose}
+        className="fixed inset-0 cursor-pointer border-0 bg-black/50 backdrop-blur-[2px]"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="scan-report-title"
+        className="relative z-10 h-[min(94vh,100%)] w-full max-w-[1440px] overflow-y-auto rounded-2xl border border-separator-border bg-background-full p-4 sm:p-6 shadow-2xl"
+      >
+        {reportContent}
       </div>
       {drawers}
     </div>,

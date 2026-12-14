@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { RiArrowRightSLine } from "@remixicon/react";
 import type { Finding } from "../../lib/workspace";
+import { cx } from "@/utils/cx";
 import { BuiButton } from "../boardui/Button";
 
 export type RiskCellCoord = { likelihood: number; impact: number };
@@ -91,142 +92,172 @@ export function getRiskTier(likelihood: number, impact: number): RiskTierInfo {
   };
 }
 
-const IMPACT_METADATA: Record<number, { title: string; subtitle: string }> = {
-  5: { title: "5 · Catastrophic", subtitle: "Critical CVE / Full Takeover" },
-  4: { title: "4 · Major", subtitle: "High Impact / Data Breach" },
-  3: { title: "3 · Moderate", subtitle: "Medium / Logic Privilege" },
-  2: { title: "2 · Minor", subtitle: "Low / Limited Leak" },
-  1: { title: "1 · Negligible", subtitle: "Info / Best Practice" },
+const IMPACT_METADATA: Record<number, { title: string; short: string; subtitle: string }> = {
+  5: { title: "5 · Catastrophic", short: "5 · Critical", subtitle: "Critical CVE / Full Takeover" },
+  4: { title: "4 · Major", short: "4 · Major", subtitle: "High Impact / Data Breach" },
+  3: { title: "3 · Moderate", short: "3 · Moderate", subtitle: "Medium / Logic Privilege" },
+  2: { title: "2 · Minor", short: "2 · Minor", subtitle: "Low / Limited Leak" },
+  1: { title: "1 · Negligible", short: "1 · Info", subtitle: "Info / Best Practice" },
 };
 
-const LIKELIHOOD_METADATA: Record<number, { title: string; subtitle: string }> = {
-  1: { title: "1 · Rare", subtitle: "Theoretical / Air-gapped" },
-  2: { title: "2 · Unlikely", subtitle: "Auth Required / Low Exploit" },
-  3: { title: "3 · Possible", subtitle: "Known Public Exploit Path" },
-  4: { title: "4 · Likely", subtitle: "High EPSS / Confirmed (2+)" },
-  5: { title: "5 · Almost Certain", subtitle: "Actively Exploited (KEV)" },
+const LIKELIHOOD_METADATA: Record<number, { title: string; short: string; subtitle: string }> = {
+  1: { title: "1 · Rare", short: "Rare", subtitle: "Theoretical / Air-gapped" },
+  2: { title: "2 · Unlikely", short: "Unlikely", subtitle: "Auth Required / Low Exploit" },
+  3: { title: "3 · Possible", short: "Possible", subtitle: "Known Public Exploit Path" },
+  4: { title: "4 · Likely", short: "Likely", subtitle: "High EPSS / Confirmed (2+)" },
+  5: { title: "5 · Almost Certain", short: "Certain", subtitle: "Actively Exploited (KEV)" },
 };
 
 export function RiskMatrixCard({
   findings,
   selectedCell,
   onSelectCell,
+  className,
 }: {
   findings: Finding[];
   selectedCell: RiskCellCoord | null;
   onSelectCell: (cell: RiskCellCoord | null) => void;
+  className?: string;
 }) {
   const [tiersOpen, setTiersOpen] = useState(false);
-  const { grid } = useMemo(() => {
+  const { grid, activeOpenCount } = useMemo(() => {
     const matrix: Record<string, number> = {};
+    let total = 0;
 
     for (const f of findings) {
       if (f.status !== "false_positive" && f.status !== "fixed") {
         const { likelihood, impact } = computeFindingRiskCell(f);
         const key = `${likelihood}-${impact}`;
         matrix[key] = (matrix[key] || 0) + 1;
+        total += 1;
       }
     }
 
-    return { grid: matrix };
+    return { grid: matrix, activeOpenCount: total };
   }, [findings]);
 
   const activeTier = selectedCell ? getRiskTier(selectedCell.likelihood, selectedCell.impact) : null;
 
   return (
-    <div className="mb-4 rounded-2xl bg-background-secondary-default p-4 text-text-primary">
-      {/* Header bar */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-border-table pb-2.5">
-        <h4 className="m-0 text-body-semibold text-text-primary">Risk Assessment Matrix</h4>
+    <section
+      aria-label="Risk Assessment Matrix"
+      className={cx(
+        "flex h-full flex-col justify-between gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default p-3.5 text-text-primary",
+        className,
+      )}
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border pb-2">
+        <div className="flex items-center gap-2">
+          <h4 className="m-0 text-body-semibold text-text-primary">Risk matrix</h4>
+          <span className="text-caption-1-regular text-text-tertiary">
+            {activeOpenCount} open · click cell to filter
+          </span>
+        </div>
 
-        {selectedCell ? (
-          <BuiButton type="button" variant="danger" size="xs" onClick={() => onSelectCell(null)}>
-            Clear Filter (L{selectedCell.likelihood} × I{selectedCell.impact})
-          </BuiButton>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {selectedCell ? (
+            <BuiButton type="button" variant="danger" size="xs" onClick={() => onSelectCell(null)}>
+              Clear L{selectedCell.likelihood}×I{selectedCell.impact}
+            </BuiButton>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setTiersOpen((prev) => !prev)}
+            className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-caption-1-medium text-text-secondary hover:text-text-primary"
+          >
+            <RiArrowRightSLine
+              className={cx("size-3.5 transition-transform duration-150", tiersOpen && "rotate-90")}
+              aria-hidden
+            />
+            <span>Legend</span>
+          </button>
+        </div>
       </div>
 
-      {/* Active filter notification banner */}
+      {/* Active filter notification */}
       {selectedCell && activeTier ? (
         <div
-          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-caption-1-medium"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-caption-1-medium"
           style={{
             backgroundColor: activeTier.bg,
             border: `1px solid ${activeTier.border}`,
             color: activeTier.color,
           }}
         >
-          <div>
-            <strong>Active Matrix Filter:</strong> {activeTier.name} — Likelihood {selectedCell.likelihood} × Impact{" "}
-            {selectedCell.impact} (Score: {selectedCell.likelihood * selectedCell.impact}/25).{" "}
-            <span className="opacity-90">{activeTier.description}</span>
-          </div>
+          <span>
+            <strong>{activeTier.name}</strong> (L{selectedCell.likelihood} × I{selectedCell.impact})
+          </span>
           <button
             type="button"
             onClick={() => onSelectCell(null)}
-            className="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 font-semibold underline"
+            className="cursor-pointer border-0 bg-transparent p-0 font-semibold underline"
             style={{ color: activeTier.color }}
           >
-            Reset filter
+            Reset
           </button>
         </div>
       ) : null}
 
-      {/* Grid container */}
-      <div className="overflow-x-auto pb-0.5">
-        <div className="grid w-full grid-cols-[125px_repeat(5,minmax(0,1fr))] gap-1.5">
-          {/* Header Row: Column Titles (Likelihood Levels) */}
-          <div className="flex items-center justify-end px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">
-            <span>Impact ↓ \ Likelihood →</span>
+      {/* Compact 5x5 grid — empty cells stay subtle so populated risk hot-spots stand out */}
+      <div className="overflow-x-auto">
+        <div className="grid min-w-[330px] grid-cols-[88px_repeat(5,minmax(0,1fr))] gap-1">
+          <div className="flex items-center justify-end pr-1.5 text-[10px] font-semibold tracking-wider text-text-tertiary uppercase">
+            <span>Imp \ Lik</span>
           </div>
           {[1, 2, 3, 4, 5].map((l) => (
             <div
               key={l}
               title={`${LIKELIHOOD_METADATA[l].title}: ${LIKELIHOOD_METADATA[l].subtitle}`}
-              className="py-1.5 px-0.5 text-center text-caption-1-semibold text-text-secondary"
+              className="py-0.5 text-center text-[11px] font-semibold text-text-secondary"
             >
-              {l === 5 ? "5 · Certain" : LIKELIHOOD_METADATA[l].title}
+              {LIKELIHOOD_METADATA[l].short}
             </div>
           ))}
 
-          {/* Impact Rows 5 down to 1 */}
           {[5, 4, 3, 2, 1].map((impact) => (
             <React.Fragment key={impact}>
-              {/* Row Header: Impact Level */}
               <div
                 title={`${IMPACT_METADATA[impact].title}: ${IMPACT_METADATA[impact].subtitle}`}
-                className="flex items-center px-2 py-1 text-caption-1-semibold text-text-secondary whitespace-nowrap"
+                className="flex items-center pr-1.5 text-caption-1-medium whitespace-nowrap text-text-secondary"
               >
-                {IMPACT_METADATA[impact].title}
+                {IMPACT_METADATA[impact].short}
               </div>
 
-              {/* 5 Likelihood Columns for this Impact */}
               {[1, 2, 3, 4, 5].map((likelihood) => {
                 const count = grid[`${likelihood}-${impact}`] || 0;
                 const isSelected =
                   selectedCell?.likelihood === likelihood && selectedCell?.impact === impact;
                 const tier = getRiskTier(likelihood, impact);
                 const score = likelihood * impact;
+                const hasFindings = count > 0;
 
                 return (
                   <button
                     key={`${likelihood}-${impact}`}
                     type="button"
                     onClick={() => onSelectCell(isSelected ? null : { likelihood, impact })}
-                    className={`relative flex h-10 cursor-pointer items-center justify-center rounded-lg outline-none transition-all duration-150 ${
-                      isSelected ? "scale-[1.03] ring-2 ring-border-focus-ring" : "hover:brightness-95"
-                    }`}
+                    className={cx(
+                      "relative flex h-8 cursor-pointer items-center justify-center rounded-md outline-none transition-all duration-150",
+                      isSelected
+                        ? "scale-[1.03] ring-2 ring-border-focus-ring"
+                        : hasFindings
+                          ? "hover:brightness-95"
+                          : "hover:bg-background-primary-default",
+                    )}
                     style={{
-                      backgroundColor: tier.bg,
+                      backgroundColor: hasFindings ? tier.bg : "var(--color-background-primary-default)",
                       border: isSelected
                         ? "2px solid var(--color-accent-500)"
-                        : `1px solid ${tier.border}`,
+                        : hasFindings
+                          ? `1px solid ${tier.border}`
+                          : "1px solid var(--color-separator-border)",
                     }}
                     title={`Likelihood ${likelihood} × Impact ${impact} = Score ${score}/25 (${tier.name})\n${count} finding${count === 1 ? "" : "s"}\nClick to filter`}
                   >
-                    {count > 0 ? (
+                    {hasFindings ? (
                       <span
-                        className="h-[22px] min-w-[22px] rounded-full px-1.5 text-center text-caption-1-semibold leading-[22px] shadow-xs tabular-nums"
+                        className="h-5 min-w-5 rounded-full px-1.5 text-center text-[11px] leading-5 font-semibold shadow-xs tabular-nums"
                         style={{
                           backgroundColor: tier.badgeBg,
                           color: tier.badgeColor,
@@ -236,8 +267,8 @@ export function RiskMatrixCard({
                       </span>
                     ) : (
                       <span
-                        className="text-[11px] font-semibold opacity-40 tabular-nums"
-                        style={{ color: tier.color }}
+                        className="text-[10px] font-medium tabular-nums"
+                        style={{ color: tier.color, opacity: 0.45 }}
                       >
                         {score}
                       </span>
@@ -250,48 +281,26 @@ export function RiskMatrixCard({
         </div>
       </div>
 
-      {/* Expandable Severity Tiers */}
-      <div className="mt-3 flex flex-col gap-2 border-t border-border-table pt-2.5">
-        <button
-          type="button"
-          onClick={() => setTiersOpen((prev) => !prev)}
-          className="inline-flex w-fit cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-caption-1-semibold text-text-secondary hover:text-text-primary"
-        >
-          <RiArrowRightSLine
-            className={`size-4 transition-transform duration-150 ${tiersOpen ? "rotate-90" : ""}`}
-            aria-hidden
-          />
-          <span>{tiersOpen ? "Hide Severity Tiers" : "Severity Tiers"}</span>
-        </button>
-
-        {tiersOpen && (
-          <div className="flex flex-wrap items-center gap-4 pt-1 text-caption-1-medium">
-            <div className="flex items-center gap-1.5">
-              <span className="inline-block size-2.5 rounded-[3px] bg-rose-600" />
-              <span className="font-semibold text-status-rose-text">Extreme (16–25)</span>
-              <span className="text-text-tertiary">— Active KEV / Critical (24h SLA)</span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="inline-block size-2.5 rounded-[3px] bg-orange-600" />
-              <span className="font-semibold text-status-orange-text">High (10–15)</span>
-              <span className="text-text-tertiary">— High Impact / Confirmed (7–14d SLA)</span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="inline-block size-2.5 rounded-[3px] bg-amber-600" />
-              <span className="font-semibold text-status-yellow-text">Medium (5–9)</span>
-              <span className="text-text-tertiary">— Moderate Flaws</span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="inline-block size-2.5 rounded-[3px] bg-lime-600" />
-              <span className="font-semibold text-status-lime-text">Low (1–4)</span>
-              <span className="text-text-tertiary">— Hygiene &amp; Hardening</span>
-            </div>
+      {tiersOpen && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-separator-border pt-2 text-[11px] font-medium">
+          <div className="flex items-center gap-1">
+            <span className="inline-block size-2 rounded-[2px] bg-rose-600" />
+            <span className="text-status-rose-text">Extreme (16–25)</span>
           </div>
-        )}
-      </div>
-    </div>
+          <div className="flex items-center gap-1">
+            <span className="inline-block size-2 rounded-[2px] bg-orange-600" />
+            <span className="text-status-orange-text">High (10–15)</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="inline-block size-2 rounded-[2px] bg-amber-600" />
+            <span className="text-status-yellow-text">Medium (5–9)</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="inline-block size-2 rounded-[2px] bg-lime-600" />
+            <span className="text-status-lime-text">Low (1–4)</span>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

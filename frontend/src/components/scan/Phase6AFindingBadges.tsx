@@ -103,14 +103,16 @@ export const Phase6AFindingBadges: React.FC<{
         </Chip>
       )}
 
-      <Chip
-        variant="caption"
-        color="gray"
-        className="font-mono font-semibold tabular-nums"
-        title="Composite VERITAS Priority Score (Severity + CISA KEV + EPSS + Cross-Layer Consensus)"
-      >
-        P-Score: {finding.effective_priority_score.toFixed(1)}/10
-      </Chip>
+      {finding.effective_priority_score > 0 && (
+        <Chip
+          variant="caption"
+          color="gray"
+          className="font-mono font-semibold tabular-nums"
+          title="Composite VERITAS Priority Score (Severity + CISA KEV + EPSS + Cross-Layer Consensus)"
+        >
+          P-Score: {finding.effective_priority_score.toFixed(1)}/10
+        </Chip>
+      )}
 
       {finding.sla_breached ? (
         <Chip variant="caption" color="rose" className="font-bold">

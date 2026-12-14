@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import {
+  RiAddLine,
   RiArrowDownSLine,
   RiArrowRightLine,
+  RiArrowRightSLine,
+  RiBugLine,
   RiCheckLine,
   RiCloseLine,
   RiDeleteBinLine,
@@ -11,15 +14,32 @@ import {
   RiGitBranchLine,
   RiNotification3Line,
   RiPlayFill,
+  RiRadarLine,
   RiShieldCheckLine,
+  RiTeamLine,
 } from "@remixicon/react";
 import { LoadingMark } from "../components/LoadingMark";
+import { OrbitLoader } from "../components/OrbitLoader";
 import { BuiButton } from "../components/boardui/Button";
-import { Chip } from "../components/boardui/Chip";
-import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
+import { Chip, Counter, StatusDot } from "../components/boardui/Chip";
+import {
+  BuiPageHeader,
+  BuiSearchPill,
+  BuiStatRow,
+  type BuiStatItem,
+} from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
-import { useWorkspaceWs } from "../lib/useWorkspaceWs";
+import { formatStatus } from "../lib/avatars";
 import { useDocumentTitle } from "../lib/documentTitle";
+import {
+  findingsCountLabel,
+  formatScanDuration,
+  relativeTime,
+  scanHeadline,
+  scanTriggerLabel,
+  shortCommit,
+} from "../lib/scanDisplay";
+import { useWorkspaceWs } from "../lib/useWorkspaceWs";
 import { cx } from "@/utils/cx";
 import type {
   FindingSuppressionItem,
@@ -29,7 +49,6 @@ import type {
   Scan,
 } from "../lib/workspace";
 import { ProjectSwitcher } from "./ProjectSwitcher";
-import { ScanHistoryList } from "./ScanHistoryList";
 
 const ALL_ENGINE_CATALOG = [
   { key: "gitleaks", label: "Secrets Detection", category: "Credentials" },
@@ -119,7 +138,19 @@ function normalizeExcludes(text: string): string {
     .join(", ");
 }
 
-/** Project-scoped scans — BoardUI options panel with Save confirmation. */
+function scanStatusTone(status: string): "green" | "yellow" | "indigo" | "rose" | "neutral" {
+  const s = status.toLowerCase();
+  if (s === "completed" || s === "succeeded") return "green";
+  if (s === "running" || s === "queued") return "yellow";
+  if (s === "failed") return "rose";
+  if (s === "cancelled") return "neutral";
+  return "indigo";
+}
+
+const INPUT_CLS =
+  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-regular text-text-primary outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring disabled:opacity-50";
+
+/** Project-scoped scans — flat BoardUI workspace with heading switcher. */
 export function UserProjectDetailPage() {
   const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const { projectId } = useParams();
@@ -159,7 +190,8 @@ export function UserProjectDetailPage() {
   const [suppressions, setSuppressions] = useState<FindingSuppressionItem[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"security_lead" | "developer" | "auditor">("developer");
-  const [teamOpen, setTeamOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"scans" | "governance">("scans");
+  const [scanSearch, setScanSearch] = useState("");
   const knownScanIdsRef = useRef<Set<string>>(new Set());
   const initialScansLoadedRef = useRef(false);
   const enterTimersRef = useRef<number[]>([]);
@@ -256,8 +288,6 @@ export function UserProjectDetailPage() {
       }
     }
     setGhNeedsReauth(!!gh.needs_reauth);
-    // Only hydrate editable options fields on initial load (or after save).
-    // Background updates must not wipe in-progress edits.
     if (hydrateForm) {
       hydrateOptionsFromProject(proj.project);
     }
@@ -472,9 +502,9 @@ export function UserProjectDetailPage() {
     }
   }
 
-  function onAskScan(e: FormEvent) {
-    e.preventDefault();
-    if (!projectId || busy) return;
+  function onAskScan(e?: FormEvent) {
+    e?.preventDefault();
+    if (!projectId || busy || ghNeedsReauth) return;
     setConfirmOpen(true);
   }
 
@@ -540,6 +570,17 @@ export function UserProjectDetailPage() {
     }
   }
 
+  const filteredScans = useMemo(() => {
+    const q = scanSearch.trim().toLowerCase();
+    if (!q) return scans;
+    return scans.filter((s) => {
+      const headline = scanHeadline(s).toLowerCase();
+      const sha = (s.commit_short || s.commit_sha || "").toLowerCase();
+      const trig = scanTriggerLabel(s).toLowerCase();
+      return headline.includes(q) || sha.includes(q) || trig.includes(q) || s.status.toLowerCase().includes(q);
+    });
+  }, [scans, scanSearch]);
+
   if (error && !project) {
     return (
       <main className="admin-main">
@@ -562,23 +603,85 @@ export function UserProjectDetailPage() {
   const autoBranchLabel = project.auto_scan_branch || project.github_default_branch || "default branch";
   const branchOptions = gitRefs.filter((r) => r.type === "branch" || !r.type);
   const defaultBranch = project.github_default_branch || "main";
+  const pendingApprovals = suppressions.filter((s) => s.status === "pending_approval").length;
+
+  const latestScan = scans[0] || null;
+  const latestFinished = scans.find((s) => s.status === "completed" || s.status === "failed") || null;
+  const latestFindingsCount = latestFinished?.summary?.findings_count ?? 0;
+  const latestSev = latestFinished?.summary?.by_severity || {};
+  const latestCritHigh = Number(latestSev.critical || 0) + Number(latestSev.high || 0);
+  const latestSha = latestScan ? shortCommit(latestScan.commit_short, latestScan.commit_sha) : null;
+
+  const statItems: BuiStatItem[] = [
+    {
+      label: "Total scans",
+      value: scans.length,
+      icon: RiRadarLine,
+      delta: latestScan ? formatStatus(latestScan.status) : "Ready",
+      deltaColor: !latestScan
+        ? "neutral"
+        : latestScan.status === "completed"
+          ? "lime"
+          : latestScan.status === "failed"
+            ? "rose"
+            : latestScan.status === "running" || latestScan.status === "queued"
+              ? "yellow"
+              : "neutral",
+      subtitle: latestSha || (scanRef || defaultBranch),
+    },
+    {
+      label: "Latest findings",
+      value: latestFinished ? latestFindingsCount : 0,
+      icon: RiBugLine,
+      delta: !latestFinished
+        ? "No completed scan"
+        : latestFindingsCount === 0
+          ? "Clean pass"
+          : latestCritHigh > 0
+            ? `${latestCritHigh} high+`
+            : `${latestFindingsCount} low/med`,
+      deltaColor: !latestFinished
+        ? "neutral"
+        : latestFindingsCount === 0
+          ? "lime"
+          : latestCritHigh > 0
+            ? "rose"
+            : "orange",
+      subtitle: latestFinished ? relativeTime(latestFinished.finished_at || latestFinished.created_at) || undefined : undefined,
+    },
+    {
+      label: "Scan profile",
+      value: formatDepth(securityLevel),
+      icon: RiShieldCheckLine,
+      delta: formatMode(scanMode),
+      deltaColor: scanMode === "rules_plus_ai" ? "blue" : "neutral",
+      subtitle: `${activeEnginesList.length}/${ALL_ENGINE_CATALOG.length} modules`,
+    },
+    {
+      label: "Push monitoring",
+      value: project.github_repo_full_name ? (autoScan ? "Auto-scan" : "Manual") : "Manual",
+      icon: RiGitBranchLine,
+      delta: autoScan ? autoBranch || defaultBranch : scanRef.trim() || defaultBranch,
+      deltaColor: autoScan ? "lime" : "neutral",
+      subtitle: formatScope(scanScope),
+    },
+  ];
 
   return (
     <main className="admin-main project-detail-page">
-      <div className="projects-wrap">
+      <div className="projects-wrap flex flex-col gap-3.5">
         <BuiPageHeader
           breadcrumbs={[
             { label: "Projects", to: "/user/projects" },
             { label: project.name },
           ]}
-          title={project.name}
+          title={<ProjectSwitcher current={project} variant="heading" />}
           subtitle={
             <>
               {project.description || "Run security scans and review findings for this repository."}
               {project.github_repo_full_name ? (
                 <>
-                  {" "}
-                  ·{" "}
+                  {" · "}
                   {project.github_html_url ? (
                     <a href={project.github_html_url} target="_blank" rel="noreferrer">
                       {project.github_repo_full_name}
@@ -590,104 +693,74 @@ export function UserProjectDetailPage() {
               ) : null}
               {project.auto_scan_on_push ? (
                 <>
-                  {" "}
-                  · Auto-scan on <code>{autoBranchLabel}</code>
+                  {" · "}
+                  Auto-scan on <code>{autoBranchLabel}</code>
                 </>
               ) : null}
             </>
           }
-          actions={<ProjectSwitcher current={project} compact menuAlign="right" />}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              {optionsSaved && (
+                <Chip variant="bold" color="lime">
+                  Options saved
+                </Chip>
+              )}
+              {pendingChanges.length > 0 && !showOptions && (
+                <Chip variant="bold" color="yellow">
+                  {pendingChanges.length} unsaved
+                </Chip>
+              )}
+              <BuiButton
+                type="button"
+                variant="secondary"
+                leadingIcon={RiEqualizerLine}
+                aria-expanded={showOptions}
+                onClick={() => setShowOptions((v) => !v)}
+              >
+                {showOptions ? "Hide options" : "Edit options"}
+              </BuiButton>
+              <BuiButton
+                type="button"
+                variant="primary"
+                leadingIcon={RiPlayFill}
+                disabled={busy || ghNeedsReauth}
+                onClick={() => onAskScan()}
+              >
+                {busy ? "Starting…" : "Scan now"}
+              </BuiButton>
+            </div>
+          }
           onOpenMobileNav={outlet?.onOpenMobileNav}
         />
 
         {ghNeedsReauth ? (
-          <div className="notice warning" role="status">
+          <div className="notice warning !m-0" role="status">
             Reconnect GitHub — authorization expired or missing repo scope.{" "}
             <Link to="/user/projects/new">Reconnect on New project</Link>
           </div>
         ) : null}
 
         {error ? (
-          <div className="notice error" role="alert">
+          <div className="notice error !m-0" role="alert">
             {error}
           </div>
         ) : null}
 
-        <section className="mb-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5 sm:px-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="m-0 text-headline-semibold text-text-primary">Launch security scan</h2>
-              {optionsSaved && (
-                <Chip variant="bold" color="lime">
-                  Options saved
-                </Chip>
-              )}
-              {pendingChanges.length > 0 && (
-                <Chip variant="bold" color="yellow">
-                  {pendingChanges.length} unsaved change{pendingChanges.length === 1 ? "" : "s"}
-                </Chip>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Chip variant="caption" color="neutral">
-                {formatDepth(securityLevel)}
-              </Chip>
-              <Chip variant="caption" color="blue">
-                {formatMode(scanMode)}
-              </Chip>
-              <Chip variant="caption" color="neutral">
-                {formatScope(scanScope)}
-              </Chip>
-              <Chip variant="caption" color="neutral">
-                <span className="inline-flex items-center gap-1 font-mono">
-                  <RiGitBranchLine className="size-3" aria-hidden />
-                  {scanRef.trim() || defaultBranch}
-                </span>
-              </Chip>
-              <Chip variant="caption" color="neutral">
-                {activeEnginesList.length === ALL_ENGINE_CATALOG.length
-                  ? `Full suite (${ALL_ENGINE_CATALOG.length} modules)`
-                  : `${activeEnginesList.length}/${ALL_ENGINE_CATALOG.length} modules`}
-              </Chip>
-              {autoScan && (
-                <Chip variant="caption" color="lime">
-                  Auto-scan · {autoBranch || defaultBranch}
-                </Chip>
-              )}
-              {failSeverity !== "off" && (
-                <Chip variant="caption" color="orange">
-                  Fail ≥ {failSeverity}
-                </Chip>
-              )}
-            </div>
-          </div>
+        {/* KPI Metric Strip — consistent with Dashboard & Report */}
+        <BuiStatRow items={statItems} />
 
-          <form className="flex shrink-0 flex-wrap items-center gap-2" onSubmit={onAskScan}>
-            <BuiButton
-              type="button"
-              variant="secondary"
-              leadingIcon={RiEqualizerLine}
-              aria-expanded={showOptions}
-              onClick={() => setShowOptions((v) => !v)}
-            >
-              {showOptions ? "Hide options" : "Edit options"}
-            </BuiButton>
-            <BuiButton type="submit" variant="primary" leadingIcon={RiPlayFill} disabled={busy || ghNeedsReauth}>
-              {busy ? "Starting…" : "Scan now"}
-            </BuiButton>
-          </form>
-        </section>
-
+        {/* Single-surface Options Drawer / Panel (no boxes inside boxes) */}
         {showOptions ? (
           <section
             aria-label="Project and scan options"
-            className="mb-4 overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default shadow-xs"
+            className="overflow-hidden rounded-xl border border-separator-border bg-background-primary-default shadow-xs"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border bg-background-secondary-default/65 px-4 py-3">
               <div className="flex flex-col gap-0.5">
                 <h2 className="m-0 text-body-semibold text-text-primary">Scan &amp; project options</h2>
                 <p className="m-0 text-caption-1-regular text-text-secondary">
-                  Configure core scan defaults below, or expand advanced modules and policies.
+                  Configure core scan defaults below, or expand advanced modules and governance policies.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -707,16 +780,20 @@ export function UserProjectDetailPage() {
               </div>
             </div>
 
-            <div className="flex flex-col gap-3.5 p-4">
-              {/* Primary / Important Options Grid */}
-              <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+            <div className="divide-y divide-separator-border">
+              {/* Primary Controls Grid (hairline columns, no inner boxes) */}
+              <div className="grid grid-cols-1 gap-5 p-4 lg:grid-cols-2 lg:gap-x-8">
                 {/* 1. Scan depth */}
-                <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-body-medium text-text-primary">Scan depth</span>
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-body-2-semibold text-text-primary">Scan depth</span>
                     <span className="text-caption-1-regular text-text-tertiary">Rule pack coverage</span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Scan depth">
+                  <div
+                    className="grid grid-cols-3 gap-1 rounded-xl bg-background-secondary-default p-1"
+                    role="radiogroup"
+                    aria-label="Scan depth"
+                  >
                     {(
                       [
                         { id: "basic", label: "Basic", hint: "Fast pass" },
@@ -733,14 +810,14 @@ export function UserProjectDetailPage() {
                           aria-checked={active}
                           onClick={() => setSecurityLevel(opt.id)}
                           className={cx(
-                            "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                            "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-1.5 text-start transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                             active
-                              ? "border-accent-500 bg-accent-50/40 text-text-primary shadow-xs dark:bg-accent-950/25"
-                              : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover hover:text-text-primary",
+                              ? "border-separator-border bg-background-primary-default text-text-primary shadow-card"
+                              : "border-transparent bg-transparent text-text-secondary hover:text-text-primary",
                           )}
                         >
-                          <span className="text-body-medium text-text-primary">{opt.label}</span>
-                          <span className="text-caption-1-regular text-text-tertiary">{opt.hint}</span>
+                          <span className="text-body-2-medium text-text-primary">{opt.label}</span>
+                          <span className="text-caption-2-regular text-text-tertiary">{opt.hint}</span>
                         </button>
                       );
                     })}
@@ -748,12 +825,16 @@ export function UserProjectDetailPage() {
                 </div>
 
                 {/* 2. Scope */}
-                <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-body-medium text-text-primary">Scan scope</span>
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-body-2-semibold text-text-primary">Scan scope</span>
                     <span className="text-caption-1-regular text-text-tertiary">Files analyzed</span>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Scan scope">
+                  <div
+                    className="grid grid-cols-1 gap-1 rounded-xl bg-background-secondary-default p-1 sm:grid-cols-2"
+                    role="radiogroup"
+                    aria-label="Scan scope"
+                  >
                     {(
                       [
                         { id: "full", label: "Full repository", hint: "Entire codebase at ref" },
@@ -769,14 +850,14 @@ export function UserProjectDetailPage() {
                           aria-checked={active}
                           onClick={() => setScanScope(opt.id)}
                           className={cx(
-                            "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                            "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-1.5 text-start transition-all outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                             active
-                              ? "border-accent-500 bg-accent-50/40 text-text-primary shadow-xs dark:bg-accent-950/25"
-                              : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover hover:text-text-primary",
+                              ? "border-separator-border bg-background-primary-default text-text-primary shadow-card"
+                              : "border-transparent bg-transparent text-text-secondary hover:text-text-primary",
                           )}
                         >
-                          <span className="text-body-medium text-text-primary">{opt.label}</span>
-                          <span className="text-caption-1-regular text-text-tertiary">{opt.hint}</span>
+                          <span className="text-body-2-medium text-text-primary">{opt.label}</span>
+                          <span className="text-caption-2-regular text-text-tertiary">{opt.hint}</span>
                         </button>
                       );
                     })}
@@ -784,9 +865,9 @@ export function UserProjectDetailPage() {
                 </div>
 
                 {/* 3. Branch or tag */}
-                <div className="flex flex-col justify-between gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="scan-ref-select" className="text-body-medium text-text-primary">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label htmlFor="scan-ref-select" className="text-body-2-semibold text-text-primary">
                       Branch or tag
                     </label>
                     <span className="text-caption-1-regular text-text-tertiary">Used for next scan</span>
@@ -796,7 +877,7 @@ export function UserProjectDetailPage() {
                     value={scanRef || defaultBranch}
                     disabled={refsLoading}
                     onChange={(e) => setScanRef(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                    className={INPUT_CLS}
                   >
                     <option value={defaultBranch}>{defaultBranch} (default)</option>
                     {gitRefs
@@ -810,9 +891,9 @@ export function UserProjectDetailPage() {
                 </div>
 
                 {/* 4. Notifications */}
-                <div className="flex flex-col justify-between gap-2 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-body-medium text-text-primary">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-body-2-semibold text-text-primary">
                       <RiNotification3Line className="size-3.5 text-text-tertiary" aria-hidden />
                       Notify when finished
                     </span>
@@ -830,10 +911,10 @@ export function UserProjectDetailPage() {
                         aria-checked={ch.checked}
                         onClick={ch.toggle}
                         className={cx(
-                          "flex cursor-pointer items-center justify-between rounded-lg border px-2.5 py-2 text-body-2-medium transition-all",
+                          "flex h-9 cursor-pointer items-center justify-between rounded-lg border px-2.5 text-body-2-medium transition-colors",
                           ch.checked
-                            ? "border-accent-500 bg-accent-50/40 text-text-primary dark:bg-accent-950/25"
-                            : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover",
+                            ? "border-accent-500 bg-accent-50/45 text-text-primary dark:bg-accent-950/25"
+                            : "border-border-button-default bg-background-secondary-default/40 text-text-secondary hover:border-border-button-hover",
                         )}
                       >
                         <span>{ch.label}</span>
@@ -851,75 +932,73 @@ export function UserProjectDetailPage() {
                     ))}
                   </div>
                 </div>
-
-                {/* 5. Auto-scan on push */}
-                {project.github_repo_full_name ? (
-                  <div className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-background-primary-default p-3.5 lg:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex flex-col gap-0.5">
-                        <span className="text-body-medium text-text-primary">Auto-scan on push</span>
-                        <span className="text-caption-1-regular text-text-tertiary">
-                          Automatically trigger webhook scans when commits land on the watched branch.
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={autoScan}
-                          disabled={ghNeedsReauth}
-                          onClick={() => setAutoScan((v) => !v)}
-                          className={cx(
-                            "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-body-2-medium transition-all disabled:cursor-not-allowed disabled:opacity-50",
-                            autoScan
-                              ? "border-accent-500 bg-accent-50/40 text-text-primary dark:bg-accent-950/25"
-                              : "border-separator-border bg-background-secondary-default/60 text-text-secondary hover:border-border-button-hover",
-                          )}
-                        >
-                          <span
-                            className={cx(
-                              "flex size-4 items-center justify-center rounded border",
-                              autoScan
-                                ? "border-accent-500 bg-accent-500 text-white"
-                                : "border-border-button-default bg-background-primary-default text-transparent",
-                            )}
-                          >
-                            <RiCheckLine className="size-3" aria-hidden />
-                          </span>
-                          <span>{autoScan ? "Enabled" : "Off"}</span>
-                        </button>
-                        <select
-                          aria-label="Watched branch"
-                          value={autoBranch || defaultBranch}
-                          disabled={!autoScan || ghNeedsReauth || refsLoading}
-                          onChange={(e) => setAutoBranch(e.target.value)}
-                          className="h-8 min-w-[160px] rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-2-medium text-text-primary outline-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                        >
-                          <option value={defaultBranch}>{defaultBranch} (default)</option>
-                          {branchOptions
-                            .filter((r) => r.name !== defaultBranch)
-                            .map((r) => (
-                              <option key={`auto:${r.name}`} value={r.name}>
-                                {r.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                ) : null}
               </div>
 
-              {/* Hidden Tier 2: Collapsible Advanced options */}
-              <div className="rounded-xl border border-separator-border bg-background-primary-default overflow-hidden">
+              {/* 5. Auto-scan on push row */}
+              {project.github_repo_full_name ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-body-2-semibold text-text-primary">Auto-scan on push</span>
+                    <span className="text-caption-1-regular text-text-tertiary">
+                      Automatically trigger webhook scans when commits land on the watched branch.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoScan}
+                      disabled={ghNeedsReauth}
+                      onClick={() => setAutoScan((v) => !v)}
+                      className={cx(
+                        "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-body-2-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        autoScan
+                          ? "border-accent-500 bg-accent-50/45 text-text-primary dark:bg-accent-950/25"
+                          : "border-border-button-default bg-background-secondary-default/50 text-text-secondary hover:border-border-button-hover",
+                      )}
+                    >
+                      <span
+                        className={cx(
+                          "flex size-4 items-center justify-center rounded border",
+                          autoScan
+                            ? "border-accent-500 bg-accent-500 text-white"
+                            : "border-border-button-default bg-background-primary-default text-transparent",
+                        )}
+                      >
+                        <RiCheckLine className="size-3" aria-hidden />
+                      </span>
+                      <span>{autoScan ? "Enabled" : "Off"}</span>
+                    </button>
+                    <select
+                      aria-label="Watched branch"
+                      value={autoBranch || defaultBranch}
+                      disabled={!autoScan || ghNeedsReauth || refsLoading}
+                      onChange={(e) => setAutoBranch(e.target.value)}
+                      className="h-8 min-w-[160px] rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none disabled:opacity-50 focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
+                    >
+                      <option value={defaultBranch}>{defaultBranch} (default)</option>
+                      {branchOptions
+                        .filter((r) => r.name !== defaultBranch)
+                        .map((r) => (
+                          <option key={`auto:${r.name}`} value={r.name}>
+                            {r.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Collapsible Advanced options */}
+              <div>
                 <button
                   type="button"
                   aria-expanded={showDeepAdvanced}
                   onClick={() => setShowDeepAdvanced((v) => !v)}
-                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-start transition-colors hover:bg-background-primary-hover/60"
+                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 bg-transparent px-4 py-3 text-start transition-colors hover:bg-background-secondary-default/55 border-0"
                 >
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-body-medium text-text-primary">Advanced options</span>
+                    <span className="text-body-2-semibold text-text-primary">Advanced options</span>
                     <span className="text-caption-1-regular text-text-tertiary">
                       Scan mode ({formatMode(scanMode)}), coverage ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length} modules), excludes, severity gate, DAST &amp; SLA
                     </span>
@@ -942,16 +1021,20 @@ export function UserProjectDetailPage() {
                 </button>
 
                 {showDeepAdvanced ? (
-                  <div className="flex flex-col gap-4 border-t border-separator-border p-3.5 sm:p-4">
+                  <div className="flex flex-col gap-5 border-t border-separator-border bg-background-secondary-default/25 p-4">
                     {/* Scan mode */}
                     <div className="flex flex-col gap-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-body-medium text-text-primary">Scan mode</span>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <span className="text-body-2-semibold text-text-primary">Scan mode</span>
                         <span className="text-caption-1-regular text-text-tertiary">
                           AI executive summary &amp; remediations active by default
                         </span>
                       </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Scan mode">
+                      <div
+                        className="grid grid-cols-1 gap-1 rounded-xl bg-background-secondary-default p-1 sm:grid-cols-2"
+                        role="radiogroup"
+                        aria-label="Scan mode"
+                      >
                         {[
                           {
                             id: "rules_plus_ai" as const,
@@ -975,12 +1058,12 @@ export function UserProjectDetailPage() {
                               className={cx(
                                 "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-start transition-all",
                                 active
-                                  ? "border-accent-500 bg-accent-50/40 text-text-primary shadow-xs dark:bg-accent-950/25"
-                                  : "border-separator-border bg-background-secondary-default/55 text-text-secondary hover:border-border-button-hover hover:text-text-primary",
+                                  ? "border-separator-border bg-background-primary-default text-text-primary shadow-card"
+                                  : "border-transparent bg-transparent text-text-secondary hover:text-text-primary",
                               )}
                             >
-                              <span className="text-body-medium text-text-primary">{m.label}</span>
-                              <span className="text-caption-1-regular text-text-tertiary">{m.hint}</span>
+                              <span className="text-body-2-medium text-text-primary">{m.label}</span>
+                              <span className="text-caption-2-regular text-text-tertiary">{m.hint}</span>
                             </button>
                           );
                         })}
@@ -990,24 +1073,16 @@ export function UserProjectDetailPage() {
                     {/* Coverage modules */}
                     <div className="flex flex-col gap-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-body-medium text-text-primary">
+                        <span className="text-body-2-semibold text-text-primary">
                           Security coverage modules ({activeEnginesList.length}/{ALL_ENGINE_CATALOG.length})
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEngines(buildEnginesMap())}
-                            className="cursor-pointer rounded-md border border-border-button-default bg-background-secondary-default px-2 py-0.5 text-caption-1-medium text-text-primary hover:bg-background-primary-hover"
-                          >
+                          <BuiButton type="button" variant="secondary" size="xs" onClick={() => setEngines(buildEnginesMap())}>
                             Select all
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEngines(buildEnginesMap(CORE_ENGINE_KEYS))}
-                            className="cursor-pointer rounded-md border border-border-button-default bg-background-secondary-default px-2 py-0.5 text-caption-1-medium text-text-secondary hover:text-text-primary"
-                          >
+                          </BuiButton>
+                          <BuiButton type="button" variant="ghost" size="xs" onClick={() => setEngines(buildEnginesMap(CORE_ENGINE_KEYS))}>
                             Core only (3)
-                          </button>
+                          </BuiButton>
                         </div>
                       </div>
                       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
@@ -1021,10 +1096,10 @@ export function UserProjectDetailPage() {
                               aria-checked={checked}
                               onClick={() => setEngines((v) => ({ ...v, [item.key]: !v[item.key] }))}
                               className={cx(
-                                "flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-start transition-colors",
+                                "flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-start transition-colors",
                                 checked
-                                  ? "border-accent-500/70 bg-accent-50/35 text-text-primary dark:bg-accent-950/20"
-                                  : "border-separator-border bg-background-secondary-default/45 text-text-tertiary hover:border-border-button-hover hover:text-text-secondary",
+                                  ? "border-accent-500 bg-accent-50/35 text-text-primary dark:bg-accent-950/20"
+                                  : "border-separator-border bg-background-secondary-default/45 text-text-tertiary hover:text-text-secondary",
                               )}
                             >
                               <span className="min-w-0 truncate">
@@ -1047,14 +1122,14 @@ export function UserProjectDetailPage() {
                       </div>
                     </div>
 
-                    {/* Excludes, Severity Gate, Target, DAST */}
+                    {/* Policy & Targets */}
                     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
                       <label className="flex flex-col gap-1.5">
                         <span className="text-body-2-medium text-text-primary">Severity gate policy</span>
                         <select
                           value={failSeverity}
                           onChange={(e) => setFailSeverity(e.target.value as typeof failSeverity)}
-                          className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          className={INPUT_CLS}
                         >
                           <option value="off">Off (always report)</option>
                           <option value="critical">Fail if ≥ critical</option>
@@ -1070,7 +1145,7 @@ export function UserProjectDetailPage() {
                           onChange={(e) => setTarget(e.target.value)}
                           placeholder={project.github_repo_full_name || "Optional path or URL"}
                           maxLength={512}
-                          className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          className={INPUT_CLS}
                         />
                       </label>
 
@@ -1081,7 +1156,7 @@ export function UserProjectDetailPage() {
                           placeholder="https://app.example.com"
                           value={baseUrl}
                           onChange={(e) => setBaseUrl(e.target.value)}
-                          className="h-9 w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          className={INPUT_CLS}
                         />
                       </label>
 
@@ -1092,13 +1167,13 @@ export function UserProjectDetailPage() {
                           value={pathExcludes}
                           onChange={(e) => setPathExcludes(e.target.value)}
                           placeholder={"node_modules/**\nvendor/**"}
-                          className="w-full rounded-lg border border-border-button-default bg-background-secondary-default/50 px-2.5 py-1.5 font-mono text-caption-1-regular text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          className="w-full rounded-lg border border-border-button-default bg-background-primary-default px-2.5 py-1.5 font-mono text-caption-1-regular text-text-primary outline-none focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
                         />
                       </label>
                     </div>
 
-                    {/* Governance & SLA Policy */}
-                    <div className="flex flex-col gap-2.5 rounded-lg border border-separator-border bg-background-secondary-default/45 p-3">
+                    {/* Governance & SLA */}
+                    <div className="flex flex-col gap-2.5 border-t border-separator-border pt-3.5">
                       <span className="inline-flex items-center gap-1.5 text-body-2-semibold text-text-primary">
                         <RiShieldCheckLine className="size-4 text-accent-500" aria-hidden />
                         Governance &amp; SLA Policy
@@ -1121,7 +1196,7 @@ export function UserProjectDetailPage() {
                             max={90}
                             value={slaCriticalDays}
                             onChange={(e) => setSlaCriticalDays(Number(e.target.value))}
-                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus:ring-2 focus:ring-border-focus-ring"
                           />
                         </label>
                         <label className="flex flex-col gap-1">
@@ -1132,23 +1207,25 @@ export function UserProjectDetailPage() {
                             max={180}
                             value={slaHighDays}
                             onChange={(e) => setSlaHighDays(Number(e.target.value))}
-                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus:ring-2 focus:ring-border-focus-ring"
                           />
                         </label>
                       </div>
                     </div>
 
                     {/* Danger zone */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-rose-background bg-status-rose-background/25 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator-border pt-3.5">
                       <div className="flex flex-col">
-                        <span className="text-body-2-semibold text-text-error-primary">Danger zone</span>
+                        <span className="text-body-2-semibold text-text-error-primary">Delete project</span>
                         <span className="text-caption-1-regular text-text-secondary">
-                          Permanently delete this project and its full scan history.
+                          Permanently remove this project and its complete scan history.
                         </span>
                       </div>
-                      <button
+                      <BuiButton
                         type="button"
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-error-default bg-background-primary-default px-3 text-body-2-medium text-text-error-primary hover:bg-background-tertiary-error"
+                        variant="danger"
+                        size="small"
+                        leadingIcon={RiDeleteBinLine}
                         onClick={async () => {
                           if (!project) return;
                           if (!confirm(`Delete project "${project.name}" and all its scans? This cannot be undone.`)) {
@@ -1162,17 +1239,15 @@ export function UserProjectDetailPage() {
                           }
                         }}
                       >
-                        <RiDeleteBinLine className="size-3.5" aria-hidden />
                         Delete project
-                      </button>
+                      </BuiButton>
                     </div>
                   </div>
                 ) : null}
               </div>
             </div>
 
-            {/* Footer Save / Cancel Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border bg-background-primary-default/70 px-4 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border bg-background-secondary-default/45 px-4 py-2.5">
               <span className="text-caption-1-regular text-text-secondary">
                 {pendingChanges.length > 0
                   ? `${pendingChanges.length} setting${pendingChanges.length === 1 ? "" : "s"} modified — review before saving.`
@@ -1204,6 +1279,365 @@ export function UserProjectDetailPage() {
           </section>
         ) : null}
 
+        {/* Unified Workspace Panel: Scans + Team & Governance */}
+        <section className="flex w-full flex-col overflow-hidden rounded-xl border border-border-table bg-background-primary-default">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-4">
+            <div role="tablist" aria-label="Project sections" className="flex items-center gap-4">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "scans"}
+                onClick={() => setActiveTab("scans")}
+                className={cx(
+                  "inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 bg-transparent py-2.5 text-body-medium outline-none transition-colors",
+                  activeTab === "scans"
+                    ? "border-accent-500 text-text-primary"
+                    : "border-transparent text-text-secondary hover:text-text-primary",
+                )}
+              >
+                <RiRadarLine className="size-4 text-text-tertiary" aria-hidden />
+                <span>Scan history</span>
+                <Counter color={activeTab === "scans" ? "primary" : "neutral"}>{scans.length}</Counter>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "governance"}
+                onClick={() => setActiveTab("governance")}
+                className={cx(
+                  "inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 bg-transparent py-2.5 text-body-medium outline-none transition-colors",
+                  activeTab === "governance"
+                    ? "border-accent-500 text-text-primary"
+                    : "border-transparent text-text-secondary hover:text-text-primary",
+                )}
+              >
+                <RiTeamLine className="size-4 text-text-tertiary" aria-hidden />
+                <span>Team &amp; Governance</span>
+                <Counter>{members.length}</Counter>
+                {pendingApprovals > 0 && (
+                  <Chip variant="caption" color="orange">
+                    {pendingApprovals} pending
+                  </Chip>
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 py-2">
+              {activeTab === "scans" && scans.length > 0 && (
+                <BuiSearchPill
+                  value={scanSearch}
+                  onChange={setScanSearch}
+                  placeholder="Search commits or status…"
+                  className="h-8 min-w-[200px]"
+                />
+              )}
+              {failSeverity !== "off" && (
+                <Chip variant="caption" color="orange">
+                  Gate ≥ {failSeverity}
+                </Chip>
+              )}
+            </div>
+          </div>
+
+          {activeTab === "scans" ? (
+            !filteredScans.length ? (
+              <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+                <p className="m-0 text-body-semibold text-text-primary">
+                  {scans.length ? "No scans match your search" : "No scans yet"}
+                </p>
+                <p className="m-0 max-w-md text-body-2-regular text-text-secondary">
+                  {scans.length
+                    ? "Try clearing the search query to see every recorded run."
+                    : "Start a manual scan above or enable auto-scan on push to monitor every commit."}
+                </p>
+              </div>
+            ) : (
+              <div className="w-full overflow-x-auto">
+                <table className="bui-table">
+                  <thead>
+                    <tr>
+                      <th>Scan / Commit</th>
+                      <th>Status</th>
+                      <th>Trigger</th>
+                      <th>Findings</th>
+                      <th>Duration</th>
+                      <th className="text-right">Report</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredScans.map((scan) => {
+                      const sha = shortCommit(scan.commit_short, scan.commit_sha);
+                      const scanning = scan.status === "queued" || scan.status === "running";
+                      const href = `/user/projects/${projectId}/scans/${scan.id}`;
+                      const when = relativeTime(scan.finished_at || scan.created_at);
+                      const findingsLabel = findingsCountLabel(scan);
+                      const headline = scanHeadline(scan);
+                      const percent = Math.max(
+                        2,
+                        Math.min(100, Number(scan.progress?.percent ?? (scan.status === "running" ? 15 : 4))),
+                      );
+                      const entering = enteringScanIds.includes(scan.id);
+
+                      return (
+                        <tr
+                          key={scan.id}
+                          onClick={() => navigate(href)}
+                          className={cx(
+                            "cursor-pointer transition-colors hover:bg-background-secondary-default/70",
+                            entering && "animate-number-fade",
+                          )}
+                        >
+                          <td>
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-separator-border bg-background-secondary-default text-text-secondary">
+                                {scanning ? (
+                                  <OrbitLoader size="sm" />
+                                ) : (
+                                  <RiRadarLine className="size-3.5" aria-hidden />
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <span className="block max-w-[440px] truncate text-body-medium text-text-primary">
+                                  {headline}
+                                </span>
+                                <span className="flex items-center gap-1.5 text-caption-1-regular text-text-tertiary">
+                                  {sha ? <code className="font-mono text-accent-600 dark:text-accent-400">{sha}</code> : <span>—</span>}
+                                  {when && <span>· {when}</span>}
+                                  {scanning && <span className="font-medium text-accent-500">· {percent}%</span>}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <StatusDot tone={scanStatusTone(scan.status)} label={scan.status.toLowerCase()} />
+                          </td>
+                          <td className="text-body-2-regular text-text-secondary">{scanTriggerLabel(scan)}</td>
+                          <td>
+                            {scanning ? (
+                              <span className="inline-flex items-center gap-1.5 text-caption-1-medium text-text-secondary">
+                                <OrbitLoader size="sm" />
+                                Running
+                              </span>
+                            ) : findingsLabel === "—" || findingsLabel === "…" ? (
+                              <span className="text-text-tertiary">{findingsLabel}</span>
+                            ) : findingsLabel === "0" ? (
+                              <Chip variant="caption" color="lime">
+                                0 findings
+                              </Chip>
+                            ) : (
+                              <Chip variant="caption" color="rose">
+                                {findingsLabel} findings
+                              </Chip>
+                            )}
+                          </td>
+                          <td className="tabular-nums text-body-2-regular text-text-secondary">
+                            {formatScanDuration(scan)}
+                          </td>
+                          <td className="text-right">
+                            {scanning ? (
+                              <BuiButton
+                                type="button"
+                                variant="danger"
+                                size="xs"
+                                disabled={!!scan.cancel_requested}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void cancelScan(scan.id);
+                                }}
+                              >
+                                {scan.cancel_requested ? "Cancelling…" : "Cancel"}
+                              </BuiButton>
+                            ) : (
+                              <BuiButton
+                                type="button"
+                                variant="ghost"
+                                size="small"
+                                trailingIcon={RiArrowRightSLine}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  navigate(href);
+                                }}
+                              >
+                                Report
+                              </BuiButton>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : (
+            <div className="grid grid-cols-1 divide-y divide-separator-border lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+              {/* Project Members */}
+              <div className="flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="m-0 text-body-semibold text-text-primary">Project Members (RBAC)</h3>
+                    <p className="m-0 text-caption-1-regular text-text-tertiary">
+                      Assign Security Leads, Developers, or Read-Only Auditors.
+                    </p>
+                  </div>
+                  <Counter>{members.length}</Counter>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="email"
+                    placeholder="teammate@example.com"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    className="h-9 min-w-[160px] flex-1 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-regular text-text-primary outline-none focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
+                  />
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as "security_lead" | "developer" | "auditor")}
+                    className="h-9 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
+                  >
+                    <option value="security_lead">Security Lead</option>
+                    <option value="developer">Developer</option>
+                    <option value="auditor">Auditor (Read-Only)</option>
+                  </select>
+                  <BuiButton
+                    type="button"
+                    variant="primary"
+                    size="medium"
+                    leadingIcon={RiAddLine}
+                    onClick={async () => {
+                      if (!inviteEmail.trim() || !projectId) return;
+                      const res = await api<{ member: ProjectMember }>(`/workspace/projects/${projectId}/members`, {
+                        method: "POST",
+                        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
+                      });
+                      setMembers((prev) => [...prev.filter((m) => m.user_id !== res.member.user_id), res.member]);
+                      setInviteEmail("");
+                    }}
+                  >
+                    Add
+                  </BuiButton>
+                </div>
+
+                <ul className="m-0 list-none divide-y divide-separator-border border-t border-separator-border p-0">
+                  {members.map((m) => (
+                    <li key={m.id} className="flex items-center justify-between gap-2 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-body-2-semibold text-text-primary">
+                          {m.display_name || m.username || m.email}
+                        </span>
+                        <Chip variant="caption" color={m.role === "owner" ? "blue" : "neutral"}>
+                          {m.role}
+                        </Chip>
+                      </div>
+                      {m.role !== "owner" ? (
+                        <BuiButton
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={async () => {
+                            await api(`/workspace/projects/${projectId}/members/${m.user_id}`, { method: "DELETE" });
+                            setMembers((prev) => prev.filter((x) => x.user_id !== m.user_id));
+                          }}
+                        >
+                          Remove
+                        </BuiButton>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* Suppression Approval Queue */}
+              <div className="flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="m-0 text-body-semibold text-text-primary">Suppression Approval Queue</h3>
+                    <p className="m-0 text-caption-1-regular text-text-tertiary">
+                      Review risk-acceptance and suppression requests.
+                    </p>
+                  </div>
+                  {pendingApprovals > 0 && (
+                    <Chip variant="caption" color="orange">
+                      {pendingApprovals} pending
+                    </Chip>
+                  )}
+                </div>
+
+                {suppressions.length === 0 ? (
+                  <p className="m-0 py-6 text-center text-body-2-regular text-text-tertiary">
+                    No suppressions or risk-acceptance requests yet.
+                  </p>
+                ) : (
+                  <ul className="m-0 list-none divide-y divide-separator-border border-t border-separator-border p-0">
+                    {suppressions.map((s) => (
+                      <li key={s.id} className="py-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <code className="font-mono text-caption-1-medium text-text-primary">
+                                {s.fingerprint.slice(0, 12)}
+                              </code>
+                              <Chip
+                                variant="caption"
+                                color={s.status === "pending_approval" ? "orange" : s.status === "approved" ? "lime" : "neutral"}
+                              >
+                                {s.status.replace(/_/g, " ")}
+                              </Chip>
+                            </div>
+                            <p className="m-0 mt-0.5 text-caption-1-regular text-text-secondary">
+                              {s.justification || s.reason || "No justification provided"}
+                            </p>
+                          </div>
+                          {s.status === "pending_approval" ? (
+                            <div className="flex items-center gap-1.5">
+                              <BuiButton
+                                type="button"
+                                variant="primary"
+                                size="xs"
+                                onClick={async () => {
+                                  const res = await api<{ suppression: FindingSuppressionItem }>(
+                                    `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
+                                    {
+                                      method: "POST",
+                                      body: JSON.stringify({ decision: "approved", expires_in_days: 90 }),
+                                    },
+                                  );
+                                  setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
+                                }}
+                              >
+                                Approve (90d)
+                              </BuiButton>
+                              <BuiButton
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={async () => {
+                                  const res = await api<{ suppression: FindingSuppressionItem }>(
+                                    `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
+                                    {
+                                      method: "POST",
+                                      body: JSON.stringify({ decision: "rejected" }),
+                                    },
+                                  );
+                                  setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
+                                }}
+                              >
+                                Reject
+                              </BuiButton>
+                            </div>
+                          ) : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
         {saveConfirmOpen
           ? createPortal(
               <div className="modal-root" role="presentation">
@@ -1234,11 +1668,11 @@ export function UserProjectDetailPage() {
                         No fields differ from your current saved configuration. Saving will re-apply these project defaults.
                       </p>
                     ) : (
-                      <div className="flex flex-col gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-2.5">
+                      <div className="divide-y divide-separator-border rounded-xl border border-separator-border bg-background-secondary-default/40">
                         {pendingChanges.map((diff) => (
                           <div
                             key={diff.label}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background-primary-default px-2.5 py-2 text-body-2-regular"
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-body-2-regular"
                           >
                             <span className="font-medium text-text-primary">{diff.label}</span>
                             <span className="inline-flex flex-wrap items-center gap-1.5 text-caption-1-medium">
@@ -1318,163 +1752,28 @@ export function UserProjectDetailPage() {
                     .
                   </p>
                   <div className="modal-actions">
-                    <button
+                    <BuiButton
                       type="button"
-                      className="btn ghost"
+                      variant="secondary"
                       onClick={() => setConfirmOpen(false)}
                       disabled={busy}
                     >
                       Cancel
-                    </button>
-                    <button type="button" className="btn" onClick={() => void startScan()} disabled={busy}>
+                    </BuiButton>
+                    <BuiButton
+                      type="button"
+                      variant="primary"
+                      onClick={() => void startScan()}
+                      disabled={busy}
+                    >
                       {busy ? "Starting…" : "Confirm scan"}
-                    </button>
+                    </BuiButton>
                   </div>
                 </div>
               </div>,
               document.body,
             )
           : null}
-
-        {/* Team Access & Suppression Governance */}
-        <div className="my-4 rounded-2xl border border-border-table bg-background-secondary-default p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="m-0 text-body-semibold text-text-primary">Team Access &amp; Suppression Governance</h3>
-              <span className="text-caption-1-regular text-text-secondary">
-                {members.length} member(s) · {suppressions.filter((s) => s.status === "pending_approval").length} pending approval(s)
-              </span>
-            </div>
-            <button type="button" className="btn ghost" onClick={() => setTeamOpen((v) => !v)}>
-              {teamOpen ? "Hide governance" : "Manage team & approvals"}
-            </button>
-          </div>
-
-          {teamOpen ? (
-            <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="rounded-xl bg-background-inner-default p-3.5 shadow-card border border-border-table/60">
-                <h4 className="m-0 mb-2.5 text-body-medium text-text-primary">Project Members (RBAC)</h4>
-                <div className="mb-2.5 flex flex-wrap gap-2">
-                  <input
-                    type="email"
-                    placeholder="teammate@example.com"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    className="flex-1 min-w-[160px]"
-                  />
-                  <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value as "security_lead" | "developer" | "auditor")}>
-                    <option value="security_lead">Security Lead</option>
-                    <option value="developer">Developer</option>
-                    <option value="auditor">Auditor (Read-Only)</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={async () => {
-                      if (!inviteEmail.trim() || !projectId) return;
-                      const res = await api<{ member: ProjectMember }>(`/workspace/projects/${projectId}/members`, {
-                        method: "POST",
-                        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
-                      });
-                      setMembers((prev) => [...prev.filter((m) => m.user_id !== res.member.user_id), res.member]);
-                      setInviteEmail("");
-                    }}
-                  >
-                    Add
-                  </button>
-                </div>
-                <ul className="m-0 list-none p-0 divide-y divide-border-table">
-                  {members.map((m) => (
-                    <li key={m.id} className="flex items-center justify-between py-2">
-                      <span className="flex items-center gap-2">
-                        <strong className="text-body-medium text-text-primary">{m.display_name || m.username || m.email}</strong>
-                        <Chip variant="caption" color="neutral">{m.role}</Chip>
-                      </span>
-                      {m.role !== "owner" ? (
-                        <button
-                          type="button"
-                          className="btn ghost"
-                          onClick={async () => {
-                            await api(`/workspace/projects/${projectId}/members/${m.user_id}`, { method: "DELETE" });
-                            setMembers((prev) => prev.filter((x) => x.user_id !== m.user_id));
-                          }}
-                        >
-                          Remove
-                        </button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="rounded-xl bg-background-inner-default p-3.5 shadow-card border border-border-table/60">
-                <h4 className="m-0 mb-2.5 text-body-medium text-text-primary">Suppression Approval Queue</h4>
-                {suppressions.length === 0 ? (
-                  <p className="muted small">No suppressions or risk-acceptance requests yet.</p>
-                ) : (
-                  <ul className="m-0 list-none p-0 divide-y divide-border-table">
-                    {suppressions.map((s) => (
-                      <li key={s.id} className="py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <code>{s.fingerprint.slice(0, 12)}</code> ·{" "}
-                            <Chip variant="caption" color={s.status === "pending_approval" ? "orange" : "neutral"}>
-                              {s.status}
-                            </Chip>
-                            <div className="muted small">{s.justification || s.reason || "No justification provided"}</div>
-                          </div>
-                          {s.status === "pending_approval" ? (
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                className="btn"
-                                onClick={async () => {
-                                  const res = await api<{ suppression: FindingSuppressionItem }>(
-                                    `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
-                                    {
-                                      method: "POST",
-                                      body: JSON.stringify({ decision: "approved", expires_in_days: 90 }),
-                                    },
-                                  );
-                                  setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
-                                }}
-                              >
-                                Approve (90d)
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost"
-                                onClick={async () => {
-                                  const res = await api<{ suppression: FindingSuppressionItem }>(
-                                    `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
-                                    {
-                                      method: "POST",
-                                      body: JSON.stringify({ decision: "rejected" }),
-                                    },
-                                  );
-                                  setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
-                                }}
-                              >
-                                Reject
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          ) : null}
-        </div>
-
-        <ScanHistoryList
-          scans={scans}
-          projectId={projectId}
-          enteringIds={enteringScanIds}
-          onCancel={(id) => void cancelScan(id)}
-        />
       </div>
     </main>
   );

@@ -41,9 +41,9 @@ interface FindingsToolbarProps {
 }
 
 const SELECT_CLS =
-  "h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-medium text-text-primary outline-none transition-colors focus:border-border-focus-ring cursor-pointer";
+  "h-8 rounded-full border border-border-button-default bg-background-primary-default px-3 text-caption-1-medium text-text-primary outline-none transition-colors hover:border-border-button-hover focus:border-border-focus-ring cursor-pointer";
 const ACTIVE_SELECT_CLS =
-  "h-8 rounded-lg border border-accent-500 bg-status-blue-background px-2.5 text-caption-1-semibold text-status-blue-text outline-none cursor-pointer";
+  "h-8 rounded-full border border-accent-500 bg-status-blue-background px-3 text-caption-1-semibold text-status-blue-text outline-none cursor-pointer";
 
 export function FindingsToolbar({
   searchQuery,
@@ -62,96 +62,88 @@ export function FindingsToolbar({
   hasActiveFilters,
 }: FindingsToolbarProps) {
   return (
-    <div className="mb-3 flex flex-col gap-2.5 border-b border-border-table pb-3">
-      {/* Top row: Search input + Results summary */}
+    <div className="flex flex-col gap-2.5 border-b border-separator-border px-3.5 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <BuiSearchPill
-          value={searchQuery}
-          onChange={onSearchChange}
-          placeholder="Search title, file, CVE, or rule ID…"
-          className="flex-1 min-w-[220px] max-w-[380px]"
-        />
-
-        <div className="flex items-center gap-2.5 text-caption-1-medium">
-          <span className="text-text-secondary">
-            Showing <strong className="text-text-primary tabular-nums">{filteredCount}</strong> of{" "}
-            <strong className="text-text-primary tabular-nums">{totalCount}</strong> findings
+        <div className="flex flex-col">
+          <span className="text-caption-1-medium text-text-tertiary">Security findings</span>
+          <span className="text-body-medium text-text-primary">
+            Showing <strong className="tabular-nums">{filteredCount}</strong> of{" "}
+            <strong className="tabular-nums">{totalCount}</strong>
           </span>
-          {hasActiveFilters ? (
-            <BuiButton type="button" variant="ghost" size="xs" onClick={onResetFilters}>
-              Reset filters
-            </BuiButton>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Controls row: Sort By, Group By, Threat, Severity */}
-      <div className="flex flex-wrap items-center gap-2.5 text-caption-1-medium">
-        <div className="flex items-center gap-1.5">
-          <label className="text-text-secondary whitespace-nowrap">Sort by:</label>
-          <select
-            value={sortBy}
-            onChange={(e) => onSortChange(e.target.value as SortOption)}
-            className={SELECT_CLS}
-          >
-            <option value="risk_desc">Risk Score (High to Low)</option>
-            <option value="risk_asc">Risk Score (Low to High)</option>
-            <option value="priority_desc">Priority / Exploit Score (High to Low)</option>
-            <option value="severity_desc">Severity (Critical to Info)</option>
-            <option value="severity_asc">Severity (Info to Critical)</option>
-            <option value="epss_desc">EPSS Score (Highest Exploitability)</option>
-            <option value="title_asc">Title (A to Z)</option>
-            <option value="title_desc">Title (Z to A)</option>
-            <option value="engine_asc">Analysis Layer (A to Z)</option>
-            <option value="sla_asc">SLA Due Date (Urgent / Breached)</option>
-          </select>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <label className="text-text-secondary whitespace-nowrap">Group by:</label>
-          <select
-            value={groupBy}
-            onChange={(e) => onGroupChange(e.target.value as GroupByOption)}
-            className={SELECT_CLS}
-          >
-            <option value="none">None (Flat list)</option>
-            <option value="severity">Severity (Critical, High, Medium, Low)</option>
-            <option value="vuln_family">Vulnerability Category (SAST, SCA, Secret)</option>
-            <option value="engine">Analysis Layer (SAST, SCA, Secrets)</option>
-            <option value="status">Finding Status (Open, Triaged, Fixed)</option>
-            <option value="exploitability">Threat Level (KEV, High EPSS, Standard)</option>
-          </select>
-        </div>
+        <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+          <BuiSearchPill
+            value={searchQuery}
+            onChange={onSearchChange}
+            placeholder="Search title, file, CVE, or rule ID…"
+            className="h-8 min-w-[200px] flex-1 sm:max-w-[300px]"
+          />
 
-        <div className="flex items-center gap-1.5">
-          <label className="text-text-secondary whitespace-nowrap">Threat:</label>
           <select
-            value={threatFilter}
-            onChange={(e) => onThreatFilterChange(e.target.value as ThreatFilter)}
-            className={threatFilter !== "all" ? ACTIVE_SELECT_CLS : SELECT_CLS}
-          >
-            <option value="all">All Findings</option>
-            <option value="kev">Actively Exploited (KEV)</option>
-            <option value="high_epss">High EPSS (&gt;10%)</option>
-            <option value="multi_engine">Cross-Layer Confirmed (2+)</option>
-            <option value="license">License Risks</option>
-          </select>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <label className="text-text-secondary whitespace-nowrap">Severity:</label>
-          <select
+            aria-label="Filter by severity"
             value={severityFilter}
             onChange={(e) => onSeverityFilterChange(e.target.value)}
             className={severityFilter !== "all" ? ACTIVE_SELECT_CLS : SELECT_CLS}
           >
-            <option value="all">All Severities</option>
+            <option value="all">Severity: All</option>
             <option value="critical">Critical</option>
             <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
             <option value="info">Info</option>
           </select>
+
+          <select
+            aria-label="Filter by threat signal"
+            value={threatFilter}
+            onChange={(e) => onThreatFilterChange(e.target.value as ThreatFilter)}
+            className={threatFilter !== "all" ? ACTIVE_SELECT_CLS : SELECT_CLS}
+          >
+            <option value="all">Threat: All</option>
+            <option value="kev">Actively Exploited (KEV)</option>
+            <option value="high_epss">High EPSS (&gt;10%)</option>
+            <option value="multi_engine">Cross-Layer Confirmed (2+)</option>
+            <option value="license">License Risks</option>
+          </select>
+
+          <select
+            aria-label="Group findings by"
+            value={groupBy}
+            onChange={(e) => onGroupChange(e.target.value as GroupByOption)}
+            className={groupBy !== "none" ? ACTIVE_SELECT_CLS : SELECT_CLS}
+          >
+            <option value="none">Group: None</option>
+            <option value="severity">Group: Severity</option>
+            <option value="vuln_family">Group: Category</option>
+            <option value="engine">Group: Analysis Layer</option>
+            <option value="status">Group: Status</option>
+            <option value="exploitability">Group: Threat Level</option>
+          </select>
+
+          <select
+            aria-label="Sort findings by"
+            value={sortBy}
+            onChange={(e) => onSortChange(e.target.value as SortOption)}
+            className={SELECT_CLS}
+          >
+            <option value="risk_desc">Sort: Risk (High → Low)</option>
+            <option value="risk_asc">Sort: Risk (Low → High)</option>
+            <option value="priority_desc">Sort: Priority Score</option>
+            <option value="severity_desc">Sort: Severity (High → Low)</option>
+            <option value="severity_asc">Sort: Severity (Low → High)</option>
+            <option value="epss_desc">Sort: EPSS Probability</option>
+            <option value="title_asc">Sort: Title (A → Z)</option>
+            <option value="title_desc">Sort: Title (Z → A)</option>
+            <option value="engine_asc">Sort: Analysis Layer</option>
+            <option value="sla_asc">Sort: SLA Due Date</option>
+          </select>
+
+          {hasActiveFilters ? (
+            <BuiButton type="button" variant="ghost" size="xs" onClick={onResetFilters}>
+              Reset
+            </BuiButton>
+          ) : null}
         </div>
       </div>
     </div>
