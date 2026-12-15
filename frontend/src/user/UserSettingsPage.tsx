@@ -15,15 +15,13 @@ import {
   RiSideBarLine,
   RiSparklingLine,
   RiSunLine,
-  RiUser3Line,
 } from "@remixicon/react";
 import { cx } from "@/utils/cx";
 import { BuiButton, BuiButtonLink } from "../components/boardui/Button";
 import { Chip, StatusDot } from "../components/boardui/Chip";
 import { BuiPageHeader, BuiSearchPill } from "../components/boardui/MarketingWidgets";
 import { BuiSwitch } from "../components/boardui/Switch";
-import { api, type User } from "../lib/api";
-import { avatarUrl, formatStatus } from "../lib/avatars";
+import { api } from "../lib/api";
 import { readNavCollapsed, subscribeNavCollapsed, writeNavCollapsed } from "../lib/navPreference";
 import {
   readPreferences,
@@ -35,7 +33,6 @@ import {
   applyThemeWithTransition,
   cycleTheme,
   themeLabel,
-  useThemeMode,
   useThemePreference,
   type ThemeId,
 } from "../lib/theme";
@@ -43,7 +40,6 @@ import { formatLocalDateTime } from "../lib/time";
 import type { GitHubStatus } from "../lib/workspace";
 
 type ShellContext = {
-  user: User;
   onOpenMobileNav?: () => void;
 };
 
@@ -120,10 +116,8 @@ function ThemeWireframe({ mode }: { mode: ThemeId }) {
 /** User workspace settings — self-contained inside /user/. */
 export function UserSettingsPage() {
   const outlet = useOutletContext<ShellContext | null>();
-  const user = outlet?.user;
 
   const themePreference = useThemePreference();
-  const resolvedTheme = useThemeMode();
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => readNavCollapsed("user"));
   const [prefs, setPrefs] = useState<UserPreferences>(() => readPreferences());
   const [saved, setSaved] = useState(false);
@@ -301,128 +295,9 @@ export function UserSettingsPage() {
           />
         </div>
 
-        {/* Asymmetric Workbench Grid */}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)] xl:items-start">
-          {/* Left Sticky Context & Live Preview Rail */}
-          <aside className="flex flex-col gap-3 xl:sticky xl:top-5">
-            <section className="flex flex-col gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-body-semibold text-text-primary">Workspace preview</span>
-                <Chip variant="caption" color={resolvedTheme === "dark" ? "purple" : "blue"}>
-                  {resolvedTheme === "dark" ? "Dark" : "Light"}
-                </Chip>
-              </div>
-
-              {/* Miniature live console reflecting theme + sidebar layout */}
-              <div
-                className="flex h-36 w-full overflow-hidden rounded-lg border border-separator-border bg-background-full p-2 gap-2 shadow-2xs transition-all duration-200"
-                aria-hidden="true"
-              >
-                <div
-                  className={cx(
-                    "flex shrink-0 flex-col justify-between rounded-md border border-separator-border bg-background-secondary-default p-1.5 transition-all duration-200",
-                    navCollapsed ? "w-7 items-center" : "w-20",
-                  )}
-                >
-                  <div className="flex flex-col gap-1.5 w-full">
-                    <div className={cx("flex items-center gap-1.5", navCollapsed && "justify-center")}>
-                      <span className="size-3 rounded-sm bg-accent-500 shrink-0" />
-                      {!navCollapsed ? <span className="h-2 w-10 rounded-sm bg-text-primary/75" /> : null}
-                    </div>
-                    <div className="mt-1 flex flex-col gap-1">
-                      <span className={cx("h-2.5 rounded bg-accent-500/85", navCollapsed ? "w-4 mx-auto" : "w-full")} />
-                      <span className={cx("h-2 rounded bg-background-tertiary-default", navCollapsed ? "w-4 mx-auto" : "w-4/5")} />
-                      <span className={cx("h-2 rounded bg-background-tertiary-default", navCollapsed ? "w-4 mx-auto" : "w-3/4")} />
-                    </div>
-                  </div>
-                  <span className={cx("h-3 rounded-full bg-background-tertiary-default", navCollapsed ? "w-3" : "w-full")} />
-                </div>
-
-                <div className="flex min-w-0 flex-1 flex-col gap-2 py-0.5">
-                  <div className="flex items-center justify-between">
-                    <span className="h-2.5 w-16 rounded-sm bg-text-primary/80" />
-                    <span className="h-2 w-8 rounded-full bg-accent-500/35" />
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div className="h-9 rounded-md border border-separator-border bg-background-secondary-default p-1.5 flex flex-col justify-between">
-                      <span className="h-1.5 w-8 rounded-sm bg-text-tertiary/60" />
-                      <span className="h-2.5 w-6 rounded-sm bg-text-primary/80" />
-                    </div>
-                    <div className="h-9 rounded-md border border-separator-border bg-background-secondary-default p-1.5 flex flex-col justify-between">
-                      <span className="h-1.5 w-9 rounded-sm bg-text-tertiary/60" />
-                      <span className="h-2.5 w-7 rounded-sm bg-accent-500/85" />
-                    </div>
-                  </div>
-                  <div className="flex-1 rounded-md border border-separator-border bg-background-primary-default p-1.5 flex flex-col justify-center gap-1">
-                    <span className="h-1.5 w-full rounded-sm bg-background-tertiary-default" />
-                    <span className="h-1.5 w-3/4 rounded-sm bg-background-tertiary-default" />
-                  </div>
-                </div>
-              </div>
-
-              {/* 3 summary sub-tiles */}
-              <div className="grid grid-cols-3 gap-1.5">
-                <div className="flex flex-col gap-0.5 rounded-lg border border-separator-border/70 bg-background-inner-default px-2.5 py-1.5 shadow-2xs">
-                  <span className="text-caption-1-regular text-text-tertiary">Theme</span>
-                  <span className="truncate text-body-2-medium text-text-primary">{themeLabel(themePreference)}</span>
-                </div>
-                <div className="flex flex-col gap-0.5 rounded-lg border border-separator-border/70 bg-background-inner-default px-2.5 py-1.5 shadow-2xs">
-                  <span className="text-caption-1-regular text-text-tertiary">Sidebar</span>
-                  <span className="truncate text-body-2-medium text-text-primary">
-                    {navCollapsed ? "Rail" : "Expanded"}
-                  </span>
-                </div>
-                <div className="flex flex-col gap-0.5 rounded-lg border border-separator-border/70 bg-background-inner-default px-2.5 py-1.5 shadow-2xs">
-                  <span className="text-caption-1-regular text-text-tertiary">Alerts</span>
-                  <span className="truncate text-body-2-medium text-text-primary tabular-nums">
-                    {enabledAlertsCount}/3 on
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            {/* Account Summary */}
-            {user ? (
-              <section className="flex flex-col gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5">
-                <div className="flex items-center gap-3">
-                  <img
-                    src={avatarUrl(user.avatar)}
-                    alt=""
-                    width={40}
-                    height={40}
-                    className="size-10 shrink-0 rounded-full border border-separator-border bg-background-primary-default object-cover"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <p className="m-0 truncate text-body-semibold text-text-primary">{user.display_name}</p>
-                      <Chip variant="caption" color="lime">
-                        {formatStatus(user.status)}
-                      </Chip>
-                    </div>
-                    <p className="m-0 truncate text-body-2-regular text-text-secondary">
-                      {user.username ? `@${user.username}` : user.email}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-2 border-t border-separator-border/70 pt-2.5">
-                  <span className="truncate text-caption-1-regular text-text-tertiary">{user.email}</span>
-                  <BuiButtonLink
-                    to="/user/profile"
-                    variant="secondary"
-                    size="small"
-                    leadingIcon={RiUser3Line}
-                    trailingIcon={RiArrowRightUpLine}
-                  >
-                    Profile
-                  </BuiButtonLink>
-                </div>
-              </section>
-            ) : null}
-          </aside>
-
-          {/* Right Organized Settings Modules */}
-          <div className="flex min-w-0 flex-col gap-4">
-            {!hasVisibleSections ? (
+        {/* Settings Modules */}
+        <div className="flex min-w-0 flex-col gap-4">
+          {!hasVisibleSections ? (
               <div className="empty-state flex flex-col items-center justify-center gap-2 text-center">
                 <p className="m-0 text-body-semibold text-text-primary">No matching settings</p>
                 <p className="m-0 text-body-2-regular text-text-secondary">
@@ -837,7 +712,6 @@ export function UserSettingsPage() {
                 </div>
               </section>
             ) : null}
-          </div>
         </div>
       </div>
     </main>
