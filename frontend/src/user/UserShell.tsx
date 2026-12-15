@@ -5,7 +5,7 @@ import { UserNav } from "./UserNav";
 import { LoadingMark } from "../components/LoadingMark";
 import { api } from "../lib/api";
 import type { User } from "../lib/api";
-import { readNavCollapsed, writeNavCollapsed } from "../lib/navPreference";
+import { readNavCollapsed, subscribeNavCollapsed, writeNavCollapsed } from "../lib/navPreference";
 import { applyTheme, readTheme } from "../lib/theme";
 
 /** User workspace shell — never mounts admin-area UI. */
@@ -17,6 +17,7 @@ export function UserShell() {
 
   useEffect(() => {
     applyTheme(readTheme(), { persist: false });
+    return subscribeNavCollapsed("user", setCollapsed);
   }, []);
 
   useEffect(() => {

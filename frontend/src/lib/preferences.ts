@@ -6,7 +6,7 @@ export type UserPreferences = {
 
 const KEY = "veritas.user.preferences";
 
-const DEFAULTS: UserPreferences = {
+export const DEFAULT_PREFERENCES: UserPreferences = {
   emailSecurityAlerts: true,
   emailProductUpdates: false,
   emailWeeklyDigest: false,
@@ -15,15 +15,21 @@ const DEFAULTS: UserPreferences = {
 export function readPreferences(): UserPreferences {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return { ...DEFAULTS };
-    return { ...DEFAULTS, ...JSON.parse(raw) };
+    if (!raw) return { ...DEFAULT_PREFERENCES };
+    return { ...DEFAULT_PREFERENCES, ...JSON.parse(raw) };
   } catch {
-    return { ...DEFAULTS };
+    return { ...DEFAULT_PREFERENCES };
   }
 }
 
 export function writePreferences(next: UserPreferences) {
   localStorage.setItem(KEY, JSON.stringify(next));
+}
+
+export function resetPreferences(): UserPreferences {
+  const next = { ...DEFAULT_PREFERENCES };
+  writePreferences(next);
+  return next;
 }
 
 export function initialsFromName(name: string): string {
