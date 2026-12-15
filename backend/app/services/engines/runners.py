@@ -113,11 +113,15 @@ def _filter_findings(
 
 
 def _which(*names: str) -> str | None:
-    venv_dir = Path(sys.executable).resolve().parent
+    search_dirs = [Path(sys.executable).parent]
+    resolved_dir = Path(sys.executable).resolve().parent
+    if resolved_dir not in search_dirs:
+        search_dirs.append(resolved_dir)
     for name in names:
-        candidate = venv_dir / name
-        if candidate.is_file():
-            return str(candidate)
+        for d in search_dirs:
+            candidate = d / name
+            if candidate.is_file():
+                return str(candidate)
         path = shutil.which(name)
         if path:
             return path
