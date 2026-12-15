@@ -1,53 +1,91 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useOutletContext } from "react-router-dom";
-import { RiAddLine, RiFolderShield2Line } from "@remixicon/react";
+import { useNavigate, useOutletContext } from "react-router-dom";
+import {
+  RiAddLine,
+  RiArrowRightSLine,
+  RiArrowRightUpLine,
+  RiCloseLine,
+  RiDeleteBinLine,
+  RiExternalLinkLine,
+  RiFolderShield2Line,
+  RiGitBranchLine,
+  RiGitCommitLine,
+  RiGithubFill,
+  RiMore2Fill,
+  RiPencilLine,
+  RiRadarLine,
+  RiShieldCheckLine,
+} from "@remixicon/react";
 import { LoadingMark } from "../components/LoadingMark";
-import { BuiButtonLink } from "../components/boardui/Button";
-import { BuiPageHeader, BuiSearchPill } from "../components/boardui/MarketingWidgets";
+import { OrbitLoader } from "../components/OrbitLoader";
+import { BuiButton, BuiButtonLink } from "../components/boardui/Button";
+import { Chip, StatusDot } from "../components/boardui/Chip";
+import {
+  BuiPageHeader,
+  BuiSearchPill,
+  BuiStatRow,
+  BuiTableCard,
+  type BuiStatItem,
+} from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
+import { useDocumentTitle } from "../lib/documentTitle";
+import { relativeTime, shortCommit } from "../lib/scanDisplay";
+import { formatLocalDateTime } from "../lib/time";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
-import { findingsCountLabel, relativeTime, shortCommit } from "../lib/scanDisplay";
 import type { Project, Scan } from "../lib/workspace";
+import { cx } from "@/utils/cx";
 import { ScanHistoryList } from "./ScanHistoryList";
 
-function GitHubIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M12 2C6.48 2 2 6.58 2 12.26c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 7.5c.85 0 1.71.12 2.51.34 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.8-4.57 5.06.36.32.68.94.68 1.9v2.81c0 .27.18.59.69.49A10.03 10.03 0 0 0 22 12.26C22 6.58 17.52 2 12 2z"
-      />
-    </svg>
-  );
-}
+type ProjectFilter = "all" | "auto" | "findings" | "unscanned";
 
-function GitCommitIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
-      <path d="M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0Zm0 1.5a6.5 6.5 0 0 1 5.92 3.826 3.998 3.998 0 0 0-4.42 2.174h-3a3.998 3.998 0 0 0-4.42-2.174A6.5 6.5 0 0 1 8 1.5Z" />
-    </svg>
-  );
+const INPUT_CLS =
+  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-regular text-text-primary outline-none transition-colors placeholder:text-text-tertiary focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring disabled:opacity-50";
+
+function projectFindingsColor(scan: Scan): "rose" | "orange" | "yellow" {
+  const bySev = scan.summary?.by_severity;
+  if (scan.summary?.policy_failed) return "rose";
+  if ((bySev?.critical ?? 0) > 0) return "rose";
+  if ((bySev?.high ?? 0) > 0) return "orange";
+  return "yellow";
 }
 
 function RenameProjectModal({
   project,
   onClose,
-  onRenamed,
+  onSaved,
 }: {
   project: Project;
   onClose: () => void;
-  onRenamed: (newName: string) => void;
+  onSaved: (updated: Project) => void;
 }) {
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setError("Project name cannot be empty");
+      setError("Project name cannot be empty.");
       return;
     }
     if (trimmed === project.name) {
@@ -57,73 +95,91 @@ function RenameProjectModal({
     setBusy(true);
     setError(null);
     try {
-      await api<{ project: Project }>(`/workspace/projects/${project.id}`, {
+      const res = await api<{ project: Project }>(`/workspace/projects/${project.id}`, {
         method: "PATCH",
         body: JSON.stringify({ name: trimmed }),
       });
-      onRenamed(trimmed);
-      onClose();
-    } catch (err: unknown) {
-      setError((err as Error).message || "Failed to rename project");
+      onSaved(res.project);
+    } catch (err) {
+      setError((err as Error).message || "Could not rename project.");
       setBusy(false);
     }
   }
 
   return createPortal(
-    <div className="modal-root" role="presentation">
-      <button
-        type="button"
-        className="modal-backdrop"
-        aria-label="Close dialog"
-        onClick={onClose}
-      />
-      <div className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
-        <div className="modal-head">
-          <div>
-            <p className="modal-kicker">Manage</p>
-            <h2 id="rename-modal-title">Rename project</h2>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="rename-project-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div className="w-full max-w-md rounded-2xl border border-separator-border bg-background-primary-default p-6 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-text-secondary">
+              <RiPencilLine className="size-4" aria-hidden />
+            </span>
+            <div>
+              <h2
+                id="rename-project-title"
+                className="m-0 text-body-semibold text-text-primary"
+              >
+                Rename project
+              </h2>
+              <p className="m-0 mt-0.5 text-caption-1-regular text-text-secondary">
+                Update display label across your workspace.
+              </p>
+            </div>
           </div>
-          <button
+          <BuiButton
             type="button"
-            className="modal-close"
-            aria-label="Close"
+            variant="ghost"
+            size="xs"
+            iconOnly
+            leadingIcon={RiCloseLine}
+            disabled={busy}
+            aria-label="Close modal"
             onClick={onClose}
-          >
-            <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
+          />
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="modal-form">
-          {error ? (
-            <div className="notice error" role="alert" style={{ marginBottom: "1rem" }}>
-              {error}
-            </div>
-          ) : null}
-          <label htmlFor="rename-project-name">Project name</label>
-          <input
-            id="rename-project-name"
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            disabled={busy}
-            autoFocus
-            maxLength={100}
-            required
-          />
-          <div className="modal-actions" style={{ marginTop: "1.25rem" }}>
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={onClose}
-              disabled={busy}
+        <form onSubmit={handleSubmit} className="mt-5 flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="rename-project-input"
+              className="text-caption-1-semibold text-text-secondary"
             >
+              Project name
+            </label>
+            <input
+              ref={inputRef}
+              id="rename-project-input"
+              type="text"
+              className={INPUT_CLS}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={80}
+              disabled={busy}
+              placeholder="e.g. backend-api"
+            />
+          </div>
+
+          {error && (
+            <p className="m-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-caption-1-medium text-text-status-rose">
+              {error}
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <BuiButton type="button" variant="secondary" disabled={busy} onClick={onClose}>
               Cancel
-            </button>
-            <button type="submit" className="btn" disabled={busy || !name.trim()}>
-              {busy ? "Saving…" : "Save changes"}
-            </button>
+            </BuiButton>
+            <BuiButton type="submit" variant="primary" disabled={busy}>
+              {busy ? "Saving…" : "Save name"}
+            </BuiButton>
           </div>
         </form>
       </div>
@@ -139,82 +195,117 @@ function DeleteProjectModal({
 }: {
   project: Project;
   onClose: () => void;
-  onDeleted: () => void;
+  onDeleted: (projectId: string) => void;
 }) {
+  const [confirmName, setConfirmName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleDelete() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
+  const matches = confirmName.trim() === project.name;
+
+  async function handleDelete(e: FormEvent) {
+    e.preventDefault();
+    if (!matches || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api(`/workspace/projects/${project.id}`, {
-        method: "DELETE",
-      });
-      onDeleted();
-      onClose();
-    } catch (err: unknown) {
-      setError((err as Error).message || "Failed to delete project");
+      await api(`/workspace/projects/${project.id}`, { method: "DELETE" });
+      onDeleted(project.id);
+    } catch (err) {
+      setError((err as Error).message || "Could not delete project.");
       setBusy(false);
     }
   }
 
   return createPortal(
-    <div className="modal-root" role="presentation">
-      <button
-        type="button"
-        className="modal-backdrop"
-        aria-label="Close dialog"
-        onClick={onClose}
-      />
-      <div className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
-        <div className="modal-head">
-          <div>
-            <p className="modal-kicker" style={{ color: "var(--danger)" }}>Danger Zone</p>
-            <h2 id="delete-modal-title">Delete project</h2>
-          </div>
-          <button
-            type="button"
-            className="modal-close"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-
-        <div style={{ padding: "0.5rem 0 1rem" }}>
-          {error ? (
-            <div className="notice error" role="alert" style={{ marginBottom: "1rem" }}>
-              {error}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-project-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div className="w-full max-w-md rounded-2xl border border-separator-border bg-background-primary-default p-6 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-text-status-rose">
+              <RiDeleteBinLine className="size-4" aria-hidden />
+            </span>
+            <div>
+              <h2
+                id="delete-project-title"
+                className="m-0 text-body-semibold text-text-primary"
+              >
+                Delete project
+              </h2>
+              <p className="m-0 mt-0.5 text-caption-1-regular text-text-secondary">
+                This permanently removes scans, findings, and webhooks.
+              </p>
             </div>
-          ) : null}
-          <p className="modal-copy">
-            Are you sure you want to delete <strong>{project.name}</strong>? This will permanently
-            remove the project, its settings, and all associated scan history. This action cannot be undone.
-          </p>
+          </div>
+          <BuiButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            iconOnly
+            leadingIcon={RiCloseLine}
+            disabled={busy}
+            aria-label="Close modal"
+            onClick={onClose}
+          />
         </div>
 
-        <div className="modal-actions">
-          <button
-            type="button"
-            className="btn ghost"
-            onClick={onClose}
-            disabled={busy}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn danger"
-            onClick={() => void handleDelete()}
-            disabled={busy}
-          >
-            {busy ? "Deleting…" : "Delete project"}
-          </button>
-        </div>
+        <form onSubmit={handleDelete} className="mt-5 flex flex-col gap-4">
+          <p className="m-0 rounded-xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5 text-body-2-regular text-text-secondary">
+            Type{" "}
+            <strong className="font-semibold text-text-primary">{project.name}</strong>{" "}
+            below to confirm permanent deletion.
+          </p>
+
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="delete-project-confirm"
+              className="text-caption-1-semibold text-text-secondary"
+            >
+              Confirmation
+            </label>
+            <input
+              id="delete-project-confirm"
+              type="text"
+              className={INPUT_CLS}
+              value={confirmName}
+              onChange={(e) => setConfirmName(e.target.value)}
+              placeholder={project.name}
+              disabled={busy}
+              autoFocus
+            />
+          </div>
+
+          {error && (
+            <p className="m-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-caption-1-medium text-text-status-rose">
+              {error}
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <BuiButton type="button" variant="secondary" disabled={busy} onClick={onClose}>
+              Cancel
+            </BuiButton>
+            <BuiButton type="submit" variant="danger" disabled={!matches || busy}>
+              {busy ? "Deleting…" : "Delete project"}
+            </BuiButton>
+          </div>
+        </form>
       </div>
     </div>,
     document.body,
@@ -223,293 +314,362 @@ function DeleteProjectModal({
 
 function ProjectRowMenu({
   project,
+  onOpen,
   onRename,
   onDelete,
 }: {
   project: Project;
+  onOpen: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
-  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  function toggle(e: React.MouseEvent) {
-    e.stopPropagation();
-    e.preventDefault();
-    if (!open) {
-      if (triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        const spaceBelow = window.innerHeight - rect.bottom;
-        const top = spaceBelow < 280 ? Math.max(10, rect.top - 270) : rect.bottom + 6;
-        setMenuPos({
-          top,
-          right: Math.max(12, window.innerWidth - rect.right),
-        });
-      }
-      setOpen(true);
-    } else {
-      setOpen(false);
-    }
-  }
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    function onDocClick(e: MouseEvent) {
-      if (
-        !triggerRef.current?.contains(e.target as Node) &&
-        !panelRef.current?.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
+
+    function updatePosition() {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuWidth = 196;
+      const left = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, rect.right - menuWidth));
+      const top = Math.min(window.innerHeight - 160, rect.bottom + 6);
+      setCoords({ top, left });
     }
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
-    }
-    function onScroll() {
+
+    updatePosition();
+
+    function handlePointerDown(e: MouseEvent) {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     }
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", onScroll, { passive: true });
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePosition);
     return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePosition);
     };
   }, [open]);
 
-  function handleCopyId(e: React.MouseEvent) {
-    e.stopPropagation();
-    void navigator.clipboard?.writeText(project.id);
-    setCopied(true);
-    window.setTimeout(() => {
-      setCopied(false);
-      setOpen(false);
-    }, 800);
-  }
-
   return (
-    <div className="project-menu-wrap">
+    <>
       <button
         ref={triggerRef}
         type="button"
-        className={`project-menu-trigger ${open ? "active" : ""}`}
-        aria-label={`Options for ${project.name}`}
+        aria-label={`Actions for ${project.name}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={toggle}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-transparent bg-transparent text-text-secondary transition-colors hover:border-separator-border hover:bg-background-secondary-default hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
       >
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-          <circle cx="12" cy="5" r="1.6" />
-          <circle cx="12" cy="12" r="1.6" />
-          <circle cx="12" cy="19" r="1.6" />
-        </svg>
+        <RiMore2Fill className="size-4" aria-hidden />
       </button>
 
-      {open && menuPos
-        ? createPortal(
-            <div
-              ref={panelRef}
-              className="project-menu-panel"
-              style={{
-                position: "fixed",
-                top: `${menuPos.top}px`,
-                right: `${menuPos.right}px`,
-                zIndex: 9999,
+      {open &&
+        coords &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            style={{ top: coords.top, left: coords.left }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-[196px] overflow-hidden rounded-xl border border-separator-border bg-background-primary-default p-1.5 shadow-xl"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpen();
               }}
-              role="menu"
-              aria-label={`Actions for ${project.name}`}
-              onClick={(e) => e.stopPropagation()}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-body-2-medium text-text-primary transition-colors hover:bg-background-secondary-default"
             >
-              <button
-                type="button"
-                className="project-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  navigate(`/user/projects/${project.id}`);
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                  <polyline points="15 3 21 3 21 9" />
-                  <line x1="10" y1="14" x2="21" y2="3" />
-                </svg>
-                <span>Open project</span>
-              </button>
-
-              <button
-                type="button"
-                className="project-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  onRename();
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                </svg>
-                <span>Rename project</span>
-              </button>
-
-              <button
-                type="button"
-                className="project-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  navigate(`/user/projects/${project.id}#advanced`);
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                </svg>
-                <span>Project settings</span>
-              </button>
-
-              <button
-                type="button"
-                className="project-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  navigate(`/user/projects/${project.id}`);
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polygon points="5 3 19 12 5 21 5 3" />
-                </svg>
-                <span>Start scan</span>
-              </button>
-
-              {project.github_repo_full_name ? (
-                <button
-                  type="button"
-                  className="project-menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpen(false);
-                    window.open(
-                      `https://github.com/${project.github_repo_full_name}`,
-                      "_blank",
-                      "noopener,noreferrer",
-                    );
-                  }}
-                >
-                  <GitHubIcon className="project-menu-icon" />
-                  <span>View on GitHub</span>
-                </button>
-              ) : null}
-
-              <button
-                type="button"
-                className="project-menu-item"
-                role="menuitem"
-                onClick={handleCopyId}
-              >
-                {copied ? (
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--ok)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                )}
-                <span>{copied ? "Copied ID!" : "Copy project ID"}</span>
-              </button>
-
-              <div className="project-menu-divider" />
-
-              <button
-                type="button"
-                className="project-menu-item danger"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  onDelete();
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                </svg>
-                <span>Delete project</span>
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
-    </div>
+              <RiArrowRightUpLine className="size-4 text-text-tertiary" aria-hidden />
+              <span>Open workspace</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onRename();
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-body-2-medium text-text-primary transition-colors hover:bg-background-secondary-default"
+            >
+              <RiPencilLine className="size-4 text-text-tertiary" aria-hidden />
+              <span>Rename project</span>
+            </button>
+            <div className="my-1 h-px bg-separator-border" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onDelete();
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-body-2-medium text-text-status-rose transition-colors hover:bg-rose-500/10"
+            >
+              <RiDeleteBinLine className="size-4" aria-hidden />
+              <span>Delete project</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
-/** Flat Render-style projects index — same language as New project. */
+async function fetchWorkspaceData(): Promise<{ projects: Project[]; scans: Scan[] }> {
+  const [projRes, scanRes] = await Promise.all([
+    api<{ items: Project[] }>("/workspace/projects"),
+    api<{ items: Scan[] }>("/workspace/scans?limit=40"),
+  ]);
+  return {
+    projects: projRes.items || [],
+    scans: scanRes.items || [],
+  };
+}
+
+/** Projects directory & live scan timeline — BoardUI workspace layout. */
 export function UserProjectsPage() {
+  useDocumentTitle("Projects · VERITAS");
   const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
+  const navigate = useNavigate();
+
   const [projects, setProjects] = useState<Project[]>([]);
   const [recentScans, setRecentScans] = useState<Scan[]>([]);
-  const [query, setQuery] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [enteringScanIds, setEnteringScanIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<ProjectFilter>("all");
   const [renamingProject, setRenamingProject] = useState<Project | null>(null);
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
 
-  async function load() {
-    const [proj, scans] = await Promise.all([
-      api<{ items: Project[] }>("/workspace/projects"),
-      api<{ items: Scan[] }>("/workspace/scans?limit=40"),
-    ]);
-    setProjects(proj.items);
-    setRecentScans(scans.items);
-  }
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchWorkspaceData();
+      setError(null);
+      setProjects(data.projects);
+      setRecentScans(data.scans);
+    } catch (err) {
+      setError((err as Error).message || "Could not load workspace projects.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    load()
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoading(false));
+    let cancelled = false;
+    fetchWorkspaceData()
+      .then((data) => {
+        if (cancelled) return;
+        setError(null);
+        setProjects(data.projects);
+        setRecentScans(data.scans);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError((err as Error).message || "Could not load workspace projects.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useWorkspaceWs(true, (updatedScan) => {
     setRecentScans((prev) => {
-      const exists = prev.some((s) => s.id === updatedScan.id);
-      return exists ? prev.map((s) => (s.id === updatedScan.id ? updatedScan : s)) : [updatedScan, ...prev];
+      const idx = prev.findIndex((s) => s.id === updatedScan.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...updatedScan };
+        return next;
+      }
+      setEnteringScanIds((ids) => (ids.includes(updatedScan.id) ? ids : [...ids, updatedScan.id]));
+      return [updatedScan, ...prev].slice(0, 40);
     });
   });
+
+  async function cancelScan(scanId: string) {
+    try {
+      await api(`/workspace/scans/${scanId}/cancel`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError((err as Error).message || "Could not request scan cancellation.");
+    }
+  }
 
   const latestByProject = useMemo(() => {
     const map = new Map<string, Scan>();
     for (const scan of recentScans) {
-      if (!map.has(scan.project_id)) map.set(scan.project_id, scan);
+      if (!scan.project_id) continue;
+      if (!map.has(scan.project_id)) {
+        map.set(scan.project_id, scan);
+      }
     }
     return map;
   }, [recentScans]);
 
-  const filtered = useMemo(() => {
+  const metrics = useMemo(() => {
+    let githubCount = 0;
+    let autoCount = 0;
+    let totalFindings = 0;
+    let cleanRepos = 0;
+    let criticalHighRepos = 0;
+    let evaluatedRepos = 0;
+
+    for (const p of projects) {
+      if (p.github_repo_full_name) githubCount += 1;
+      if (p.auto_scan_on_push) autoCount += 1;
+      const latest = latestByProject.get(p.id);
+      const count = latest?.summary?.findings_count;
+      if (latest && latest.status !== "queued" && latest.status !== "running" && typeof count === "number") {
+        evaluatedRepos += 1;
+        totalFindings += count;
+        if (count === 0) cleanRepos += 1;
+        const bySev = latest.summary?.by_severity;
+        if ((bySev?.critical ?? 0) > 0 || (bySev?.high ?? 0) > 0 || latest.summary?.policy_failed) {
+          criticalHighRepos += 1;
+        }
+      }
+    }
+
+    const activeScans = recentScans.filter(
+      (s) => s.status === "queued" || s.status === "running",
+    ).length;
+
+    return {
+      githubCount,
+      autoCount,
+      totalFindings,
+      cleanRepos,
+      criticalHighRepos,
+      evaluatedRepos,
+      activeScans,
+    };
+  }, [projects, recentScans, latestByProject]);
+
+  const statItems: BuiStatItem[] = useMemo(() => {
+    const latestScan = recentScans[0];
+    const latestWhen = latestScan
+      ? relativeTime(latestScan.finished_at || latestScan.created_at)
+      : "";
+    return [
+      {
+        label: "Repositories",
+        value: projects.length,
+        icon: RiFolderShield2Line,
+        delta: metrics.githubCount > 0 ? `${metrics.githubCount} GitHub` : "Manual",
+        deltaColor: metrics.githubCount > 0 ? "blue" : "neutral",
+        subtitle: projects.length === 1 ? "1 workspace tracked" : `${projects.length} workspaces tracked`,
+      },
+      {
+        label: "Push monitoring",
+        value: metrics.autoCount,
+        icon: RiGitBranchLine,
+        delta:
+          projects.length > 0
+            ? `${metrics.autoCount}/${projects.length} auto`
+            : undefined,
+        deltaColor: metrics.autoCount > 0 ? "lime" : "neutral",
+        subtitle: "Webhook auto-scan rules",
+      },
+      {
+        label: "Latest findings",
+        value: metrics.totalFindings,
+        icon: RiShieldCheckLine,
+        delta:
+          metrics.evaluatedRepos === 0
+            ? "Pending"
+            : metrics.totalFindings === 0
+              ? "All clean"
+              : `${metrics.cleanRepos} clean`,
+        deltaColor:
+          metrics.evaluatedRepos === 0
+            ? "neutral"
+            : metrics.totalFindings === 0
+              ? "lime"
+              : metrics.criticalHighRepos > 0
+                ? "rose"
+                : "yellow",
+        subtitle:
+          metrics.evaluatedRepos > 0
+            ? `Across ${metrics.evaluatedRepos} scanned ${metrics.evaluatedRepos === 1 ? "repo" : "repos"}`
+            : "Run a scan to inspect",
+      },
+      {
+        label: "Recent scans",
+        value: recentScans.length,
+        icon: RiRadarLine,
+        delta:
+          metrics.activeScans > 0
+            ? `${metrics.activeScans} active`
+            : latestWhen || "Idle",
+        deltaColor: metrics.activeScans > 0 ? "yellow" : "neutral",
+        subtitle:
+          metrics.activeScans > 0
+            ? "Live scanner updates"
+            : "Last 40 workspace runs",
+      },
+    ];
+  }, [projects.length, recentScans, metrics]);
+
+  const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.github_repo_full_name || "").toLowerCase().includes(q) ||
-        (p.description || "").toLowerCase().includes(q),
-    );
-  }, [projects, query]);
+    return projects.filter((project) => {
+      const latest = latestByProject.get(project.id);
+      if (filter === "auto" && !project.auto_scan_on_push) return false;
+      if (filter === "findings" && !(latest && (latest.summary?.findings_count ?? 0) > 0)) {
+        return false;
+      }
+      if (filter === "unscanned" && latest) return false;
+
+      if (!q) return true;
+      const haystack = [
+        project.name,
+        project.description || "",
+        project.github_repo_full_name || "",
+        project.auto_scan_branch || "",
+        project.github_default_branch || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [projects, query, filter, latestByProject]);
+
+  const filterTabs: Array<{ id: ProjectFilter; label: string }> = [
+    { id: "all", label: "All" },
+    { id: "auto", label: "Auto-scan" },
+    { id: "findings", label: "Findings" },
+    { id: "unscanned", label: "Unscanned" },
+  ];
 
   return (
-    <main className="admin-main projects-page">
-      <div className="projects-wrap flex flex-col gap-4">
+    <main className="admin-main">
+      <div className="flex w-full flex-col gap-5">
         <BuiPageHeader
           title="Projects"
+          subtitle="Connected repositories, automated push triggers, and latest scan posture."
           onOpenMobileNav={outlet?.onOpenMobileNav}
           actions={
             <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
@@ -518,240 +678,338 @@ export function UserProjectsPage() {
           }
         />
 
-        {error ? (
-          <div className="notice error" role="alert">
-            {error}
+        {error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3"
+          >
+            <p className="m-0 text-body-2-regular text-text-primary">{error}</p>
+            <BuiButton type="button" variant="secondary" size="xs" onClick={() => void load()}>
+              Retry
+            </BuiButton>
           </div>
-        ) : null}
+        )}
 
         {loading ? (
-          <LoadingMark label="Loading projects…" />
-        ) : !projects.length ? (
-          <section className="flex w-full flex-col gap-4 rounded-xl border border-separator-border bg-background-secondary-default p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-separator-border bg-stat-card-icon-background text-accent-500 shadow-xs">
-                <RiFolderShield2Line className="size-5" aria-hidden />
-              </span>
-              <div className="flex flex-col gap-0.5">
-                <h2 className="m-0 text-headline-semibold text-text-primary">No projects connected yet</h2>
-                <p className="m-0 text-body-2-regular text-text-secondary">
-                  Link a GitHub repository or create a scan project to enable SAST, SCA, secrets, and push monitoring.
-                </p>
-              </div>
-            </div>
-            <div className="shrink-0">
-              <BuiButtonLink variant="primary" leadingIcon={RiAddLine} to="/user/projects/new">
-                Create project
-              </BuiButtonLink>
-            </div>
-          </section>
+          <div className="flex min-h-[280px] items-center justify-center rounded-xl border border-border-table bg-background-primary-default p-8">
+            <LoadingMark label="Loading projects" />
+          </div>
         ) : (
           <>
-            <div className="projects-filter-bar !mb-0">
-              <div className="projects-section-title-wrap">
-                <h2 className="projects-section-title">
-                  All repositories
-                  <span className="projects-count-pill">{filtered.length}</span>
-                </h2>
-              </div>
+            {projects.length > 0 && <BuiStatRow items={statItems} />}
 
-              <BuiSearchPill
-                value={query}
-                onChange={setQuery}
-                placeholder="Search projects or repos…"
-                ariaLabel="Filter projects"
-              />
-            </div>
-
-            <section className="projects-table-section" aria-label="Projects list">
-              <div className="projects-grid projects-head">
-                <span className="projects-h-main">Project</span>
-                <span className="projects-h-col projects-h-commit">Latest Commit</span>
-                <span className="projects-h-col projects-h-status">Security Status</span>
-                <span className="projects-h-col projects-h-time">Activity</span>
-                <span className="projects-h-action">
-                  <span className="sr-only">Actions</span>
-                </span>
-              </div>
-
-              {!filtered.length ? (
-                <div className="empty-state projects-empty-filter">
-                  <strong>No projects found</strong>
-                  <p>{query ? `No projects match "${query}".` : "No projects registered yet."}</p>
+            <BuiTableCard
+              kicker="Repositories"
+              totalLabel={`${filteredProjects.length}${
+                filteredProjects.length !== projects.length ? ` of ${projects.length}` : ""
+              } ${projects.length === 1 ? "repository" : "repositories"}`}
+              controls={
+                projects.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      role="tablist"
+                      aria-label="Filter repositories"
+                      className="inline-flex items-center rounded-lg border border-separator-border bg-background-secondary-default p-0.5"
+                    >
+                      {filterTabs.map((tab) => {
+                        const active = filter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setFilter(tab.id)}
+                            className={cx(
+                              "cursor-pointer rounded-md px-2.5 py-1 text-caption-1-medium transition-colors",
+                              active
+                                ? "bg-background-primary-default text-text-primary shadow-xs"
+                                : "text-text-secondary hover:text-text-primary",
+                            )}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <BuiSearchPill
+                      value={query}
+                      onChange={setQuery}
+                      placeholder="Search repos or branches…"
+                      className="h-8 min-w-[200px]"
+                    />
+                  </div>
+                ) : undefined
+              }
+            >
+              {!projects.length ? (
+                <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+                  <span className="flex size-11 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-text-secondary">
+                    <RiFolderShield2Line className="size-5" aria-hidden />
+                  </span>
+                  <div>
+                    <p className="m-0 text-body-semibold text-text-primary">No projects yet</p>
+                    <p className="m-0 mt-1 max-w-md text-body-2-regular text-text-secondary">
+                      Connect a GitHub repository or create a target workspace to run SAST,
+                      secrets, dependency, and DAST checks.
+                    </p>
+                  </div>
+                  <BuiButtonLink
+                    variant="primary"
+                    leadingIcon={RiAddLine}
+                    to="/user/projects/new"
+                    className="mt-1"
+                  >
+                    Create first project
+                  </BuiButtonLink>
+                </div>
+              ) : !filteredProjects.length ? (
+                <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+                  <p className="m-0 text-body-semibold text-text-primary">
+                    No repositories match your filters
+                  </p>
+                  <p className="m-0 max-w-md text-body-2-regular text-text-secondary">
+                    Adjust your search query or switch back to all repositories.
+                  </p>
+                  <BuiButton
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    className="mt-2"
+                    onClick={() => {
+                      setQuery("");
+                      setFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </BuiButton>
                 </div>
               ) : (
-                <ul className="projects-list">
-                  {filtered.map((project) => {
-                    const latest = latestByProject.get(project.id);
-                    const sha = latest ? shortCommit(latest.commit_short, latest.commit_sha) : null;
-                    const scanning =
-                      latest && (latest.status === "queued" || latest.status === "running");
-                    const findingsCount = latest?.summary?.findings_count;
-                    const initial = (project.name || "P").trim().slice(0, 1).toUpperCase();
-                    const href = `/user/projects/${project.id}`;
-                    const when = latest ? relativeTime(latest.finished_at || latest.created_at) : null;
+                <div className="w-full overflow-x-auto">
+                  <table className="bui-table">
+                    <thead>
+                      <tr>
+                        <th>Repository</th>
+                        <th className="hidden md:table-cell">Latest commit</th>
+                        <th>Security status</th>
+                        <th className="hidden sm:table-cell">Activity</th>
+                        <th className="text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredProjects.map((project) => {
+                        const latest = latestByProject.get(project.id);
+                        const sha = shortCommit(latest?.commit_short, latest?.commit_sha);
+                        const scanning =
+                          latest?.status === "queued" || latest?.status === "running";
+                        const findingsCount = latest?.summary?.findings_count;
+                        const autoBranch =
+                          project.auto_scan_branch || project.github_default_branch || "main";
+                        const activityIso =
+                          latest?.finished_at || latest?.created_at || project.created_at;
+                        const when = relativeTime(activityIso);
+                        const exactTime = formatLocalDateTime(activityIso);
+                        const percent = Math.max(
+                          2,
+                          Math.min(
+                            100,
+                            Number(
+                              latest?.progress?.percent ?? (latest?.status === "running" ? 15 : 4),
+                            ),
+                          ),
+                        );
 
-                    return (
-                      <li key={project.id} className="projects-row-item">
-                        <div className="projects-grid projects-row">
-                          <Link
-                            className="projects-row-stretch"
-                            to={href}
-                            aria-label={`Open project ${project.name}`}
-                          />
+                        return (
+                          <tr
+                            key={project.id}
+                            onClick={() => navigate(`/user/projects/${project.id}`)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                navigate(`/user/projects/${project.id}`);
+                              }
+                            }}
+                            tabIndex={0}
+                            className="cursor-pointer transition-colors hover:bg-background-secondary-default/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring"
+                          >
+                            <td>
+                              <div className="flex min-w-0 items-center gap-3">
+                                <span
+                                  className={cx(
+                                    "flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background-secondary-default text-text-secondary",
+                                    scanning
+                                      ? "border-accent-500/40 text-accent-500"
+                                      : "border-separator-border",
+                                  )}
+                                >
+                                  {scanning ? (
+                                    <OrbitLoader size="sm" />
+                                  ) : project.github_repo_full_name ? (
+                                    <RiGithubFill className="size-4" aria-hidden />
+                                  ) : (
+                                    <RiFolderShield2Line className="size-4" aria-hidden />
+                                  )}
+                                </span>
 
-                          <div className="projects-col-main">
-                            <div
-                              className={`project-avatar ${scanning ? "is-scanning" : ""}`}
-                              aria-hidden="true"
-                            >
-                              <span className="project-avatar-initial">{initial}</span>
-                              {scanning ? <span className="project-avatar-scan-dot" /> : null}
-                            </div>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="truncate text-body-medium text-text-primary">
+                                      {project.name}
+                                    </span>
+                                    {project.auto_scan_on_push && (
+                                      <Chip variant="caption" color="lime">
+                                        Auto · {autoBranch}
+                                      </Chip>
+                                    )}
+                                  </div>
 
-                            <div className="project-info">
-                              <div className="project-info-top">
-                                <span className="project-name" title={project.name}>{project.name}</span>
-                                {project.auto_scan_on_push ? (
-                                  <span className="project-auto-chip" title="Auto-scan on push enabled">
-                                    <span className="project-auto-dot" />
-                                    Auto · {project.auto_scan_branch || project.github_default_branch || "main"}
-                                  </span>
-                                ) : null}
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-caption-1-regular text-text-tertiary">
+                                    {project.github_repo_full_name ? (
+                                      project.github_html_url ? (
+                                        <a
+                                          href={project.github_html_url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          className="inline-flex items-center gap-1 text-text-secondary no-underline transition-colors hover:text-text-primary"
+                                        >
+                                          <span className="truncate max-w-[240px]">
+                                            {project.github_repo_full_name}
+                                          </span>
+                                          <RiExternalLinkLine className="size-3 shrink-0" aria-hidden />
+                                        </a>
+                                      ) : (
+                                        <span className="truncate max-w-[240px] text-text-secondary">
+                                          {project.github_repo_full_name}
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span className="truncate max-w-[260px]">
+                                        {project.description || "Manual target repository"}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
+                            </td>
 
-                              <div className="project-info-sub">
-                                {project.github_repo_full_name ? (
-                                  <span className="project-repo-tag">
-                                    <GitHubIcon className="project-github-icon" />
-                                    <span>{project.github_repo_full_name}</span>
-                                  </span>
-                                ) : (
-                                  <span className="project-repo-tag muted">No repository linked</span>
-                                )}
-                                {sha ? (
-                                  <span className="project-sha-tablet-inline">
-                                    {" · "}
-                                    <code>{sha}</code>
-                                  </span>
-                                ) : null}
-                                {when ? (
-                                  <span className="project-time-tablet-inline">
-                                    {" · "}
-                                    {when}
-                                  </span>
-                                ) : null}
-                                {scanning ? (
-                                  <span className="project-status-mobile-inline">
-                                    {" · Scanning…"}
-                                  </span>
-                                ) : null}
+                            <td className="hidden md:table-cell">
+                              {sha ? (
+                                <code className="inline-flex items-center gap-1 rounded-md border border-separator-border bg-background-secondary-default px-2 py-0.5 font-mono text-caption-1-medium text-text-secondary">
+                                  <RiGitCommitLine className="size-3 text-text-tertiary" aria-hidden />
+                                  {sha}
+                                </code>
+                              ) : (
+                                <span className="text-text-tertiary">—</span>
+                              )}
+                            </td>
+
+                            <td>
+                              {scanning ? (
+                                <span className="inline-flex items-center gap-1.5 text-caption-1-medium text-accent-500">
+                                  <OrbitLoader size="sm" />
+                                  Scanning · {percent}%
+                                </span>
+                              ) : latest?.status === "failed" ? (
+                                <StatusDot tone="rose" label="scan failed" />
+                              ) : latest?.status === "cancelled" ? (
+                                <StatusDot tone="neutral" label="cancelled" />
+                              ) : latest && findingsCount === 0 ? (
+                                <Chip variant="caption" color="lime">
+                                  0 findings
+                                </Chip>
+                              ) : latest && typeof findingsCount === "number" ? (
+                                <Chip variant="caption" color={projectFindingsColor(latest)}>
+                                  {findingsCount} {findingsCount === 1 ? "finding" : "findings"}
+                                </Chip>
+                              ) : (
+                                <StatusDot tone="neutral" label="not scanned" />
+                              )}
+                            </td>
+
+                            <td className="hidden sm:table-cell text-body-2-regular text-text-secondary">
+                              {latest ? (
+                                <span title={exactTime}>{when || exactTime}</span>
+                              ) : (
+                                <span className="text-text-tertiary" title={exactTime}>
+                                  {when ? `Added ${when}` : "Never scanned"}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="text-right">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <BuiButton
+                                  type="button"
+                                  variant="ghost"
+                                  size="small"
+                                  trailingIcon={RiArrowRightSLine}
+                                  className="hidden sm:inline-flex"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    navigate(`/user/projects/${project.id}`);
+                                  }}
+                                >
+                                  Open
+                                </BuiButton>
+                                <ProjectRowMenu
+                                  project={project}
+                                  onOpen={() => navigate(`/user/projects/${project.id}`)}
+                                  onRename={() => setRenamingProject(project)}
+                                  onDelete={() => setDeletingProject(project)}
+                                />
                               </div>
-                            </div>
-                          </div>
-
-                          <div className="projects-col-commit">
-                            {sha ? (
-                              <code className="projects-sha-badge" title={`Commit ${sha}`}>
-                                <GitCommitIcon />
-                                <span>{sha}</span>
-                              </code>
-                            ) : (
-                              <span className="projects-empty-cell">—</span>
-                            )}
-                          </div>
-
-                          <div className="projects-col-status">
-                            {latest ? (
-                              <span
-                                className={`badge ${
-                                  scanning
-                                    ? "pending"
-                                    : findingsCount === 0
-                                    ? "ok"
-                                    : "medium"
-                                }`}
-                              >
-                                {scanning ? (
-                                  <>
-                                    <span className="badge-spinner" aria-hidden="true" />
-                                    Scanning…
-                                  </>
-                                ) : findingsCount === 0 ? (
-                                  <>
-                                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                      <polyline points="20 6 9 17 4 12" />
-                                    </svg>
-                                    Clean · 0 findings
-                                  </>
-                                ) : (
-                                  `${findingsCountLabel(latest)} findings`
-                                )}
-                              </span>
-                            ) : (
-                              <span className="badge muted">No scans</span>
-                            )}
-                          </div>
-
-                          <div className="projects-col-time">
-                            {when ? (
-                              <span className="projects-time-text">{when}</span>
-                            ) : (
-                              <span className="projects-empty-cell">—</span>
-                            )}
-                          </div>
-
-                          <div className="projects-col-action">
-                            <ProjectRowMenu
-                              project={project}
-                              onRename={() => setRenamingProject(project)}
-                              onDelete={() => setDeletingProject(project)}
-                            />
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               )}
-            </section>
+            </BuiTableCard>
 
-            {recentScans.length ? (
-              <section className="projects-recent-section">
-                <ScanHistoryList
-                  scans={recentScans.slice(0, 12)}
-                  title="Recent scans"
-                  showProjectName
-                  emptyTitle="No recent scans"
-                />
-              </section>
-            ) : null}
-
-            {renamingProject ? (
-              <RenameProjectModal
-                project={renamingProject}
-                onClose={() => setRenamingProject(null)}
-                onRenamed={(newName) => {
-                  setProjects((prev) =>
-                    prev.map((p) => (p.id === renamingProject.id ? { ...p, name: newName } : p)),
-                  );
-                }}
+            {recentScans.length > 0 && (
+              <ScanHistoryList
+                scans={recentScans.slice(0, 12)}
+                title="Recent scans"
+                showProjectName
+                enteringIds={enteringScanIds}
+                onCancel={cancelScan}
+                emptyTitle="No recent scans"
               />
-            ) : null}
-
-            {deletingProject ? (
-              <DeleteProjectModal
-                project={deletingProject}
-                onClose={() => setDeletingProject(null)}
-                onDeleted={() => {
-                  setProjects((prev) => prev.filter((p) => p.id !== deletingProject.id));
-                  setRecentScans((prev) => prev.filter((s) => s.project_id !== deletingProject.id));
-                }}
-              />
-            ) : null}
+            )}
           </>
         )}
       </div>
+
+      {renamingProject && (
+        <RenameProjectModal
+          project={renamingProject}
+          onClose={() => setRenamingProject(null)}
+          onSaved={(updated) => {
+            setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            setRecentScans((prev) =>
+              prev.map((s) =>
+                s.project_id === updated.id ? { ...s, project_name: updated.name } : s,
+              ),
+            );
+            setRenamingProject(null);
+          }}
+        />
+      )}
+
+      {deletingProject && (
+        <DeleteProjectModal
+          project={deletingProject}
+          onClose={() => setDeletingProject(null)}
+          onDeleted={(projectId) => {
+            setProjects((prev) => prev.filter((p) => p.id !== projectId));
+            setRecentScans((prev) => prev.filter((s) => s.project_id !== projectId));
+            setDeletingProject(null);
+          }}
+        />
+      )}
     </main>
   );
 }

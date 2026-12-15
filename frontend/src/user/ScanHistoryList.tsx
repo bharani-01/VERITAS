@@ -1,7 +1,14 @@
 import { Link, useNavigate } from "react-router-dom";
-import { formatStatus } from "../lib/avatars";
-import { HamsterLoader } from "../components/HamsterLoader";
+import {
+  RiArrowRightSLine,
+  RiGitCommitLine,
+  RiRadarLine,
+} from "@remixicon/react";
 import { OrbitLoader } from "../components/OrbitLoader";
+import { BuiButton } from "../components/boardui/Button";
+import { Chip, StatusDot } from "../components/boardui/Chip";
+import { BuiTableCard } from "../components/boardui/MarketingWidgets";
+import { formatStatus } from "../lib/avatars";
 import {
   findingsCountLabel,
   formatScanDuration,
@@ -10,7 +17,9 @@ import {
   scanTriggerLabel,
   shortCommit,
 } from "../lib/scanDisplay";
+import { formatLocalDateTime } from "../lib/time";
 import type { Scan } from "../lib/workspace";
+import { cx } from "@/utils/cx";
 
 type Props = {
   scans: Scan[];
@@ -25,217 +34,231 @@ type Props = {
   onCancel?: (scanId: string) => void;
 };
 
-function StatusIcon({ status }: { status: string }) {
-  if (status === "completed") {
-    return (
-      <span className="scan-hist-icon ok" aria-label="Completed" title="Completed">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </span>
-    );
-  }
-  if (status === "failed") {
-    return (
-      <span className="scan-hist-icon fail" aria-label="Failed" title="Failed">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-        </svg>
-      </span>
-    );
-  }
-  if (status === "cancelled") {
-    return (
-      <span className="scan-hist-icon muted" aria-label="Cancelled" title="Cancelled">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M8 12h8" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-        </svg>
-      </span>
-    );
-  }
-  return (
-    <span className="scan-hist-icon pending" aria-label={formatStatus(status)} title={formatStatus(status)}>
-      <HamsterLoader size="xs" />
-    </span>
-  );
+function scanStatusTone(status: string): "green" | "yellow" | "indigo" | "rose" | "neutral" {
+  const s = (status || "").toLowerCase();
+  if (s === "completed" || s === "succeeded") return "green";
+  if (s === "running" || s === "queued") return "yellow";
+  if (s === "failed") return "rose";
+  if (s === "cancelled") return "neutral";
+  return "indigo";
 }
 
+function findingsChipColor(scan: Scan): "rose" | "yellow" | "orange" {
+  const bySev = scan.summary?.by_severity;
+  if (scan.summary?.policy_failed) return "rose";
+  if ((bySev?.critical ?? 0) > 0) return "rose";
+  if ((bySev?.high ?? 0) > 0) return "orange";
+  return "yellow";
+}
+
+/** BoardUI scan history table shared by project workspaces. */
 export function ScanHistoryList({
   scans,
   projectId,
-  title = "Scans",
+  title = "Recent scans",
   emptyTitle = "No scans yet",
-  emptyBody = "Start a scan or enable auto-scan on push to see history here.",
+  emptyBody = "Start a scan to analyze dependencies, code patterns, and repository secrets.",
   showProjectName = false,
   enteringIds = [],
   onCancel,
 }: Props) {
   const navigate = useNavigate();
-  const entering = new Set(enteringIds);
 
   return (
-    <section className="scan-hist" aria-label={title}>
-      <div className="scan-hist-grid scan-hist-head">
-        <span className="scan-hist-h-main">
-          {title}
-          <span className="scan-hist-count">{scans.length}</span>
-        </span>
-        <span className="scan-hist-h-col scan-hist-h-trigger">Trigger</span>
-        <span className="scan-hist-h-col scan-hist-h-findings">Findings</span>
-        <span className="scan-hist-h-col scan-hist-h-duration">Duration</span>
-        <span className="scan-hist-h-action">
-          <span className="sr-only">Actions</span>
-        </span>
-      </div>
+    <BuiTableCard
+      kicker={title}
+      totalLabel={`${scans.length} ${scans.length === 1 ? "run" : "runs"}`}
+    >
       {!scans.length ? (
-        <div className="empty-state scan-hist-empty">
-          <strong>{emptyTitle}</strong>
-          {emptyBody}
+        <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+          <span className="flex size-10 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-text-tertiary">
+            <RiRadarLine className="size-5" aria-hidden />
+          </span>
+          <p className="m-0 text-body-semibold text-text-primary">{emptyTitle}</p>
+          <p className="m-0 max-w-md text-body-2-regular text-text-secondary">{emptyBody}</p>
         </div>
       ) : (
-        <ul className="scan-hist-list">
-          {scans.map((scan) => {
-            const sha = shortCommit(scan.commit_short, scan.commit_sha);
-            const scanning = scan.status === "queued" || scan.status === "running";
-            const pid = projectId || scan.project_id;
-            const href = `/user/projects/${pid}/scans/${scan.id}`;
-            const when = relativeTime(scan.finished_at || scan.created_at);
-            const findings = findingsCountLabel(scan);
-            const headline = scanHeadline(scan);
-            const percent = Math.max(2, Math.min(100, Number(scan.progress?.percent ?? (scan.status === "running" ? 15 : 4))));
+        <div className="w-full overflow-x-auto">
+          <table className="bui-table">
+            <thead>
+              <tr>
+                <th>Scan / Commit</th>
+                {showProjectName && <th className="hidden md:table-cell">Project</th>}
+                <th>Status</th>
+                <th className="hidden sm:table-cell">Trigger</th>
+                <th>Findings</th>
+                <th className="hidden lg:table-cell">Duration</th>
+                <th className="text-right">Report</th>
+              </tr>
+            </thead>
+            <tbody>
+              {scans.map((scan) => {
+                const pid = projectId || scan.project_id;
+                const href = pid ? `/user/projects/${pid}/scans/${scan.id}` : "";
+                const sha = shortCommit(scan.commit_short, scan.commit_sha);
+                const when = relativeTime(scan.finished_at || scan.created_at);
+                const exactTime = formatLocalDateTime(scan.finished_at || scan.created_at);
+                const scanning = scan.status === "queued" || scan.status === "running";
+                const findingsLabel = findingsCountLabel(scan);
+                const headline = scanHeadline(scan);
+                const entering = enteringIds.includes(scan.id);
+                const percent = Math.max(
+                  2,
+                  Math.min(100, Number(scan.progress?.percent ?? (scan.status === "running" ? 15 : 4))),
+                );
 
-            return (
-              <li key={scan.id} className={entering.has(scan.id) ? "scan-hist-enter" : undefined}>
-                <div className={`scan-hist-grid scan-hist-row ${scanning ? "is-scanning" : ""}`}>
-                  <Link className="scan-hist-stretch" to={href} aria-label={`Open scan: ${headline}`} />
-                  <span className="scan-hist-main">
-                    <StatusIcon status={scan.status} />
-                    <span className="scan-hist-copy">
-                      <span className="scan-hist-msg">{headline}</span>
-
-                      <span className="scan-hist-meta">
-                        {showProjectName && scan.project_name ? (
-                          <>
-                            <span className="scan-hist-project">{scan.project_name}</span>
-                            <span className="scan-hist-dot" aria-hidden="true">
-                              ·
-                            </span>
-                          </>
-                        ) : null}
-                        {sha ? <code className="scan-hist-sha">{sha}</code> : <span>—</span>}
-                        {when ? (
-                          <>
-                            <span className="scan-hist-dot" aria-hidden="true">
-                              ·
-                            </span>
-                            <span>
-                              {scanning ? "Running" : scan.status === "completed" ? "Scanned" : formatStatus(scan.status)} {when}
-                            </span>
-                          </>
-                        ) : null}
-                        {scanning && percent > 0 ? (
-                          <>
-                            <span className="scan-hist-dot" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="scan-live-percent">{percent}%</span>
-                          </>
-                        ) : null}
-                        <span className="scan-hist-mobile-extra">
-                          {" · "}
-                          {scanTriggerLabel(scan)}
-                          {" · "}
+                return (
+                  <tr
+                    key={scan.id}
+                    onClick={href ? () => navigate(href) : undefined}
+                    onKeyDown={
+                      href
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              navigate(href);
+                            }
+                          }
+                        : undefined
+                    }
+                    tabIndex={href ? 0 : undefined}
+                    className={cx(
+                      href &&
+                        "cursor-pointer transition-colors hover:bg-background-secondary-default/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring",
+                      entering && "animate-number-fade",
+                    )}
+                  >
+                    <td>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={cx(
+                            "flex size-7 shrink-0 items-center justify-center rounded-lg border border-separator-border bg-background-secondary-default",
+                            scan.status === "failed"
+                              ? "text-text-status-rose"
+                              : "text-text-secondary",
+                          )}
+                        >
                           {scanning ? (
                             <OrbitLoader size="sm" />
-                          ) : findings === "—" || findings === "…" ? (
-                            findings
                           ) : (
-                            `${findings} findings`
+                            <RiRadarLine className="size-3.5" aria-hidden />
                           )}
-                          {" · "}
-                          {formatScanDuration(scan)}
                         </span>
-                      </span>
-                    </span>
-                  </span>
+                        <div className="min-w-0">
+                          <span className="block max-w-[440px] truncate text-body-medium text-text-primary">
+                            {headline}
+                          </span>
+                          <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-caption-1-regular text-text-tertiary">
+                            {showProjectName && scan.project_name && (
+                              <span className="font-medium text-text-secondary md:hidden">
+                                {scan.project_name}
+                              </span>
+                            )}
+                            {sha && (
+                              <code className="inline-flex items-center gap-1 rounded bg-background-secondary-default px-1.5 py-0.5 font-mono text-[11px] text-text-secondary">
+                                <RiGitCommitLine className="size-3 text-text-tertiary" aria-hidden />
+                                {sha}
+                              </code>
+                            )}
+                            {when ? (
+                              <span title={exactTime}>Scanned {when}</span>
+                            ) : (
+                              <span>{exactTime}</span>
+                            )}
+                            {scanning && (
+                              <span className="font-medium text-accent-500">· {percent}%</span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
 
-                  <span className="scan-hist-col scan-hist-col-trigger">{scanTriggerLabel(scan)}</span>
-
-                  <span className="scan-hist-col scan-hist-col-findings scan-hist-findings">
-                    {scanning ? (
-                      <span className="scan-hist-findings-scanning" title="Scanning in progress…">
-                        <OrbitLoader size="sm" />
-                      </span>
-                    ) : findings === "—" || findings === "…" ? (
-                      findings
-                    ) : (
-                      <>
-                        <b>{findings}</b>
-                        <span className="scan-hist-findings-label"> findings</span>
-                      </>
+                    {showProjectName && (
+                      <td className="hidden md:table-cell">
+                        {scan.project_name && pid ? (
+                          <Link
+                            to={`/user/projects/${pid}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center rounded-md px-1.5 py-0.5 text-body-2-medium text-text-secondary no-underline transition-colors hover:bg-background-secondary-default hover:text-text-primary"
+                          >
+                            {scan.project_name}
+                          </Link>
+                        ) : (
+                          <span className="text-text-tertiary">{scan.project_name || "—"}</span>
+                        )}
+                      </td>
                     )}
-                  </span>
 
-                  <span className="scan-hist-col scan-hist-col-duration">
-                    {scanning ? (
-                      <span className="scan-duration-live" title="Estimated time remaining">
-                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <circle cx="12" cy="12" r="10" />
-                          <polyline points="12 6 12 12 16 14" />
-                        </svg>
-                        <span>{formatScanDuration(scan)}</span>
-                      </span>
-                    ) : (
-                      formatScanDuration(scan)
-                    )}
-                  </span>
+                    <td>
+                      <StatusDot
+                        tone={scanStatusTone(scan.status)}
+                        label={formatStatus(scan.status).toLowerCase()}
+                      />
+                    </td>
 
-                  <span className="scan-hist-action">
-                    {scanning && onCancel ? (
-                      <button
-                        type="button"
-                        className="scan-hist-cancel-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          onCancel(scan.id);
-                        }}
-                        disabled={!!scan.cancel_requested}
-                        aria-label="Cancel scan"
-                      >
-                        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                          <line x1="18" y1="6" x2="6" y2="18" />
-                          <line x1="6" y1="6" x2="18" y2="18" />
-                        </svg>
-                        <span>{scan.cancel_requested ? "Cancelling…" : "Cancel"}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="scan-hist-chevron"
-                        onClick={() => navigate(href)}
-                        tabIndex={-1}
-                        aria-hidden="true"
-                      >
-                        <svg viewBox="0 0 24 24">
-                          <path
-                            d="M9 6l6 6-6 6"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.75"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    )}
-                  </span>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                    <td className="hidden sm:table-cell text-body-2-regular text-text-secondary">
+                      {scanTriggerLabel(scan)}
+                    </td>
+
+                    <td>
+                      {scanning ? (
+                        <span className="inline-flex items-center gap-1.5 text-caption-1-medium text-text-secondary">
+                          <OrbitLoader size="sm" />
+                          Running
+                        </span>
+                      ) : findingsLabel === "—" || findingsLabel === "…" ? (
+                        <span className="text-text-tertiary">{findingsLabel}</span>
+                      ) : findingsLabel === "0" ? (
+                        <Chip variant="caption" color="lime">
+                          0 findings
+                        </Chip>
+                      ) : (
+                        <Chip variant="caption" color={findingsChipColor(scan)}>
+                          {findingsLabel} {findingsLabel === "1" ? "finding" : "findings"}
+                        </Chip>
+                      )}
+                    </td>
+
+                    <td className="hidden lg:table-cell tabular-nums text-body-2-regular text-text-secondary">
+                      {formatScanDuration(scan)}
+                    </td>
+
+                    <td className="text-right">
+                      {scanning && onCancel ? (
+                        <BuiButton
+                          type="button"
+                          variant="danger"
+                          size="xs"
+                          disabled={!!scan.cancel_requested}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCancel(scan.id);
+                          }}
+                        >
+                          {scan.cancel_requested ? "Cancelling…" : "Cancel"}
+                        </BuiButton>
+                      ) : href ? (
+                        <BuiButton
+                          type="button"
+                          variant="ghost"
+                          size="small"
+                          trailingIcon={RiArrowRightSLine}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(href);
+                          }}
+                        >
+                          Report
+                        </BuiButton>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
-    </section>
+    </BuiTableCard>
   );
 }
