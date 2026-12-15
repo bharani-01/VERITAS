@@ -5,6 +5,8 @@ Tests all implemented features against the live running server (http://127.0.0.1
 
 from __future__ import annotations
 
+import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -21,13 +23,13 @@ from app.models import Finding, FindingSuppression, Project, Scan, User
 from app.services.auth import hash_password
 
 BASE_URL = "http://127.0.0.1:8000"
-PASS = "\033[92m[PASS]\033[0m"
-FAIL = "\033[91m[FAIL]\033[0m"
-INFO = "\033[94m[INFO]\033[0m"
+BADGE_PASS = "\033[92m[PASS]\033[0m"
+BADGE_FAIL = "\033[91m[FAIL]\033[0m"
+BADGE_INFO = "\033[94m[INFO]\033[0m"
 
 
 def run_checks():
-    print(f"\n{INFO} Starting VERITAS Live Feature Verification Suite on {BASE_URL}...\n")
+    print(f"\n{BADGE_INFO} Starting VERITAS Live Feature Verification Suite on {BASE_URL}...\n")
     client = httpx.Client(base_url=BASE_URL, timeout=15.0)
 
     total_checks = 0
@@ -38,9 +40,9 @@ def run_checks():
         total_checks += 1
         if condition:
             passed_checks += 1
-            print(f" {PASS} {name} {details}")
+            print(f" {BADGE_PASS} {name} {details}")
         else:
-            print(f" {FAIL} {name} - FAILED {details}")
+            print(f" {BADGE_FAIL} {name} - FAILED {details}")
 
     # 1. Health check & API liveness
     try:
@@ -68,13 +70,17 @@ def run_checks():
     # 3. Authentication & RBAC Login
     user_client = httpx.Client(base_url=BASE_URL, timeout=15.0)
     admin_client = httpx.Client(base_url=BASE_URL, timeout=15.0)
+    lab_credential = os.environ.get("VERITAS_TEST_PASSWORD") or ""
+    if not lab_credential:
+        print(f"{BADGE_INFO} Skipping login checks — set VERITAS_TEST_PASSWORD to run live auth checks.")
+        return
 
     try:
-        r_user = user_client.post("/auth/login", json={"email": "user@veritas.example", "password": "VeritasLab@2026"})
+        r_user = user_client.post("/auth/login", json={"email": "user@veritas.example", "password": lab_credential})
         user_info = r_user.json().get("user", {})
         check("3. User Login (`user@veritas.example`)", r_user.status_code == 200 and user_info.get("role") == "user", f"(role={user_info.get('role')})")
 
-        r_admin = admin_client.post("/auth/login", json={"email": "admin@veritas.example", "password": "VeritasLab@2026"})
+        r_admin = admin_client.post("/auth/login", json={"email": "admin@veritas.example", "password": lab_credential})
         admin_info = r_admin.json().get("user", {})
         check("3. Admin Login (`admin@veritas.example`)", r_admin.status_code == 200 and admin_info.get("role") == "admin", f"(role={admin_info.get('role')})")
     except Exception as exc:
@@ -120,7 +126,7 @@ def run_checks():
                 email=collab_email,
                 display_name="Collab Lead",
                 username=f"lead_{uuid.uuid4().hex[:4]}",
-                password_hash=hash_password("VeritasLab@2026"),
+                password_hash=hash_password(secrets.token_urlsafe(18)),
                 role="user",
                 status="active",
                 email_verified_at=utcnow(),

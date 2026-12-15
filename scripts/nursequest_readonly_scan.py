@@ -227,10 +227,13 @@ def screenshot_login_and_admin() -> dict:
 
 def main() -> None:
     assert NQ.exists(), f"missing {NQ}"
-    sha_full = subprocess.check_output(["git", "-C", str(NQ), "rev-parse", "HEAD"], text=True).strip()
-    sha = subprocess.check_output(["git", "-C", str(NQ), "rev-parse", "--short", "HEAD"], text=True).strip()
-    origin = subprocess.check_output(["git", "-C", str(NQ), "remote", "get-url", "origin"], text=True).strip()
-    push = subprocess.check_output(["git", "-C", str(NQ), "remote", "get-url", "--push", "origin"], text=True).strip()
+    git_bin = which("git")
+    if not git_bin:
+        raise RuntimeError("git executable not found on PATH")
+    sha_full = subprocess.check_output([git_bin, "-C", str(NQ), "rev-parse", "HEAD"], text=True).strip()
+    sha = subprocess.check_output([git_bin, "-C", str(NQ), "rev-parse", "--short", "HEAD"], text=True).strip()
+    origin = subprocess.check_output([git_bin, "-C", str(NQ), "remote", "get-url", "origin"], text=True).strip()
+    push = subprocess.check_output([git_bin, "-C", str(NQ), "remote", "get-url", "--push", "origin"], text=True).strip()
     assert "Swaminathan8237/NurseQuest" in origin, origin
     assert push == "DISABLED" or "DISABLED" in push, push
 

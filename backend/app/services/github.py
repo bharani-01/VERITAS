@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import logging
 import secrets
 from typing import Any
 from urllib.parse import urlencode
@@ -128,9 +129,9 @@ def connection_status(db: Session, user: User) -> dict:
                     db.commit()
                     db.refresh(conn)
             except ValueError:
-                pass
-            except Exception:
-                pass
+                logging.getLogger(__name__).debug("GitHub token decrypt skipped during self-heal")
+            except Exception as exc:
+                logging.getLogger(__name__).debug("GitHub reauth probe failed: %s", exc)
     return {
         "configured": report["configured"],
         "missing": report["missing"],

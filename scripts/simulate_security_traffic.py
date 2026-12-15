@@ -12,12 +12,11 @@ Do not use against systems you do not own.
 from __future__ import annotations
 
 import argparse
-import random
+import http.client
+import secrets
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 
 
@@ -204,6 +203,11 @@ def _build_url(base: str, path: str, query: str | None) -> str:
 
 def _send(base: str, probe: Probe, timeout: float) -> tuple[int, str]:
     url = _build_url(base, probe.path, probe.query)
+    parsed = urllib.parse.urlparse(url)
+    target_path = parsed.path or "/"
+    if parsed.query:
+        target_path = f"{target_path}?{parsed.query}"
+
     headers = {
         "User-Agent": "VERITAS-LabTrafficSimulator/1.0",
         "Accept": "application/json, text/plain, */*",
@@ -213,24 +217,22 @@ def _send(base: str, probe: Probe, timeout: float) -> tuple[int, str]:
     if probe.body is not None and "Content-Type" not in headers:
         headers["Content-Type"] = "application/json"
 
-    req = urllib.request.Request(
-        url,
-        data=probe.body,
-        headers=headers,
-        method=probe.method,
+    conn_cls = (
+        http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
+    conn = conn_cls(parsed.netloc, timeout=timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), "ok"
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.reason or "http-error"
-    except urllib.error.URLError as exc:
-        return 0, str(exc.reason if hasattr(exc, "reason") else exc)
+        conn.request(probe.method, target_path, body=probe.body, headers=headers)
+        resp = conn.getresponse()
+        resp.read()
+        return int(resp.status), resp.reason or "ok"
     except Exception as exc:  # noqa: BLE001 — lab tool: surface any failure
         return 0, str(exc)
+    finally:
+        conn.close()
 
 
-def _pick(probes: list[Probe], labels: set[str] | None, rng: random.Random) -> Probe:
+def _pick(probes: list[Probe], labels: set[str] | None, rng: secrets.SystemRandom) -> Probe:
     if labels:
         filtered = [p for p in probes if p.label in labels]
         if not filtered:
@@ -282,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         if bad:
             raise SystemExit(f"Unknown mix labels: {sorted(bad)}")
 
-    rng = random.Random(args.seed)
+    rng = secrets.SystemRandom()
     probes = _probes()
     tallies: dict[str, int] = {}
     status_tallies: dict[str, int] = {}

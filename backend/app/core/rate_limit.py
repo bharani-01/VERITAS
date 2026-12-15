@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from collections import defaultdict, deque
@@ -369,8 +370,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                             status_code=429,
                         )
                         session.commit()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("Rate-limit audit write skipped: %s", exc)
 
                 # Return RFC 6585 standard 429 response
                 reset_epoch = int(time.time() + retry_after)

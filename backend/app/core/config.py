@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -58,8 +59,8 @@ def reload_env() -> Path:
 
         if path.is_file():
             load_dotenv(path, override=False, encoding="utf-8-sig")
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("dotenv reload skipped: %s", exc)
     return path
 
 

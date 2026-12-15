@@ -316,7 +316,6 @@
     "ai_report": null,
     "max_risk": 8.0,
     "commit_short": "69d678b",
-    "commit_sha": "69d678b218da65cb4bada813279effd6f0415d73",
     "workspace_purged": true,
     "policy_failed": false,
     "fail_severity": "off"

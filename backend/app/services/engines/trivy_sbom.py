@@ -141,8 +141,8 @@ def _infer_license_from_metadata_files(repo_dir: Path, pkg_name: str) -> str | N
                 val = data.get(pkg_name) or data.get(pkg_name.lower())
                 if isinstance(val, str) and val.strip():
                     return val.strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("License map read skipped: %s", exc)
     return None
 
 
@@ -224,7 +224,8 @@ def _parse_manifests_fallback(repo_workdir: str | Path) -> dict[str, Any]:
         rel_path = str(pkg_json.relative_to(root)).replace("\\", "/")
         try:
             data = json.loads(pkg_json.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
+        except Exception as exc:
+            logger.debug("Skipping malformed package.json %s: %s", rel_path, exc)
             continue
         if not isinstance(data, dict):
             continue

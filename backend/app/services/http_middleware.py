@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any, Callable
@@ -77,8 +78,8 @@ async def _extract_payload(request: Request) -> str | None:
                 else:
                     text = body_bytes.decode("utf-8", errors="replace")[:4000]
                     parts["body"] = text
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Middleware body inspect skipped: %s", exc)
 
     if not parts:
         return None
@@ -167,8 +168,8 @@ class HttpTelemetryMiddleware(BaseHTTPMiddleware):
 
         try:
             request.state.audit_payload = await _extract_payload(request)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Middleware audit payload skipped: %s", exc)
 
         started = time.perf_counter()
         response: Response | None = None
@@ -218,5 +219,5 @@ class HttpTelemetryMiddleware(BaseHTTPMiddleware):
                                 session_cookie=request.cookies.get("veritas_session"),
                                 payload=getattr(request.state, "audit_payload", None),
                             )
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("HTTP telemetry persist skipped: %s", exc)

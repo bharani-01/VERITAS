@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import queue
 import threading
 import time
@@ -70,9 +71,9 @@ async def workspace_ws(
             if data == "ping":
                 await websocket.send_text("pong")
     except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
+        logging.getLogger(__name__).debug("Workspace websocket disconnected cleanly")
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Workspace websocket closed: %s", exc)
     finally:
         workspace_broadcaster.disconnect(websocket)
 
@@ -659,8 +660,8 @@ def generate_scan_ai_summary_endpoint(
         actor_id = user.id
         try:
             request.state.audit_logged = True
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Failed setting audit_logged state: %s", exc)
 
         def _worker() -> None:
             try:

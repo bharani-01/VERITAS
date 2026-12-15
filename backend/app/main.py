@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -60,8 +61,8 @@ async def lifespan(_: FastAPI):
                 try:
                     with database.SessionLocal() as session:
                         sync_threat_intel_feeds(session)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("Threat intel sync skipped: %s", exc)
                 time.sleep(86400)
 
         threading.Thread(target=_daily_threat_intel_loop, name="veritas-threat-intel", daemon=True).start()

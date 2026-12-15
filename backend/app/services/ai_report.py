@@ -120,8 +120,8 @@ def _emit(on_event: AiEventCallback | None, payload: dict[str, Any]) -> None:
         return
     try:
         on_event(payload)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("AI event callback failed: %s", exc)
 
 
 class _SafeMarkdownStreamer:
@@ -485,10 +485,10 @@ def _run_large_scan_map_phase(
                 res = fut.result()
                 if res:
                     digests.append(res)
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as exc:
+                logger.debug("AI batch digest skipped: %s", exc)
+    except Exception as exc:
+        logger.debug("AI batch executor timed out or failed: %s", exc)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 

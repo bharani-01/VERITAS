@@ -418,8 +418,8 @@ def public_scan(scan: Scan, project_name: str | None = None) -> dict:
                         "open_findings": len(rows),
                         "by_severity": sev_counts,
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Fallback scan summary load skipped: %s", exc)
     return {
         "id": scan.id,
         "project_id": scan.project_id,
@@ -718,8 +718,8 @@ def sync_project_webhook(db: Session, user: User, project: Project) -> None:
     if hook_id and int(hook_id) != int(new_id) and full_name:
         try:
             github_svc.delete_repo_webhook(db, user, full_name=full_name, hook_id=int(hook_id))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Previous GitHub webhook cleanup skipped: %s", exc)
 
     project.github_webhook_id = int(new_id)
     project.github_webhook_secret = encrypt_secret(secret)
@@ -839,8 +839,8 @@ def update_project(
                 github_svc.delete_repo_webhook(
                     db, user, full_name=project.github_repo_full_name, hook_id=int(project.github_webhook_id)
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("GitHub webhook cleanup on unlink skipped: %s", exc)
         project.github_repo_id = None
         project.github_repo_full_name = None
         project.github_default_branch = None
@@ -856,8 +856,8 @@ def update_project(
                 github_svc.delete_repo_webhook(
                     db, user, full_name=project.github_repo_full_name, hook_id=int(project.github_webhook_id)
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Old GitHub webhook teardown skipped: %s", exc)
             _clear_webhook_fields(project)
         repo = github_svc.verify_owned_repo(db, user, github_repo_id)
         project.github_repo_id = int(repo["id"])
@@ -891,8 +891,8 @@ def delete_project(db: Session, user: User, project_id: str) -> None:
             github_svc.delete_repo_webhook(
                 db, user, full_name=project.github_repo_full_name, hook_id=int(project.github_webhook_id)
             )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("GitHub webhook teardown on delete skipped: %s", exc)
     for row in db.scalars(select(ProjectMember).where(ProjectMember.project_id == project.id)):
         db.delete(row)
     scans = list(db.scalars(select(Scan).where(Scan.project_id == project.id)))

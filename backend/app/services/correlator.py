@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -203,8 +204,8 @@ def to_correlated_finding(item: Any) -> CorrelatedFinding:
     if hasattr(item, "fingerprint") and "fingerprint" not in d:
         try:
             d["fingerprint"] = item.fingerprint()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Fingerprint calculation skipped: %s", exc)
     return CorrelatedFinding(d)
 
 

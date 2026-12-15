@@ -445,11 +445,12 @@ def _alert_ops(
             issues=issues,
         )
         session.commit()
-    except Exception:
+    except Exception as exc:
+        logger.debug("Ops alert dispatch skipped: %s", exc)
         try:
             session.rollback()
-        except Exception:
-            pass
+        except Exception as rb_exc:
+            logger.debug("Session rollback skipped after ops alert error: %s", rb_exc)
 
 
 def run_scan_job(scan_id: str) -> None:
@@ -1173,8 +1174,8 @@ def _worker_loop() -> None:
             continue
         try:
             run_scan_job(scan_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Scan worker job failed cleanly: %s", exc)
         finally:
             _queue.task_done()
 
@@ -1216,8 +1217,8 @@ def _recover_orphaned_scans() -> None:
             for scan in rows:
                 if scan.status == "queued":
                     _queue.put(scan.id)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Orphaned scan recovery skipped: %s", exc)
 
 
 def ensure_scan_worker() -> None:

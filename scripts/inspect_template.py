@@ -1,7 +1,7 @@
 import os
 import sys
 import zipfile
-import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as ET
 
 try:
     import pptx

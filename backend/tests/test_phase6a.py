@@ -132,7 +132,7 @@ def test_cross_engine_sca_and_secret_deduplication():
             message="Detected GitHub PAT in config.py",
             file_path="src/config.py",
             line_start=18,
-            snippet="GH_TOKEN = 'ghp_1234567890abcdefghijklmnopqrstuv'",
+            snippet="GH_TOKEN = '<redacted-synthetic-token>'",
             raw={"RuleID": "github-pat"},
         ),
         NormalizedFinding(
@@ -144,7 +144,7 @@ def test_cross_engine_sca_and_secret_deduplication():
             message="Verified active GitHub token in src/config.py",
             file_path="./src/config.py",
             line_start=18,
-            snippet="GH_TOKEN = 'ghp_1234567890abcdefghijklmnopqrstuv'",
+            snippet="GH_TOKEN = '<redacted-synthetic-token>'",
             raw={"DetectorName": "GitHub", "Verified": True},
         ),
     ]

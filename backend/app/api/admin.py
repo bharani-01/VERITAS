@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
 
@@ -764,9 +765,9 @@ async def audit_events_ws(
             if data == "ping":
                 await websocket.send_text("pong")
     except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
+        logging.getLogger(__name__).debug("Audit websocket disconnected cleanly")
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Audit websocket closed: %s", exc)
     finally:
         audit_broadcaster.disconnect(websocket)
 

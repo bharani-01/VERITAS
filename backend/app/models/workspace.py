@@ -282,30 +282,30 @@ def apply_phase6a_schema_migrations(engine: Engine) -> None:
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
 
-    findings_migrations: list[tuple[str, str]] = [
-        ("cve_id", "VARCHAR(64)"),
-        ("matched_engines_json", "TEXT DEFAULT '[]' NOT NULL"),
-        ("engine_count", "INTEGER DEFAULT 1 NOT NULL"),
-        ("confidence_level", "VARCHAR(32) DEFAULT 'medium' NOT NULL"),
-        ("epss_score", "FLOAT"),
-        ("epss_percentile", "FLOAT"),
-        ("is_kev", "BOOLEAN DEFAULT FALSE NOT NULL"),
-        ("kev_due_date", "VARCHAR(32)"),
-        ("effective_priority_score", "FLOAT DEFAULT 0.0 NOT NULL"),
+    findings_migrations = [
+        ("cve_id", text("ALTER TABLE findings ADD COLUMN cve_id VARCHAR(64)")),
+        ("matched_engines_json", text("ALTER TABLE findings ADD COLUMN matched_engines_json TEXT DEFAULT '[]' NOT NULL")),
+        ("engine_count", text("ALTER TABLE findings ADD COLUMN engine_count INTEGER DEFAULT 1 NOT NULL")),
+        ("confidence_level", text("ALTER TABLE findings ADD COLUMN confidence_level VARCHAR(32) DEFAULT 'medium' NOT NULL")),
+        ("epss_score", text("ALTER TABLE findings ADD COLUMN epss_score FLOAT")),
+        ("epss_percentile", text("ALTER TABLE findings ADD COLUMN epss_percentile FLOAT")),
+        ("is_kev", text("ALTER TABLE findings ADD COLUMN is_kev BOOLEAN DEFAULT FALSE NOT NULL")),
+        ("kev_due_date", text("ALTER TABLE findings ADD COLUMN kev_due_date VARCHAR(32)")),
+        ("effective_priority_score", text("ALTER TABLE findings ADD COLUMN effective_priority_score FLOAT DEFAULT 0.0 NOT NULL")),
     ]
 
-    scans_migrations: list[tuple[str, str]] = [
-        ("raw_findings_count", "INTEGER DEFAULT 0 NOT NULL"),
-        ("correlated_findings_count", "INTEGER DEFAULT 0 NOT NULL"),
-        ("kev_findings_count", "INTEGER DEFAULT 0 NOT NULL"),
+    scans_migrations = [
+        ("raw_findings_count", text("ALTER TABLE scans ADD COLUMN raw_findings_count INTEGER DEFAULT 0 NOT NULL")),
+        ("correlated_findings_count", text("ALTER TABLE scans ADD COLUMN correlated_findings_count INTEGER DEFAULT 0 NOT NULL")),
+        ("kev_findings_count", text("ALTER TABLE scans ADD COLUMN kev_findings_count INTEGER DEFAULT 0 NOT NULL")),
     ]
 
     with engine.begin() as conn:
         if "findings" in existing_tables:
             existing_finding_cols = {col["name"] for col in inspector.get_columns("findings")}
-            for col_name, col_ddl in findings_migrations:
+            for col_name, ddl_stmt in findings_migrations:
                 if col_name not in existing_finding_cols:
-                    conn.execute(text(f"ALTER TABLE findings ADD COLUMN {col_name} {col_ddl}"))
+                    conn.execute(ddl_stmt)
 
             conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_findings_cve_id ON findings (cve_id)")
@@ -322,6 +322,6 @@ def apply_phase6a_schema_migrations(engine: Engine) -> None:
 
         if "scans" in existing_tables:
             existing_scan_cols = {col["name"] for col in inspector.get_columns("scans")}
-            for col_name, col_ddl in scans_migrations:
+            for col_name, ddl_stmt in scans_migrations:
                 if col_name not in existing_scan_cols:
-                    conn.execute(text(f"ALTER TABLE scans ADD COLUMN {col_name} {col_ddl}"))
+                    conn.execute(ddl_stmt)

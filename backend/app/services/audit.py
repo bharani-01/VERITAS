@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 from fastapi import Request
@@ -10,6 +11,8 @@ from starlette.websockets import WebSocket
 
 from app.models import AuditEvent, User
 from app.services.geoip import lookup_ip
+
+logger = logging.getLogger(__name__)
 
 
 class AuditBroadcaster:
@@ -54,8 +57,8 @@ class AuditBroadcaster:
                     cur_loop.create_task(self._broadcast_async(data))
                 except RuntimeError:
                     pass
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Audit websocket broadcast skipped: %s", exc)
 
 
 audit_broadcaster = AuditBroadcaster()
@@ -272,8 +275,8 @@ def audit(
             request.state.audit_logged = True
             if not payload:
                 payload = getattr(request.state, "audit_payload", None)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Audit request.state update skipped: %s", exc)
 
     ip_address, forwarded_for = _client_ip(request)
     user_agent = (request.headers.get("user-agent") if request else None)
@@ -313,8 +316,8 @@ def audit(
         users = {u.id: u for u in (actor, target) if u}
         serialized = serialize_audit_event(event, users)
         audit_broadcaster.broadcast({"type": "audit_event", "event": serialized})
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Audit event serialization broadcast skipped: %s", exc)
 
 
 def record_audit_api_event(
@@ -390,8 +393,8 @@ def record_audit_api_event(
         users = {actor_user.id: actor_user} if actor_user else {}
         serialized = serialize_audit_event(event, users)
         audit_broadcaster.broadcast({"type": "audit_event", "event": serialized})
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Audit API event broadcast skipped: %s", exc)
 
 
 def _user_label(user: User | None) -> dict | None:

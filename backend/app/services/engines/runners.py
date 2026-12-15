@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -131,8 +132,8 @@ def _semgrep_cmd() -> list[str] | None:
         )
         if probe.returncode == 0:
             return [sys.executable, "-m", "semgrep"]
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Semgrep module probe skipped: %s", exc)
     binary = _which("semgrep", "semgrep.exe")
     if binary:
         return [binary]
@@ -568,8 +569,8 @@ def _bandit_cmd() -> list[str] | None:
         )
         if probe.returncode == 0:
             return [sys.executable, "-m", "bandit"]
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Bandit module probe skipped: %s", exc)
     binary = _which("bandit", "bandit.exe")
     if binary:
         return [binary]
@@ -678,8 +679,8 @@ def _py_module_cmd(module: str, *probe_args: str) -> list[str] | None:
             )
             if check.returncode == 0:
                 return [sys.executable, "-m", module]
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Module probe skipped for %s: %s", module, exc)
     binary = _which(module.replace(".", "-"), module, module.replace("_", "-"))
     if binary:
         return [binary]

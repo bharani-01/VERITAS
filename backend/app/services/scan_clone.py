@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import stat
@@ -141,8 +142,8 @@ def read_git_version(repo_path: Path) -> dict:
                         }
                     )
             meta["history"] = rows
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Git version metadata extraction skipped: %s", exc)
     return meta
 
 
@@ -235,8 +236,8 @@ def clone_project_repo(
                         timeout=30,
                         check=False,
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Specific commit checkout fallback skipped: %s", exc)
     return str(dest), read_git_version(dest)
 
 

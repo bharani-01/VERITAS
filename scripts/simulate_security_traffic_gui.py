@@ -7,7 +7,7 @@ AUTHORIZED USE ONLY against your own VERITAS instance.
 
 from __future__ import annotations
 
-import random
+import secrets
 import sys
 import threading
 import tkinter as tk
@@ -181,7 +181,7 @@ class SimulatorApp(tk.Tk):
             self.after(0, lambda: self._finish("No matching probes."))
             return
 
-        rng = random.Random()
+        rng = secrets.SystemRandom()
         tallies: dict[str, int] = {}
         status_tallies: dict[str, int] = {}
 

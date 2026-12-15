@@ -164,10 +164,23 @@ def _usage_for(mountpoint: str) -> dict:
         }
 
 
+def _resolve_tool(name: str, fallbacks: tuple[str, ...]) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    for candidate in fallbacks:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def _list_mounts_findmnt() -> list[dict]:
+    binary = _resolve_tool("findmnt", ("/usr/bin/findmnt", "/bin/findmnt"))
+    if not binary:
+        return []
     try:
         proc = subprocess.run(
-            ["findmnt", "-J", "-o", "TARGET,SOURCE,FSTYPE,SIZE,USED,AVAIL,USE%,OPTIONS"],
+            [binary, "-J", "-o", "TARGET,SOURCE,FSTYPE,SIZE,USED,AVAIL,USE%,OPTIONS"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -210,9 +223,12 @@ def _list_mounts_findmnt() -> list[dict]:
 
 
 def _list_mounts_df() -> list[dict]:
+    binary = _resolve_tool("df", ("/bin/df", "/usr/bin/df"))
+    if not binary:
+        return []
     try:
         proc = subprocess.run(
-            ["df", "-P", "-B1"],
+            [binary, "-P", "-B1"],
             capture_output=True,
             text=True,
             timeout=10,

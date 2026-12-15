@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -11,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.core.time import to_iso_utc
 from app.models import Project, ProjectMember, Scan
+
+logger = logging.getLogger(__name__)
 
 
 def _json_default(obj: Any) -> str:
@@ -59,8 +62,8 @@ class WorkspaceBroadcaster:
         try:
             text = json.dumps(payload_dict, default=_json_default)
             asyncio.run_coroutine_threadsafe(self._send_to_users(user_ids, text), loop)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Workspace websocket schedule skipped: %s", exc)
 
     def resolve_scan_recipients(self, db: Session, scan: Scan) -> tuple[Project | None, set[str]]:
         project = db.get(Project, scan.project_id)
@@ -95,8 +98,8 @@ class WorkspaceBroadcaster:
                     "scan": public_scan(scan, project.name),
                 },
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Workspace scan broadcast skipped: %s", exc)
 
     def broadcast_ai_event_to_users(
         self,

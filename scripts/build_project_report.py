@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import copy
+import logging
 import shutil
 import zipfile
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -73,8 +76,8 @@ def insert_picture_before_caption(caption_paragraph, image_path: Path, width_in:
                 prev_p = Paragraph(prev, caption_paragraph._parent)
                 if replace_paragraph_image(prev_p, image_path):
                     return
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Fallback image swap skipped: %s", exc)
 
     img_elm = caption_paragraph._p.makeelement(qn("w:p"), {})
     caption_paragraph._p.addprevious(img_elm)
@@ -165,8 +168,8 @@ def replace_paragraph_image(paragraph, image_path: Path, width_in: float = 5.7) 
                 ext.set("cx", str(cx))
                 ext.set("cy", str(cy))
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Paragraph picture extent resize skipped: %s", exc)
     return True
 
 
@@ -1470,8 +1473,8 @@ def main() -> None:
                 try:
                     if style_hint.startswith("Heading"):
                         new_p.style = style_hint
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Paragraph heading style fallback skipped: %s", exc)
                 set_run_text(new_p, text)
                 insert_after = new_p
 
@@ -1609,8 +1612,8 @@ def main() -> None:
         if style.element.rPr is not None and style.element.rPr.rFonts is not None:
             style.element.rPr.rFonts.set(qn("w:ascii"), "Times New Roman")
             style.element.rPr.rFonts.set(qn("w:hAnsi"), "Times New Roman")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Normal style font assignment skipped: %s", exc)
 
     doc.save(str(target))
     print(f"Wrote {target}")

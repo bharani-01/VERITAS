@@ -70,7 +70,7 @@ def test_dast_live_url_probe_headers_cors_and_exposed_env():
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/plain"},
-                text="DATABASE_URL=postgresql://admin:secret@db.internal:5432/prod\nJWT_SECRET=supersecret\n",
+                text="APP_ENV=staging\nPUBLIC_API_HOST=api.veritas.invalid\nFEATURE_FLAG=enabled\n",
             )
         if path == "/swagger.json":
             return httpx.Response(

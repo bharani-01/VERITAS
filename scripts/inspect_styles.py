@@ -1,5 +1,5 @@
 import zipfile
-import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as ET
 
 pptx_path = r'c:\Users\Swaminathan\Downloads\NetGuard_Project_Presentation.pptx'
 z = zipfile.ZipFile(pptx_path)

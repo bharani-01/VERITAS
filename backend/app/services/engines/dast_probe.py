@@ -465,7 +465,8 @@ def run_dast_probe(
                                     raw={"probe_url": probe_url, "confidence_level": "high"},
                                 )
                             )
-                except Exception:
+                except Exception as exc:
+                    logger.debug("DAST probe request failed for %s: %s", probe_url, exc)
                     continue
 
     except Exception as exc:

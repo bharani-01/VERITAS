@@ -19,3 +19,8 @@ Thumbs.db
 *.pptx
 extracted_netguard_images/
 
+# Scratch captures / logs / temporary secret-scan dumps
+report_figures/cookies.txt
+report_figures/*.log
+report_figures/nursequest_detect_secrets.json
+
