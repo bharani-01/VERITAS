@@ -20,6 +20,10 @@ SAST_IAC_ENGINES = {
     "shellcheck",
     "checkov",
     "hadolint",
+    "zizmor",
+    "actionlint",
+    "kube_linter",
+    "tflint",
 }
 
 SEVERITY_RANK: dict[str, int] = {

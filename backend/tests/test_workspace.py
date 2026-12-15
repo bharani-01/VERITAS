@@ -1170,3 +1170,130 @@ def test_generate_scan_ai_summary_endpoint():
         assert "event: delta" in raw_sse
         assert "event: done" in raw_sse
         assert "Fix SQL injection" in raw_sse
+
+
+def test_new_engines_zizmor_actionlint_kube_linter_tflint(tmp_path):
+    import json
+    from unittest.mock import patch
+    from app.schemas.workspace import ProjectCreate
+    from app.services.engines import (
+        ALL_ENGINES,
+        run_actionlint,
+        run_kube_linter,
+        run_tflint,
+        run_zizmor,
+    )
+
+    assert ProjectCreate(name="deep-default").security_level == "strict"
+    for key in ("zizmor", "actionlint", "kube_linter", "tflint"):
+        assert key in ALL_ENGINES
+
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.write_text("name: CI\non: [push]\n", encoding="utf-8")
+
+    (tmp_path / "k8s").mkdir()
+    k8s = tmp_path / "k8s" / "deploy.yaml"
+    k8s.write_text("apiVersion: apps/v1\nkind: Deployment\n", encoding="utf-8")
+
+    (tmp_path / "infra").mkdir()
+    tf = tmp_path / "infra" / "main.tf"
+    tf.write_text('resource "null_resource" "x" {}\n', encoding="utf-8")
+
+    class _Proc:
+        def __init__(self, stdout: str, rc: int = 0):
+            self.stdout = stdout
+            self.stderr = ""
+            self.returncode = rc
+
+    zizmor_payload = json.dumps(
+        [
+            {
+                "ident": "template-injection",
+                "desc": "code injection via template expansion",
+                "url": "https://docs.zizmor.sh/audits/#template-injection",
+                "determinations": {"severity": "High", "confidence": "High", "persona": "Auditor"},
+                "locations": [
+                    {
+                        "symbolic": {
+                            "key": {"Local": {"verbatim_path": str(wf)}},
+                            "annotation": "untrusted expansion",
+                        },
+                        "concrete": {"location": {"start_point": {"row": 7, "column": 4}, "end_point": {"row": 7, "column": 25}}},
+                    }
+                ],
+                "ignored": False,
+            }
+        ]
+    )
+    actionlint_payload = json.dumps(
+        [
+            {
+                "message": "github.event.head_commit.message is potentially untrusted",
+                "filepath": ".github/workflows/ci.yml",
+                "line": 8,
+                "kind": "expression",
+                "snippet": "run: echo ${{ github.event.head_commit.message }}",
+            }
+        ]
+    )
+    kube_payload = json.dumps(
+        {
+            "Reports": [
+                {
+                    "Check": "privileged-container",
+                    "Diagnostic": {"Message": "container runs privileged"},
+                    "Remediation": "Set securityContext.privileged to false.",
+                    "Object": {"Metadata": {"FilePath": str(k8s)}},
+                }
+            ]
+        }
+    )
+    tflint_payload = json.dumps(
+        {
+            "issues": [
+                {
+                    "rule": {"name": "terraform_required_version", "severity": "warning", "link": "https://tf.example"},
+                    "message": "terraform required_version attribute is required",
+                    "range": {"filename": "main.tf", "start": {"line": 1, "column": 1}, "end": {"line": 1, "column": 10}},
+                }
+            ]
+        }
+    )
+
+    with (
+        patch("app.services.engines.runners._which", return_value="/usr/local/bin/mock-tool"),
+        patch("app.services.engines.runners.subprocess.run", return_value=_Proc(zizmor_payload, 1)),
+    ):
+        zf, zmeta = run_zizmor(tmp_path, security_level="strict")
+    assert zmeta["findings"] == 1
+    assert zf[0].severity == "high"
+    assert zf[0].line_start == 8
+    assert zf[0].file_path == ".github/workflows/ci.yml"
+
+    with (
+        patch("app.services.engines.runners._which", return_value="/usr/local/bin/actionlint"),
+        patch("app.services.engines.runners.subprocess.run", return_value=_Proc(actionlint_payload, 1)),
+    ):
+        af, ameta = run_actionlint(tmp_path)
+    assert ameta["findings"] == 1
+    assert af[0].severity == "high"
+    assert af[0].line_start == 8
+
+    with (
+        patch("app.services.engines.runners._which", return_value="/usr/local/bin/kube-linter"),
+        patch("app.services.engines.runners.subprocess.run", return_value=_Proc(kube_payload, 1)),
+    ):
+        kf, kmeta = run_kube_linter(tmp_path)
+    assert kmeta["findings"] == 1
+    assert kf[0].severity == "high"
+    assert kf[0].file_path == "k8s/deploy.yaml"
+
+    with (
+        patch("app.services.engines.runners._which", return_value="/usr/local/bin/tflint"),
+        patch("app.services.engines.runners.subprocess.run", return_value=_Proc(tflint_payload, 2)),
+    ):
+        tf_findings, tf_meta = run_tflint(tmp_path)
+    assert tf_meta["findings"] == 1
+    assert tf_findings[0].severity == "medium"
+    assert tf_findings[0].file_path == "infra/main.tf"

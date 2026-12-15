@@ -109,6 +109,39 @@ def test_dast_live_url_probe_headers_cors_and_exposed_env():
     assert "dast.cors.origin_reflection" in rule_ids
     assert "dast.exposure.dotenv" in rule_ids
     assert "dast.exposure.swagger" not in rule_ids
+    assert "dast.header.referrer_policy" in rule_ids
+
+
+def test_dast_probe_extended_exposures_graphql_and_trace():
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "TRACE":
+            return httpx.Response(200, text="TRACE / HTTP/1.1\r\nHost: app.example\r\n")
+        if path == "/graphql" and request.method == "POST":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                text='{"data":{"__schema":{"queryType":{"name":"Query"}}}}',
+            )
+        if path == "/actuator/env":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                text='{"activeProfiles":["prod"],"propertySources":[]}',
+            )
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text="<html><body>OK</body></html>")
+
+    findings, meta = run_dast_probe(
+        "https://app.example.com",
+        security_level="strict",
+        transport=httpx.MockTransport(_mock_handler),
+        enforce_public_ip=False,
+    )
+    assert meta["available"] is True
+    rules = {f.rule_id for f in findings}
+    assert "dast.http.trace_enabled" in rules
+    assert "dast.api.graphql_introspection" in rules
+    assert "dast.exposure.actuator_env" in rules
 
 
 def test_dast_ssrf_private_ip_protection():

@@ -7,7 +7,7 @@ class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
     github_repo_id: int | None = None
-    security_level: str = "standard"
+    security_level: str = "strict"
     auto_scan_on_push: bool = False
     auto_scan_branch: str | None = Field(default=None, max_length=128)
 

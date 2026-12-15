@@ -22,6 +22,10 @@ const ENGINE_LABELS: Record<string, string> = {
   checkov: "Infrastructure as Code",
   hadolint: "Container Security",
   shellcheck: "Shell Script Security",
+  zizmor: "CI/CD Workflow Security",
+  actionlint: "CI/CD Pipeline Lint",
+  kube_linter: "Kubernetes Security",
+  tflint: "Terraform Audit",
   openrouter_review: "VERITAS AI Review",
   veritas_dast: "Live Web Probe",
   dast: "Live Web Probe",
@@ -34,6 +38,9 @@ const FAMILY_LABELS: Record<string, string> = {
   dependency: "Dependency Audit",
   license: "License Compliance",
   iac: "Infrastructure as Code",
+  cicd: "CI/CD Workflow Security",
+  kubernetes: "Kubernetes Security",
+  terraform: "Terraform Audit",
   container: "Container Security",
   dockerfile: "Container Security",
   sqli: "Static Code Analysis",
@@ -81,6 +88,10 @@ export function sanitizeFindingText(text?: string | null): string {
     .replace(/\btrivy\b/gi, "VERITAS SCA")
     .replace(/\bpip[-_]audit\b/gi, "Python package audit")
     .replace(/\bcheckov\b/gi, "VERITAS IaC")
+    .replace(/\bzizmor\b/gi, "CI/CD security audit")
+    .replace(/\bactionlint\b/gi, "Workflow linter")
+    .replace(/\bkube[-_]linter\b/gi, "Kubernetes security audit")
+    .replace(/\btflint\b/gi, "Terraform audit")
     .replace(/\bbandit\b/gi, "Python security audit")
     .replace(/\bnjsscan\b/gi, "Node.js security audit")
     .replace(/\bosv[-_]scanner\b/gi, "Dependency advisory")

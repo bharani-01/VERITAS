@@ -312,6 +312,47 @@ def run_dast_probe(
                     )
                 )
 
+            # 5b. Additional hardening headers (Referrer-Policy, Permissions-Policy, COOP) on deep scans
+            if (security_level or "strict").lower() in ("standard", "strict"):
+                for hdr_key, hdr_name, rule_id, cwe, desc in (
+                    (
+                        "referrer-policy",
+                        "Referrer-Policy",
+                        "dast.header.referrer_policy",
+                        "CWE-200",
+                        "Missing Referrer-Policy lets sensitive query parameters leak in cross-origin Referer headers.",
+                    ),
+                    (
+                        "permissions-policy",
+                        "Permissions-Policy",
+                        "dast.header.permissions_policy",
+                        "CWE-693",
+                        "Missing Permissions-Policy allows embedded contexts to request powerful browser APIs.",
+                    ),
+                    (
+                        "cross-origin-opener-policy",
+                        "Cross-Origin-Opener-Policy",
+                        "dast.header.coop",
+                        "CWE-1021",
+                        "Missing Cross-Origin-Opener-Policy omits cross-origin browsing context isolation.",
+                    ),
+                ):
+                    if not headers.get(hdr_key):
+                        findings.append(
+                            NormalizedFinding(
+                                engine="veritas_dast",
+                                title=f"Missing {hdr_name} Header",
+                                severity="low",
+                                rule_id=rule_id,
+                                vuln_family="misconfig",
+                                cwe=cwe,
+                                owasp_category="A05:2021-Security Misconfiguration",
+                                message=desc,
+                                file_path=final_url,
+                                raw={"missing_header": hdr_name, "confidence_level": "high"},
+                            )
+                        )
+
             # 6. Server / X-Powered-By Version Disclosure check
             server_hdr = headers.get("server") or ""
             powered_by = headers.get("x-powered-by") or ""
@@ -440,6 +481,54 @@ def run_dast_probe(
                     lambda body, ct: (not _looks_like_html_fallback(body, ct))
                     and ('"swagger"' in body or '"openapi"' in body),
                 ),
+                (
+                    ".DS_Store",
+                    "dast.exposure.ds_store",
+                    "Exposed macOS Directory Index File (/.DS_Store)",
+                    "medium",
+                    "misconfig",
+                    "CWE-538",
+                    lambda body, ct: (not _looks_like_html_fallback(body, ct)) and ("Bud1" in body[:16]),
+                ),
+                (
+                    ".svn/entries",
+                    "dast.exposure.svn",
+                    "Exposed Subversion Repository Metadata (/.svn/entries)",
+                    "high",
+                    "misconfig",
+                    "CWE-538",
+                    lambda body, ct: (not _looks_like_html_fallback(body, ct))
+                    and any(line.strip() == "dir" for line in body.splitlines()[:6]),
+                ),
+                (
+                    "actuator/env",
+                    "dast.exposure.actuator_env",
+                    "Exposed Spring Boot Actuator Environment (/actuator/env)",
+                    "critical",
+                    "secret",
+                    "CWE-215",
+                    lambda body, ct: (not _looks_like_html_fallback(body, ct))
+                    and ('"propertySources"' in body or '"activeProfiles"' in body),
+                ),
+                (
+                    "metrics",
+                    "dast.exposure.prometheus_metrics",
+                    "Publicly Exposed Metrics Endpoint (/metrics)",
+                    "medium",
+                    "misconfig",
+                    "CWE-200",
+                    lambda body, ct: (not _looks_like_html_fallback(body, ct))
+                    and ("# TYPE " in body or "process_cpu_seconds_total" in body),
+                ),
+                (
+                    "server-status",
+                    "dast.exposure.server_status",
+                    "Publicly Exposed Apache Server Status (/server-status)",
+                    "medium",
+                    "misconfig",
+                    "CWE-200",
+                    lambda body, ct: "Apache Server Status" in body or "Total accesses:" in body,
+                ),
             ]
 
             for rel_path, rule_id, title, sev, fam, cwe, validator in probes:
@@ -468,6 +557,56 @@ def run_dast_probe(
                 except Exception as exc:
                     logger.debug("DAST probe request failed for %s: %s", probe_url, exc)
                     continue
+
+            # 10. HTTP TRACE method (Cross-Site Tracing) & GraphQL Introspection probes
+            try:
+                trace_resp = client.request("TRACE", validated_url)
+                if trace_resp.status_code == 200 and "TRACE " in (trace_resp.text or "")[:500]:
+                    findings.append(
+                        NormalizedFinding(
+                            engine="veritas_dast",
+                            title="HTTP TRACE Method Enabled (Cross-Site Tracing Risk)",
+                            severity="medium",
+                            rule_id="dast.http.trace_enabled",
+                            vuln_family="misconfig",
+                            cwe="CWE-693",
+                            owasp_category="A05:2021-Security Misconfiguration",
+                            message=f"Target {validated_url} responded HTTP 200 to TRACE and echoed request headers.",
+                            file_path=validated_url,
+                            raw={"method": "TRACE", "confidence_level": "high"},
+                        )
+                    )
+            except Exception as exc:
+                logger.debug("DAST TRACE probe skipped for %s: %s", validated_url, exc)
+
+            if (security_level or "strict").lower() in ("standard", "strict"):
+                gql_url = urljoin(base_root, "graphql")
+                try:
+                    gql_resp = client.post(
+                        gql_url,
+                        json={"query": "{__schema{queryType{name}}}"},
+                        headers={"Content-Type": "application/json"},
+                    )
+                    if gql_resp.status_code == 200:
+                        gql_ct = gql_resp.headers.get("content-type") or ""
+                        gql_body = gql_resp.text[:2000]
+                        if (not _looks_like_html_fallback(gql_body, gql_ct)) and '"__schema"' in gql_body:
+                            findings.append(
+                                NormalizedFinding(
+                                    engine="veritas_dast",
+                                    title="GraphQL Introspection Enabled in Live Endpoint (/graphql)",
+                                    severity="medium",
+                                    rule_id="dast.api.graphql_introspection",
+                                    vuln_family="misconfig",
+                                    cwe="CWE-200",
+                                    owasp_category="A05:2021-Security Misconfiguration",
+                                    message=f"POST {gql_url} answered an unauthenticated __schema introspection query.",
+                                    file_path=gql_url,
+                                    raw={"endpoint": gql_url, "confidence_level": "high"},
+                                )
+                            )
+                except Exception as exc:
+                    logger.debug("DAST GraphQL probe skipped for %s: %s", gql_url, exc)
 
     except Exception as exc:
         logger.warning("DAST probe encountered network error for %s: %s", validated_url, str(exc)[:200])

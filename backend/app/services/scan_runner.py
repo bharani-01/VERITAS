@@ -28,18 +28,22 @@ from app.services.engines import (
     ALL_ENGINES,
     DEFAULT_ENGINES,
     merge_path_excludes,
+    run_actionlint,
     run_bandit,
     run_checkov,
     run_detect_secrets,
     run_gitleaks,
     run_hadolint,
+    run_kube_linter,
     run_njsscan,
     run_osv,
     run_pip_audit,
     run_semgrep,
     run_shellcheck,
+    run_tflint,
     run_trivy,
     run_trufflehog,
+    run_zizmor,
 )
 from app.services.engines.normalize import public_repo_path
 from app.services.scan_clone import (
@@ -82,6 +86,10 @@ def estimate_eta_seconds(
         "njsscan": 70,
         "hadolint": 25,
         "shellcheck": 30,
+        "zizmor": 20,
+        "actionlint": 15,
+        "kube_linter": 25,
+        "tflint": 25,
     }
     max_single = max((costs.get(engine, 60) for engine in chosen), default=60)
     sum_cost = sum(costs.get(engine, 60) for engine in chosen)
@@ -149,6 +157,9 @@ PHASE_LABELS = {
     "nodejs": "Node.js security pass…",
     "docker": "Dockerfile review…",
     "shell": "Shell script review…",
+    "cicd": "Auditing CI/CD workflows…",
+    "kube": "Auditing Kubernetes manifests…",
+    "terraform": "Auditing Terraform modules…",
     "reporting": "Writing the security report…",
     "completed": "Done",
     "failed": "Something went wrong",
@@ -742,6 +753,54 @@ def run_scan_job(scan_id: str) -> None:
                             "No shell issues found",
                             "Found {n} shell issue(s)",
                         ),
+                        (
+                            "zizmor",
+                            "cicd",
+                            80,
+                            81,
+                            "Auditing GitHub Actions supply chain…",
+                            lambda: run_zizmor(
+                                repo_path,
+                                security_level=scan.security_level,
+                                excludes=excludes,
+                            ),
+                            "CI/CD workflow audit finished",
+                            "No GitHub Actions issues found",
+                            "Found {n} CI/CD workflow issue(s)",
+                        ),
+                        (
+                            "actionlint",
+                            "cicd",
+                            81,
+                            82,
+                            "Linting GitHub Actions workflows…",
+                            lambda: run_actionlint(repo_path, excludes=excludes),
+                            "Workflow lint finished",
+                            "No workflow syntax or injection issues found",
+                            "Found {n} workflow issue(s)",
+                        ),
+                        (
+                            "kube_linter",
+                            "kube",
+                            82,
+                            83,
+                            "Checking Kubernetes security policies…",
+                            lambda: run_kube_linter(repo_path, excludes=excludes),
+                            "Kubernetes check finished",
+                            "No Kubernetes issues found",
+                            "Found {n} Kubernetes issue(s)",
+                        ),
+                        (
+                            "tflint",
+                            "terraform",
+                            83,
+                            84,
+                            "Auditing Terraform configuration…",
+                            lambda: run_tflint(repo_path, excludes=excludes),
+                            "Terraform check finished",
+                            "No Terraform issues found",
+                            "Found {n} Terraform issue(s)",
+                        ),
                     ]
 
                     # Run longest-pole scanners first in a bounded 3-worker pool for speed without OOM.
@@ -758,6 +817,10 @@ def run_scan_job(scan_id: str) -> None:
                         "pip_audit": 9,
                         "hadolint": 10,
                         "shellcheck": 11,
+                        "zizmor": 12,
+                        "actionlint": 13,
+                        "kube_linter": 14,
+                        "tflint": 15,
                     }
                     active_steps = []
                     meta_slots: dict[str, dict] = {}

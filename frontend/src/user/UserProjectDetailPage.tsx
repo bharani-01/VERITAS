@@ -63,6 +63,10 @@ const ALL_ENGINE_CATALOG = [
   { key: "njsscan", label: "JavaScript & Node", category: "JS / Node rules" },
   { key: "hadolint", label: "Dockerfile Security", category: "Containers" },
   { key: "shellcheck", label: "Shell Script Rules", category: "Shell & CI" },
+  { key: "zizmor", label: "GitHub Actions Audit", category: "CI/CD Security" },
+  { key: "actionlint", label: "Workflow Linting", category: "CI/CD Pipelines" },
+  { key: "kube_linter", label: "Kubernetes Policies", category: "Containers & K8s" },
+  { key: "tflint", label: "Terraform Rules", category: "Terraform HCL" },
 ] as const;
 
 type EngineKey = (typeof ALL_ENGINE_CATALOG)[number]["key"];
@@ -161,7 +165,7 @@ export function UserProjectDetailPage() {
   const [target, setTarget] = useState("");
   const [scanMode, setScanMode] = useState<"rules_only" | "rules_plus_ai">("rules_plus_ai");
   const [scanScope, setScanScope] = useState<"full" | "changed">("full");
-  const [securityLevel, setSecurityLevel] = useState<"basic" | "standard" | "strict">("standard");
+  const [securityLevel, setSecurityLevel] = useState<"basic" | "standard" | "strict">("strict");
   const [engines, setEngines] = useState<EnginesMap>(() => buildEnginesMap());
   const [pathExcludes, setPathExcludes] = useState("node_modules/**\nvendor/**\ndist/**");
   const [failSeverity, setFailSeverity] = useState<"off" | "critical" | "high" | "medium">("off");
@@ -208,7 +212,9 @@ export function UserProjectDetailPage() {
     const nextAutoScan = !!p.auto_scan_on_push;
     const nextAutoBranch = p.auto_scan_branch || p.github_default_branch || "";
     const nextLevel: "basic" | "standard" | "strict" =
-      p.security_level === "basic" || p.security_level === "strict" ? p.security_level : "standard";
+      p.security_level === "basic" || p.security_level === "standard" || p.security_level === "strict"
+        ? p.security_level
+        : "strict";
 
     const opts = p.scan_options;
     const nextEnginesMap = buildEnginesMap(opts?.engines?.length ? opts.engines : null);

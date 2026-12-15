@@ -16,4 +16,5 @@ detect-secrets>=1.5,<2.0
 pip-audit>=2.7,<3.0
 checkov>=3.2,<4.0
 njsscan>=0.3,<1.0
+zizmor>=1.33.1,<2.0; sys_platform == "linux" or sys_platform == "darwin"
 defusedxml>=0.7.1,<1.0

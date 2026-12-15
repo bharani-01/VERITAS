@@ -732,11 +732,11 @@ def create_project(
     name: str,
     description: str = "",
     github_repo_id: int | None = None,
-    security_level: str = "standard",
+    security_level: str = "strict",
     auto_scan_on_push: bool = False,
     auto_scan_branch: str | None = None,
 ) -> Project:
-    level = security_level if security_level in {"basic", "standard", "strict"} else "standard"
+    level = security_level if security_level in {"basic", "standard", "strict"} else "strict"
     project = Project(
         owner_user_id=user.id,
         name=name.strip(),
@@ -1124,7 +1124,7 @@ def create_scan(
     if not resolved_target:
         raise HTTPException(status_code=400, detail="Scan target is required when the project has no linked repository.")
 
-    level = security_level or project.security_level or "standard"
+    level = security_level or project.security_level or "strict"
     if level not in {"basic", "standard", "strict"}:
         raise HTTPException(status_code=400, detail="Invalid security_level.")
     saved = project_scan_options(project)

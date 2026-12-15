@@ -113,11 +113,26 @@ def _filter_findings(
 
 
 def _which(*names: str) -> str | None:
+    venv_dir = Path(sys.executable).resolve().parent
     for name in names:
+        candidate = venv_dir / name
+        if candidate.is_file():
+            return str(candidate)
         path = shutil.which(name)
         if path:
             return path
     return None
+
+
+def _rel_path(raw_path: str | Path | None, workdir: Path) -> str:
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    try:
+        return str(Path(text).resolve().relative_to(workdir.resolve())).replace("\\", "/")
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Relative path normalization fallback for %s: %s", text, exc)
+        return _norm_rel(text)
 
 
 def _semgrep_cmd() -> list[str] | None:
@@ -1134,6 +1149,406 @@ def run_shellcheck(workdir: Path) -> tuple[list[NormalizedFinding], dict]:
                 )
         meta["findings"] = len(findings)
         meta["scripts"] = len(files)
+        return findings, meta
+    except Exception as exc:
+        meta["error"] = str(exc)[:300]
+        return [], meta
+
+
+_SKIP_WALK_PARTS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".terraform"}
+
+
+def _iter_github_workflows(workdir: Path, *, include_actions: bool = True) -> list[Path]:
+    out: list[Path] = []
+    wf_dir = workdir / ".github" / "workflows"
+    if wf_dir.is_dir():
+        for ext in ("*.yml", "*.yaml"):
+            out.extend(sorted(wf_dir.glob(ext)))
+    if include_actions:
+        actions_dir = workdir / ".github" / "actions"
+        if actions_dir.is_dir():
+            for path in sorted(actions_dir.rglob("*")):
+                if path.is_file() and path.name in ("action.yml", "action.yaml"):
+                    out.append(path)
+    return out[:80]
+
+
+def _extract_zizmor_severity(item: dict) -> str:
+    det = item.get("determinations")
+    if isinstance(det, dict):
+        sev = str(det.get("severity") or "medium").strip().lower()
+        if sev == "informational":
+            return "info"
+        return normalize_severity(sev)
+    return "medium"
+
+
+def run_zizmor(
+    workdir: Path,
+    *,
+    security_level: str = "strict",
+    excludes: list[str] | None = None,
+) -> tuple[list[NormalizedFinding], dict]:
+    """GitHub Actions CI/CD workflow & supply-chain security via Zizmor."""
+    excludes = merge_path_excludes(excludes)
+    meta: dict = {"engine": "zizmor", "available": False, "excludes": excludes}
+    binary = _which("zizmor", "zizmor.exe")
+    if not binary:
+        meta["skipped"] = "zizmor binary not found"
+        return [], meta
+    files = _iter_github_workflows(workdir)
+    if not files:
+        meta["available"] = True
+        meta["skipped"] = "no GitHub Actions workflows"
+        meta["findings"] = 0
+        return [], meta
+
+    meta["available"] = True
+    persona = "auditor" if (security_level or "strict").lower() == "strict" else "regular"
+    meta["persona"] = persona
+    try:
+        cmd = [binary, "--offline", "--persona", persona, "--format", "json", *[str(p) for p in files]]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        meta["returncode"] = proc.returncode
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            meta["findings"] = 0
+            return [], meta
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            return [], meta
+        findings: list[NormalizedFinding] = []
+        for item in items:
+            if not isinstance(item, dict) or item.get("ignored"):
+                continue
+            ident = str(item.get("ident") or "ci-issue")
+            desc = str(item.get("desc") or ident)
+            url = str(item.get("url") or "")
+            sev = _extract_zizmor_severity(item)
+
+            rel_path = ""
+            line_start: int | None = None
+            line_end: int | None = None
+            annotation: str | None = None
+            locs = item.get("locations") or []
+            if isinstance(locs, list) and locs and isinstance(locs[0], dict):
+                loc0 = locs[0]
+                sym = loc0.get("symbolic") or {}
+                key = sym.get("key") or {}
+                local_meta = key.get("Local") or {}
+                raw_fp = local_meta.get("verbatim_path") or local_meta.get("given_path")
+                if raw_fp:
+                    rel_path = _rel_path(raw_fp, workdir)
+                if sym.get("annotation"):
+                    annotation = str(sym.get("annotation"))[:300]
+                conc = (loc0.get("concrete") or {}).get("location") or {}
+                sp = conc.get("start_point") or {}
+                ep = conc.get("end_point") or {}
+                if isinstance(sp.get("row"), int):
+                    line_start = sp["row"] + 1
+                if isinstance(ep.get("row"), int):
+                    line_end = ep["row"] + 1
+
+            msg_parts = [desc]
+            if annotation:
+                msg_parts.append(f"({annotation})")
+            if url:
+                msg_parts.append(url)
+
+            findings.append(
+                NormalizedFinding(
+                    engine="zizmor",
+                    title=f"GitHub Actions {ident}: {desc}"[:512],
+                    severity=sev,
+                    rule_id=ident[:120],
+                    vuln_family="cicd",
+                    message=" ".join(msg_parts)[:2000],
+                    file_path=rel_path or None,
+                    line_start=line_start,
+                    line_end=line_end,
+                    snippet=annotation,
+                    raw=item,
+                )
+            )
+        findings = _filter_findings(findings, excludes)
+        meta["findings"] = len(findings)
+        meta["workflows"] = len(files)
+        return findings, meta
+    except Exception as exc:
+        meta["error"] = str(exc)[:300]
+        return [], meta
+
+
+def run_actionlint(
+    workdir: Path,
+    *,
+    excludes: list[str] | None = None,
+) -> tuple[list[NormalizedFinding], dict]:
+    """GitHub Actions workflow static & injection analysis via Actionlint."""
+    excludes = merge_path_excludes(excludes)
+    meta: dict = {"engine": "actionlint", "available": False, "excludes": excludes}
+    binary = _which("actionlint", "actionlint.exe")
+    if not binary:
+        meta["skipped"] = "actionlint binary not found"
+        return [], meta
+    files = _iter_github_workflows(workdir, include_actions=False)
+    if not files:
+        meta["available"] = True
+        meta["skipped"] = "no GitHub Actions workflows"
+        meta["findings"] = 0
+        return [], meta
+
+    meta["available"] = True
+    try:
+        rel_inputs = [str(p.relative_to(workdir)).replace("\\", "/") for p in files]
+        proc = subprocess.run(
+            [binary, "-format", "{{json .}}", *rel_inputs],
+            cwd=str(workdir),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        meta["returncode"] = proc.returncode
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            meta["findings"] = 0
+            return [], meta
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            return [], meta
+        findings: list[NormalizedFinding] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "workflow")
+            msg = str(item.get("message") or kind)
+            m_low = msg.lower()
+            sev = (
+                "high"
+                if any(tok in m_low for tok in ("untrusted", "script injection", "credential", "secret"))
+                else "medium"
+            )
+            rel_path = _rel_path(item.get("filepath"), workdir)
+            line_no = item.get("line") if isinstance(item.get("line"), int) else None
+            findings.append(
+                NormalizedFinding(
+                    engine="actionlint",
+                    title=f"Workflow {kind}: {msg}"[:512],
+                    severity=sev,
+                    rule_id=f"actionlint.{kind}"[:120],
+                    vuln_family="cicd",
+                    message=msg[:2000],
+                    file_path=rel_path or None,
+                    line_start=line_no,
+                    snippet=str(item.get("snippet") or "")[:2000] or None,
+                    raw=item,
+                )
+            )
+        findings = _filter_findings(findings, excludes)
+        meta["findings"] = len(findings)
+        meta["workflows"] = len(files)
+        return findings, meta
+    except Exception as exc:
+        meta["error"] = str(exc)[:300]
+        return [], meta
+
+
+def _iter_k8s_manifests(workdir: Path) -> list[Path]:
+    out: list[Path] = []
+    for path in workdir.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".yaml", ".yml"}:
+            continue
+        if any(part in _SKIP_WALK_PARTS for part in path.parts):
+            continue
+        if ".github" in path.parts:
+            continue
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:2048]
+        except OSError:
+            continue
+        if "apiVersion:" in head and "kind:" in head:
+            out.append(path)
+        if len(out) >= 80:
+            break
+    return out
+
+
+_KUBE_HIGH_CHECKS = frozenset(
+    {
+        "privileged-container",
+        "run-as-non-root",
+        "host-ipc",
+        "host-network",
+        "host-pid",
+        "docker-sock",
+        "writable-host-mount",
+        "privilege-escalation-container",
+        "unsafe-proc-mount",
+        "unsafe-sysctls",
+        "access-to-secrets",
+        "cluster-admin-role-binding",
+        "wildcard-in-rules",
+    }
+)
+
+
+def run_kube_linter(
+    workdir: Path,
+    *,
+    excludes: list[str] | None = None,
+) -> tuple[list[NormalizedFinding], dict]:
+    """Kubernetes manifest security & RBAC analysis via KubeLinter."""
+    excludes = merge_path_excludes(excludes)
+    meta: dict = {"engine": "kube_linter", "available": False, "excludes": excludes}
+    binary = _which("kube-linter", "kube-linter.exe")
+    if not binary:
+        meta["skipped"] = "kube-linter binary not found"
+        return [], meta
+    manifests = _iter_k8s_manifests(workdir)
+    if not manifests:
+        meta["available"] = True
+        meta["skipped"] = "no Kubernetes manifests"
+        meta["findings"] = 0
+        return [], meta
+
+    meta["available"] = True
+    try:
+        proc = subprocess.run(
+            [binary, "lint", "--format", "json", *[str(p) for p in manifests]],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        meta["returncode"] = proc.returncode
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            meta["findings"] = 0
+            return [], meta
+        data = json.loads(raw)
+        reports = data.get("Reports") if isinstance(data, dict) else []
+        findings: list[NormalizedFinding] = []
+        for rep in reports or []:
+            if not isinstance(rep, dict):
+                continue
+            check = str(rep.get("Check") or "k8s-misconfig")
+            diag = rep.get("Diagnostic") or {}
+            msg = str(diag.get("Message") or check)
+            rem = str(rep.get("Remediation") or "")
+            obj_meta = (rep.get("Object") or {}).get("Metadata") or {}
+            rel_path = _rel_path(obj_meta.get("FilePath"), workdir)
+            sev = "high" if check in _KUBE_HIGH_CHECKS else "medium"
+            full_msg = f"{msg} Remediation: {rem}".strip() if rem else msg
+            findings.append(
+                NormalizedFinding(
+                    engine="kube_linter",
+                    title=f"Kubernetes {check}: {msg}"[:512],
+                    severity=sev,
+                    rule_id=check[:120],
+                    vuln_family="iac",
+                    message=full_msg[:2000],
+                    file_path=rel_path or None,
+                    raw=rep,
+                )
+            )
+        findings = _filter_findings(findings, excludes)
+        meta["findings"] = len(findings)
+        meta["manifests"] = len(manifests)
+        return findings, meta
+    except Exception as exc:
+        meta["error"] = str(exc)[:300]
+        return [], meta
+
+
+def _iter_tf_dirs(workdir: Path) -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    for path in sorted(workdir.rglob("*.tf")):
+        if not path.is_file() or any(part in _SKIP_WALK_PARTS for part in path.parts):
+            continue
+        parent = path.parent.resolve()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        dirs.append(parent)
+        if len(dirs) >= 16:
+            break
+    return dirs
+
+
+def run_tflint(
+    workdir: Path,
+    *,
+    excludes: list[str] | None = None,
+) -> tuple[list[NormalizedFinding], dict]:
+    """Terraform HCL static & provider security analysis via TFLint."""
+    excludes = merge_path_excludes(excludes)
+    meta: dict = {"engine": "tflint", "available": False, "excludes": excludes}
+    binary = _which("tflint", "tflint.exe")
+    if not binary:
+        meta["skipped"] = "tflint binary not found"
+        return [], meta
+    tf_dirs = _iter_tf_dirs(workdir)
+    if not tf_dirs:
+        meta["available"] = True
+        meta["skipped"] = "no Terraform files"
+        meta["findings"] = 0
+        return [], meta
+
+    meta["available"] = True
+    findings: list[NormalizedFinding] = []
+    try:
+        for tf_dir in tf_dirs:
+            proc = subprocess.run(
+                [binary, "--format=json"],
+                cwd=str(tf_dir),
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            raw = (proc.stdout or "").strip()
+            if not raw:
+                continue
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            for issue in (data.get("issues") if isinstance(data, dict) else None) or []:
+                if not isinstance(issue, dict):
+                    continue
+                rule = issue.get("rule") or {}
+                rule_name = str(rule.get("name") or "terraform-lint")
+                raw_sev = str(rule.get("severity") or "warning").lower()
+                sev = {"error": "high", "warning": "medium", "notice": "low"}.get(
+                    raw_sev, normalize_severity(raw_sev)
+                )
+                msg = str(issue.get("message") or rule_name)
+                link = str(rule.get("link") or "")
+                rng = issue.get("range") or {}
+                raw_file = rng.get("filename")
+                rel_path = _rel_path(tf_dir / raw_file, workdir) if raw_file else _rel_path(tf_dir, workdir)
+                start_line = (rng.get("start") or {}).get("line")
+                end_line = (rng.get("end") or {}).get("line")
+                full_msg = f"{msg} ({link})".strip() if link else msg
+                findings.append(
+                    NormalizedFinding(
+                        engine="tflint",
+                        title=f"Terraform {rule_name}: {msg}"[:512],
+                        severity=sev,
+                        rule_id=rule_name[:120],
+                        vuln_family="iac",
+                        message=full_msg[:2000],
+                        file_path=rel_path or None,
+                        line_start=start_line if isinstance(start_line, int) else None,
+                        line_end=end_line if isinstance(end_line, int) else None,
+                        raw=issue,
+                    )
+                )
+        findings = _filter_findings(findings, excludes)
+        meta["findings"] = len(findings)
+        meta["tf_dirs"] = len(tf_dirs)
         return findings, meta
     except Exception as exc:
         meta["error"] = str(exc)[:300]
