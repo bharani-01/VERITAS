@@ -1,5 +1,6 @@
 # Runtime secrets and local databases
 backend/.env
+backend/logs/
 backend/*.db
 *.db
 __pycache__/

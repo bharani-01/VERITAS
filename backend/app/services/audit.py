@@ -9,6 +9,7 @@ from fastapi import Request
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocket
 
+from app.core.logging import log_action
 from app.models import AuditEvent, User
 from app.services.geoip import lookup_ip
 
@@ -315,6 +316,19 @@ def audit(
     try:
         users = {u.id: u for u in (actor, target) if u}
         serialized = serialize_audit_event(event, users)
+        log_action(
+            "AUDIT",
+            action,
+            actor=actor.email if actor else None,
+            target=target.email if target else None,
+            ip=ip_address,
+            status=status_code,
+            detail=serialized.get("summary") or payload_str,
+            extra={
+                "category": serialized.get("category"),
+                "severity": serialized.get("severity"),
+            },
+        )
         audit_broadcaster.broadcast({"type": "audit_event", "event": serialized})
     except Exception as exc:
         logger.debug("Audit event serialization broadcast skipped: %s", exc)
@@ -392,6 +406,16 @@ def record_audit_api_event(
     try:
         users = {actor_user.id: actor_user} if actor_user else {}
         serialized = serialize_audit_event(event, users)
+        log_action(
+            "AUDIT_API",
+            action,
+            actor=actor_user.email if actor_user else None,
+            method=method,
+            path=path,
+            status=status_code,
+            ip=ip_address,
+            detail=", ".join(signals) if signals else None,
+        )
         audit_broadcaster.broadcast({"type": "audit_event", "event": serialized})
     except Exception as exc:
         logger.debug("Audit API event broadcast skipped: %s", exc)

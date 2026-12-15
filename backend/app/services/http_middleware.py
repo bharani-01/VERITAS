@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
 from app.core import database as database
+from app.core.logging import log_action
 from app.services.http_classifier import should_track
 from app.services.http_traffic import is_ip_quarantined, record_http_event
 
@@ -155,6 +156,15 @@ class HttpTelemetryMiddleware(BaseHTTPMiddleware):
         if ip and not path.startswith("/admin") and not path.startswith("/auth"):
             blocked, reason = is_ip_quarantined(ip)
             if blocked:
+                log_action(
+                    "IPS",
+                    "ip_quarantine_blocked",
+                    method=request.method,
+                    path=path,
+                    status=403,
+                    ip=ip,
+                    detail=reason,
+                )
                 return JSONResponse(
                     status_code=403,
                     content={
@@ -164,7 +174,23 @@ class HttpTelemetryMiddleware(BaseHTTPMiddleware):
                 )
 
         if not should_track(path):
-            return await call_next(request)
+            started_untracked = time.perf_counter()
+            untracked_status = 500
+            try:
+                response = await call_next(request)
+                untracked_status = response.status_code
+                return response
+            finally:
+                if not path.startswith("/assets/") and path != "/favicon.ico":
+                    log_action(
+                        "HTTP",
+                        "request",
+                        method=request.method,
+                        path=path,
+                        status=untracked_status,
+                        ip=ip,
+                        extra={"duration_ms": int((time.perf_counter() - started_untracked) * 1000)},
+                    )
 
         try:
             request.state.audit_payload = await _extract_payload(request)
@@ -183,6 +209,15 @@ class HttpTelemetryMiddleware(BaseHTTPMiddleware):
             raise
         finally:
             duration_ms = int((time.perf_counter() - started) * 1000)
+            log_action(
+                "HTTP",
+                "request",
+                method=request.method,
+                path=path,
+                status=status_code,
+                ip=ip,
+                extra={"duration_ms": duration_ms},
+            )
             try:
                 with database.SessionLocal() as session:
                     record_http_event(

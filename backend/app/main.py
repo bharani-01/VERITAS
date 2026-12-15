@@ -16,6 +16,7 @@ from app.api import workspace as workspace_api
 from app.core import database as database
 from app.core.config import APP_ENV, reload_env
 from app.core.database import SessionLocal, engine
+from app.core.logging import configure_logging, log_action
 from app.core.time import to_iso_utc
 from app.models import Base, User, apply_phase6a_schema_migrations
 from app.services.auth import bootstrap_admin, ensure_schema
@@ -43,8 +44,18 @@ async def lifespan(_: FastAPI):
     audit_broadcaster.set_loop(loop)
     workspace_broadcaster.set_loop(loop)
     reload_env()
+    log_dir = configure_logging()
     report = github_config_report()
     print(f"[VERITAS] GitHub integration: configured={report['configured']} missing={report['missing']} env_file={report['env_file_found']}", flush=True)
+    log_action(
+        "SYSTEM",
+        "app_startup",
+        extra={
+            "env": APP_ENV,
+            "github_configured": report["configured"],
+            "log_dir": str(log_dir),
+        },
+    )
     Base.metadata.create_all(bind=database.engine)
     apply_phase6a_schema_migrations(database.engine)
     ensure_schema()
@@ -68,6 +79,7 @@ async def lifespan(_: FastAPI):
         threading.Thread(target=_daily_threat_intel_loop, name="veritas-threat-intel", daemon=True).start()
 
     yield
+    log_action("SYSTEM", "app_shutdown")
 
 
 app = FastAPI(title="VERITAS Identity API", version="0.2.0", lifespan=lifespan)

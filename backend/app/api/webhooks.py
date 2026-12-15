@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_secret
 from app.core.database import db_session
+from app.core.logging import log_action
 from app.models import Project
 from app.services import projects as project_svc
 
@@ -35,8 +36,15 @@ async def github_webhook(
     """GitHub push webhook — no session cookie. Verifies HMAC per project secret."""
     body = await request.body()
     if x_github_event == "ping":
+        log_action("WEBHOOK", "github_ping", status=200, extra={"delivery": x_github_delivery})
         return {"ok": True, "pong": True}
     if x_github_event and x_github_event != "push":
+        log_action(
+            "WEBHOOK",
+            "github_ignored_event",
+            status=200,
+            extra={"event": x_github_event, "delivery": x_github_delivery},
+        )
         return {"ok": True, "skipped": "event", "event": x_github_event}
 
     try:
@@ -75,8 +83,27 @@ async def github_webhook(
             break
 
     if not matched:
+        log_action(
+            "WEBHOOK",
+            "github_invalid_signature",
+            status=401,
+            extra={"repo_id": repo_id, "delivery": x_github_delivery},
+        )
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
 
     result = project_svc.handle_github_push_event(db, payload=payload, project=matched)
     result["delivery"] = x_github_delivery
+    log_action(
+        "WEBHOOK",
+        "github_push",
+        target=matched.name,
+        status=200,
+        extra={
+            "project_id": matched.id,
+            "repo": matched.github_repo_full_name,
+            "delivery": x_github_delivery,
+            "queued": result.get("queued"),
+            "reason": result.get("reason"),
+        },
+    )
     return result

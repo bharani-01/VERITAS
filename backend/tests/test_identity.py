@@ -132,3 +132,32 @@ def test_admin_audit_events_list_enrichment_and_auth_required():
             == 200
         )
         assert client.get("/auth/me").status_code == 401
+
+
+def test_runtime_action_log_records_events(tmp_path, monkeypatch):
+    from pathlib import Path
+    from app.core.logging import configure_logging
+
+    log_dir = tmp_path / "logs"
+    monkeypatch.setenv("VERITAS_LOG_DIR", str(log_dir))
+    configured = configure_logging(force=True)
+    assert configured == Path(log_dir)
+
+    with fresh_client() as client:
+        assert client.get("/health").status_code == 200
+        login_res = client.post(
+            "/auth/login",
+            json={"email": "admin@veritas.example", "password": "bootstrap-password-123"},
+        )
+        assert login_res.status_code == 200
+
+    # Reset back to default test log dir so later tests don't keep pointing into tmp_path.
+    monkeypatch.delenv("VERITAS_LOG_DIR", raising=False)
+    configure_logging(force=True)
+
+    actions_log = (log_dir / "veritas-actions.log").read_text(encoding="utf-8")
+    assert "action=app_startup" in actions_log
+    assert "path=/health" in actions_log
+    assert "action=login_succeeded" in actions_log
+    assert "bootstrap-password-123" not in actions_log
+    assert (log_dir / "veritas.log").exists()

@@ -17,6 +17,7 @@ from starlette.types import ASGIApp
 from sqlalchemy.orm import Session
 
 from app.core.config import APP_ENV
+from app.core.logging import log_action
 from app.services.http_classifier import (
     _CMD,
     _PATH_TRAV,
@@ -374,6 +375,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     logging.getLogger(__name__).debug("Rate-limit audit write skipped: %s", exc)
 
                 # Return RFC 6585 standard 429 response
+                log_action(
+                    "RATE_LIMIT",
+                    rule.name,
+                    method=request.method,
+                    path=request.url.path,
+                    status=429,
+                    ip=get_client_ip(request),
+                    detail=f"limit={rule.limit}/{rule.window_seconds}s retry_after={retry_after}s",
+                )
                 reset_epoch = int(time.time() + retry_after)
                 headers = {
                     "Retry-After": str(retry_after),

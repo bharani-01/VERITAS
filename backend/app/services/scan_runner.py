@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from sqlalchemy import select
 
 from app.core import database as db
+from app.core.logging import log_action
 from app.core.time import ensure_utc, utcnow
 from app.models import AppNotification, Finding, FindingSuppression, Project, Scan, User
 from app.services.ai_report import generate_final_report
@@ -417,6 +418,35 @@ def _collect_ops_issues(
     return out
 
 
+def _log_scan_outcome(
+    scan: Scan,
+    project: Project,
+    user: User | None,
+    *,
+    findings: int | None = None,
+    open_count: int | None = None,
+    max_risk: float | None = None,
+) -> None:
+    extra: dict[str, Any] = {"scan_id": scan.id, "project_id": project.id}
+    if findings is not None:
+        extra["findings"] = findings
+    if open_count is not None:
+        extra["open"] = open_count
+    if max_risk is not None:
+        extra["max_risk"] = max_risk
+    if scan.commit_short:
+        extra["commit"] = scan.commit_short
+    log_action(
+        "SCAN",
+        f"scan_{scan.status}",
+        actor=user.email if user else None,
+        target=project.name,
+        status=scan.status,
+        extra=extra,
+        detail=scan.error_message,
+    )
+
+
 def _alert_ops(
     session,
     scan: Scan,
@@ -490,6 +520,20 @@ def run_scan_job(scan_id: str) -> None:
             scan.error_message = None
             session.add(scan)
             session.commit()
+            log_action(
+                "SCAN",
+                "scan_started",
+                actor=user.email,
+                target=project.name,
+                extra={
+                    "scan_id": scan.id,
+                    "project_id": project.id,
+                    "source": scan.source,
+                    "mode": scan.scan_mode,
+                    "scope": scan.scan_scope or "full",
+                    "level": scan.security_level,
+                },
+            )
 
             engine_meta: list[dict] = []
             findings_out: list = []
@@ -1107,6 +1151,14 @@ def run_scan_job(scan_id: str) -> None:
                 session.commit()
                 _notify(session, scan, project, user, summary)
                 _alert_ops(session, scan, project, user, engine_meta)
+                _log_scan_outcome(
+                    scan,
+                    project,
+                    user,
+                    findings=len(findings_out),
+                    open_count=open_count,
+                    max_risk=max_risk,
+                )
             except ScanCancelled:
                 scan.status = "cancelled"
                 scan.error_message = "Scan cancelled by user."
@@ -1125,6 +1177,7 @@ def run_scan_job(scan_id: str) -> None:
                 session.add(scan)
                 session.commit()
                 _notify(session, scan, project, user, {"findings_count": 0})
+                _log_scan_outcome(scan, project, user)
             except CloneError as exc:
                 scan.status = "failed"
                 scan.error_message = str(exc)[:1000]
@@ -1143,6 +1196,7 @@ def run_scan_job(scan_id: str) -> None:
                 session.commit()
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _alert_ops(session, scan, project, user, engine_meta)
+                _log_scan_outcome(scan, project, user)
             except Exception as exc:
                 logger.exception("Scan %s failed", scan.id)
                 scan.status = "failed"
@@ -1162,6 +1216,7 @@ def run_scan_job(scan_id: str) -> None:
                 session.commit()
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _alert_ops(session, scan, project, user, engine_meta)
+                _log_scan_outcome(scan, project, user)
     finally:
         cleanup_workdir(workdir)
 
@@ -1234,4 +1289,5 @@ def ensure_scan_worker() -> None:
 
 def enqueue_scan(scan_id: str) -> None:
     ensure_scan_worker()
+    log_action("SCAN", "scan_enqueued", target=scan_id)
     _queue.put(scan_id)
