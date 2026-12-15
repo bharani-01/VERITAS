@@ -161,3 +161,30 @@ def test_runtime_action_log_records_events(tmp_path, monkeypatch):
     assert "action=login_succeeded" in actions_log
     assert "bootstrap-password-123" not in actions_log
     assert (log_dir / "veritas.log").exists()
+
+
+def test_email_delivery_suppressed_in_test_env(monkeypatch):
+    from unittest.mock import patch
+    from app.models import EmailDelivery
+    from app.services import email as email_service
+
+    monkeypatch.setattr(email_service, "RESEND_API_KEY", "re_dummy_key_not_live")
+    with fresh_client():
+        with db.SessionLocal() as session:
+            with patch("app.services.email.httpx.Client") as client_cls:
+                email_service.send_ops_scan_alert(
+                    session,
+                    project_name="Hook",
+                    project_id="proj-1",
+                    scan_id="scan-1",
+                    status="completed",
+                    owner_email="student@example.com",
+                    issues=["gitleaks: missing module — gitleaks binary not found"],
+                )
+                session.commit()
+                assert not client_cls.called
+
+        with db.SessionLocal() as session:
+            row = session.scalar(select(EmailDelivery).where(EmailDelivery.template == "ops_scan_alert"))
+            assert row is not None
+            assert row.delivery_status == "queued"

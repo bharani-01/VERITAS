@@ -1,14 +1,29 @@
 from __future__ import annotations
 
+import os
+
 import httpx
 from sqlalchemy.orm import Session
 
-from app.core.config import OPS_ALERT_EMAIL, PUBLIC_APP_URL, RESEND_API_KEY, RESEND_FROM_EMAIL
+from app.core.config import APP_ENV, OPS_ALERT_EMAIL, PUBLIC_APP_URL, RESEND_API_KEY, RESEND_FROM_EMAIL
 from app.models import EmailDelivery, User
 from app.services import email_templates as templates
 from app.services.tokens import issue_token
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
+
+
+def _is_test_or_sink_delivery() -> bool:
+    """Block live outbound email during automated tests or explicit sink modes."""
+    runtime_env = (os.getenv("APP_ENV") or APP_ENV or "").strip().lower()
+    delivery_mode = (os.getenv("EMAIL_DELIVERY_MODE") or "").strip().lower()
+    if delivery_mode in {"sink", "disabled", "off", "test"}:
+        return True
+    if runtime_env == "test":
+        return True
+    if "PYTEST_CURRENT_TEST" in os.environ and delivery_mode != "live":
+        return True
+    return False
 
 
 def send_email_address(
@@ -27,7 +42,7 @@ def send_email_address(
     delivery = EmailDelivery(user_id=user_id, template=template, delivery_status="queued")
     db.add(delivery)
     db.flush()
-    if not RESEND_API_KEY:
+    if _is_test_or_sink_delivery() or not RESEND_API_KEY:
         return
     payload = {
         "from": RESEND_FROM_EMAIL,
