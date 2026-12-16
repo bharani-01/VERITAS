@@ -116,6 +116,12 @@ class FindingPhase6AMixin:
     # Phase 6B: SLA Tracking columns
     sla_due_at = Column(DateTime(timezone=True), nullable=True)
     sla_breached = Column(Boolean, nullable=False, default=False)
+    # Phase 6C: Persisted Remediation Pull Request metadata
+    remediation_pr_url = Column(String(512), nullable=True)
+    remediation_pr_number = Column(Integer, nullable=True)
+    remediation_branch = Column(String(128), nullable=True)
+    remediation_pr_state = Column(String(32), nullable=True)
+    remediation_created_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Finding(FindingPhase6AMixin, Base):
@@ -292,6 +298,11 @@ def apply_phase6a_schema_migrations(engine: Engine) -> None:
         ("is_kev", text("ALTER TABLE findings ADD COLUMN is_kev BOOLEAN DEFAULT FALSE NOT NULL")),
         ("kev_due_date", text("ALTER TABLE findings ADD COLUMN kev_due_date VARCHAR(32)")),
         ("effective_priority_score", text("ALTER TABLE findings ADD COLUMN effective_priority_score FLOAT DEFAULT 0.0 NOT NULL")),
+        ("remediation_pr_url", text("ALTER TABLE findings ADD COLUMN remediation_pr_url VARCHAR(512)")),
+        ("remediation_pr_number", text("ALTER TABLE findings ADD COLUMN remediation_pr_number INTEGER")),
+        ("remediation_branch", text("ALTER TABLE findings ADD COLUMN remediation_branch VARCHAR(128)")),
+        ("remediation_pr_state", text("ALTER TABLE findings ADD COLUMN remediation_pr_state VARCHAR(32)")),
+        ("remediation_created_at", text("ALTER TABLE findings ADD COLUMN remediation_created_at DATETIME")),
     ]
 
     scans_migrations = [

@@ -244,3 +244,168 @@ def test_active_ips_auto_quarantine_and_admin_unblock(client: TestClient):
 
     restored_resp = client.get("/workspace/projects", headers=attacker_headers)
     assert restored_resp.status_code != 403
+
+
+def test_finding_fix_pr_creation_persistence_and_rbac(client: TestClient, monkeypatch):
+    import base64
+    import json
+    from app.core.crypto import encrypt_secret
+    from app.models import GitHubConnection, ProjectMember
+
+    owner_id = _make_active_user("pr_owner@example.com")
+    auditor_id = _make_active_user("pr_auditor@example.com")
+
+    with db.SessionLocal() as session:
+        session.add(
+            GitHubConnection(
+                user_id=owner_id,
+                github_user_id=9001,
+                github_login="sec-owner",
+                token_encrypted=encrypt_secret("gho_dummy_token_for_mock_pr"),
+                scopes="read:user repo",
+            )
+        )
+        proj = Project(
+            owner_user_id=owner_id,
+            name="PR Live Repo",
+            github_repo_id=5555,
+            github_repo_full_name="sec-owner/pr-live-repo",
+            github_default_branch="main",
+        )
+        session.add(proj)
+        session.commit()
+        session.refresh(proj)
+        project_id = proj.id
+
+        session.add(ProjectMember(project_id=project_id, user_id=auditor_id, role="auditor"))
+        scan = Scan(
+            project_id=project_id,
+            created_by_user_id=owner_id,
+            target="sec-owner/pr-live-repo",
+            ref="main",
+            status="succeeded",
+        )
+        session.add(scan)
+        session.commit()
+        session.refresh(scan)
+        scan_id = scan.id
+
+        sca_finding = Finding(
+            scan_id=scan_id,
+            engine="osv",
+            rule_id="CVE-2026-102268",
+            vuln_family="sca",
+            cwe="CWE-937",
+            severity="critical",
+            title="CVE-2026-102268 in requests 2.31.0",
+            file_path="requirements.txt",
+            line_start=2,
+            cve_id="CVE-2026-102268",
+            raw_json='{"package_name": "requests", "installed_version": "2.31.0", "fixed_version": "2.32.2"}',
+        )
+        dast_finding = Finding(
+            scan_id=scan_id,
+            engine="veritas_dast",
+            rule_id="dast.headers.csp",
+            vuln_family="other",
+            severity="medium",
+            title="Missing Content-Security-Policy header",
+            file_path="https://app.example.test",
+        )
+        session.add_all([sca_finding, dast_finding])
+        session.commit()
+        sca_id = sca_finding.id
+        dast_id = dast_finding.id
+
+    recorded_puts: list[dict] = []
+    created_prs: list[dict] = []
+
+    def _github_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/repositories/5555":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 5555,
+                    "full_name": "sec-owner/pr-live-repo",
+                    "default_branch": "main",
+                    "owner": {"id": 9001, "login": "sec-owner"},
+                    "permissions": {"admin": True, "push": True, "pull": True},
+                },
+            )
+        if request.method == "GET" and path == "/repos/sec-owner/pr-live-repo/pulls":
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and path == "/repos/sec-owner/pr-live-repo/git/ref/heads/main":
+            return httpx.Response(200, json={"object": {"sha": "deadbeef0001"}})
+        if request.method == "POST" and path == "/repos/sec-owner/pr-live-repo/git/refs":
+            return httpx.Response(201, json={"ref": json.loads(request.content)["ref"]})
+        if request.method == "GET" and path == "/repos/sec-owner/pr-live-repo/contents/requirements.txt":
+            raw_req = base64.b64encode(b"fastapi>=0.115\nrequests==2.31.0\n").decode("ascii")
+            return httpx.Response(200, json={"type": "file", "sha": "blobsha123", "encoding": "base64", "content": raw_req})
+        if request.method == "GET" and path.startswith("/repos/sec-owner/pr-live-repo/contents/.veritas/"):
+            return httpx.Response(404, json={"message": "Not Found"})
+        if request.method == "PUT" and path.startswith("/repos/sec-owner/pr-live-repo/contents/"):
+            body = json.loads(request.content)
+            decoded = base64.b64decode(body["content"]).decode("utf-8")
+            recorded_puts.append({"path": path, "body": body, "decoded": decoded})
+            return httpx.Response(200, json={"commit": {"sha": "commitsha999"}})
+        if request.method == "POST" and path == "/repos/sec-owner/pr-live-repo/pulls":
+            payload = json.loads(request.content)
+            pr_num = 41 + len(created_prs) + 1
+            created_prs.append(payload)
+            return httpx.Response(
+                201,
+                json={
+                    "number": pr_num,
+                    "html_url": f"https://github.com/sec-owner/pr-live-repo/pull/{pr_num}",
+                    "state": "open",
+                    "head": {"ref": payload["head"]},
+                    "base": {"ref": payload["base"]},
+                },
+            )
+        return httpx.Response(404, json={"message": f"Unhandled mock route {request.method} {path}"})
+
+    from app.services import github as github_svc
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        github_svc.httpx,
+        "Client",
+        lambda *args, **kwargs: real_client(transport=httpx.MockTransport(_github_handler)),
+    )
+
+    # Read-only auditor must be blocked from opening PRs
+    _login(client, "pr_auditor@example.com")
+    auditor_resp = client.post(f"/workspace/findings/{sca_id}/fix-pr")
+    assert auditor_resp.status_code == 403
+    client.post("/auth/logout")
+
+    # Owner opens PR for SCA finding (direct source_patch on requirements.txt)
+    _login(client, "pr_owner@example.com")
+    pr_resp = client.post(f"/workspace/findings/{sca_id}/fix-pr")
+    assert pr_resp.status_code == 200, pr_resp.text
+    pr_data = pr_resp.json()
+    assert pr_data["pr_number"] == 42
+    assert pr_data["pr_url"] == "https://github.com/sec-owner/pr-live-repo/pull/42"
+    assert pr_data["patch_mode"] == "source_patch"
+    assert pr_data["target_file"] == "requirements.txt"
+    assert "requests>=2.32.2" in recorded_puts[0]["decoded"]
+    assert pr_data["finding"]["remediation_pr_number"] == 42
+    assert pr_data["finding"]["remediation_pr_url"] == pr_data["pr_url"]
+
+    # Finding serialization preserves PR link on reload
+    findings_resp = client.get(f"/workspace/scans/{scan_id}/findings")
+    assert findings_resp.status_code == 200
+    items = {item["id"]: item for item in findings_resp.json()["items"]}
+    assert items[sca_id]["remediation_pr_url"] == "https://github.com/sec-owner/pr-live-repo/pull/42"
+    assert items[sca_id]["remediation_pr_number"] == 42
+    assert items[sca_id]["remediation_branch"] == pr_data["branch_name"]
+
+    # Non-code DAST finding falls back cleanly to tracked .veritas/remediations/*.md PR
+    dast_resp = client.post(f"/workspace/findings/{dast_id}/fix-pr")
+    assert dast_resp.status_code == 200, dast_resp.text
+    dast_data = dast_resp.json()
+    assert dast_data["pr_number"] == 43
+    assert dast_data["patch_mode"] == "remediation_plan"
+    assert dast_data["target_file"].startswith(".veritas/remediations/")
+    assert "## Automated Security Remediation Plan" in recorded_puts[1]["decoded"]

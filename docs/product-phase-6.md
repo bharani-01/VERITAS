@@ -33,10 +33,10 @@ Deliver end-to-end multi-engine vulnerability correlation, real-time threat inte
 - Sensitive file exposure probes: Signature-verified checks for `/.env`, `/.git/HEAD`, `/.git/config`, `/openapi.json`, `/swagger.json`.
 
 ### 2. Automated Fix PR / Remediation Generator (`remediation.py`)
-- Deterministic unified diff generation for common vulnerability patterns (SQLi parameterized queries, innerHTML XSS sanitization, path traversal normalization, security headers).
-- Optional Groq LLM refinement with fallback to deterministic templates.
-- Markdown Pull Request plan generation including branch name, commit message, PR title, body, and test checklists.
-- Endpoint: `POST /workspace/findings/{finding_id}/fix-plan`.
+- Deterministic manifest/diff generation (`requirements*.txt`, `package.json`, secrets, SQLi, XSS, security headers) grounded in repository file context when available.
+- Optional Groq LLM (with OpenRouter fallback) diff refinement grounded in the target source window, with fail-open fallback to deterministic templates.
+- Unified diff preview endpoint: `POST /workspace/findings/{finding_id}/fix-plan`.
+- Live GitHub Pull Request creation endpoint: `POST /workspace/findings/{finding_id}/fix-pr` (RBAC write-checked via GitHub OAuth `repo` scope): creates branch `veritas/fix-...`, applies the source patch directly (or creates `.veritas/remediations/<slug>.md` when a target line patch cannot be matched), commits via GitHub Contents API, opens the PR (`POST /repos/{owner}/{repo}/pulls`), and persists `remediation_pr_url`, `remediation_pr_number`, `remediation_branch`, and `remediation_pr_state` on the finding.
 
 ### 3. Active IPS Auto-Quarantine & Pre-Routing Block
 - Automated IPS quarantine: When an IP triggers $\ge 5$ attack signals within 60 seconds, it is quarantined for 60 minutes in `blocked_ips` and in-memory TTL cache.

@@ -140,6 +140,12 @@ export type Finding = {
   // Phase 6B fields
   sla_due_at?: string | null;
   sla_breached?: boolean;
+  // Phase 6C persisted remediation PR metadata
+  remediation_pr_url?: string | null;
+  remediation_pr_number?: number | null;
+  remediation_branch?: string | null;
+  remediation_pr_state?: string | null;
+  remediation_created_at?: string | null;
 };
 
 
@@ -311,6 +317,30 @@ export type FindingFixPlan = {
   pr_title: string;
   pr_body: string;
   unified_diff: string;
+  can_open_pr?: boolean;
+  remediation_pr_url?: string | null;
+  remediation_pr_number?: number | null;
+  remediation_pr_state?: string | null;
+  remediation_branch?: string | null;
+};
+
+export type FindingFixPrResult = {
+  finding_id: string;
+  scan_id: string;
+  project_id: string;
+  pr_url: string;
+  pr_number: number;
+  pr_state: string;
+  branch_name: string;
+  base_branch: string;
+  target_file: string;
+  patch_mode: string;
+  reused_existing?: boolean;
+  commit_message: string;
+  pr_title: string;
+  pr_body: string;
+  unified_diff: string;
+  finding?: Finding;
 };
 
 export type BlockedIpEntry = {

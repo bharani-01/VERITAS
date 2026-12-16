@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import base64
 from datetime import timedelta
 import logging
 import secrets
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import HTTPException
@@ -507,4 +508,298 @@ def delete_repo_webhook(
         if resp.status_code >= 400:
             return
     _note_github_ok(db, conn)
+
+
+def _sanitize_repo_file_path(raw_path: str) -> str:
+    cleaned = (raw_path or "").strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if not cleaned or "://" in cleaned or ".." in cleaned.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid repository file path.")
+    return cleaned
+
+
+def _parse_owner_repo(full_name: str) -> tuple[str, str, str]:
+    owner_repo = (full_name or "").strip().strip("/")
+    parts = [p for p in owner_repo.split("/") if p]
+    if len(parts) != 2:
+        raise HTTPException(status_code=400, detail="Invalid GitHub repository name.")
+    return parts[0], parts[1], f"{parts[0]}/{parts[1]}"
+
+
+def get_repo_file_content(
+    db: Session,
+    user: User,
+    *,
+    full_name: str,
+    path: str,
+    ref: str | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a repository file via GitHub Contents API; returns None if missing or non-file."""
+    conn, token = _access_token(db, user)
+    _, _, owner_repo = _parse_owner_repo(full_name)
+    clean_path = _sanitize_repo_file_path(path)
+    quoted_path = quote(clean_path, safe="/")
+    params = {"ref": ref.strip()} if ref and ref.strip() else None
+
+    with httpx.Client(timeout=20.0) as client:
+        resp = client.get(
+            f"{GITHUB_API}/repos/{owner_repo}/contents/{quoted_path}",
+            headers=_github_headers(token),
+            params=params,
+        )
+        if resp.status_code == 401:
+            _raise_github_auth(db, conn)
+        if resp.status_code == 403:
+            _raise_github_forbidden()
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        data = resp.json()
+
+    _note_github_ok(db, conn)
+    if not isinstance(data, dict) or data.get("type") != "file":
+        return None
+    raw_content = data.get("content") or ""
+    encoding = (data.get("encoding") or "").lower()
+    if encoding == "base64":
+        try:
+            text = base64.b64decode(raw_content).decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+    else:
+        text = str(raw_content)
+    return {
+        "path": clean_path,
+        "sha": data.get("sha"),
+        "content": text,
+    }
+
+
+def _verify_pr_repo_access(
+    client: httpx.Client,
+    db: Session,
+    conn: GitHubConnection,
+    token: str,
+    *,
+    owner_repo: str,
+    verify_owner_repo_id: int | None = None,
+) -> dict[str, Any]:
+    url = (
+        f"{GITHUB_API}/repositories/{int(verify_owner_repo_id)}"
+        if verify_owner_repo_id
+        else f"{GITHUB_API}/repos/{owner_repo}"
+    )
+    resp = client.get(url, headers=_github_headers(token))
+    if resp.status_code == 401:
+        _raise_github_auth(db, conn)
+    if resp.status_code == 403:
+        _raise_github_forbidden()
+    if resp.status_code == 404:
+        raise HTTPException(status_code=400, detail="Linked GitHub repository was not found or is not accessible.")
+    resp.raise_for_status()
+    repo = resp.json()
+
+    if verify_owner_repo_id and (repo.get("full_name") or "").lower() != owner_repo.lower():
+        raise HTTPException(status_code=400, detail="Project GitHub repository mismatch.")
+
+    owner = repo.get("owner") or {}
+    owner_id = int(owner.get("id") or 0)
+    perms = repo.get("permissions") or {}
+    has_push = owner_id == conn.github_user_id or bool(perms.get("push") or perms.get("admin"))
+    if not has_push:
+        raise HTTPException(
+            status_code=403,
+            detail="Your connected GitHub account does not have write/push access to this repository.",
+        )
+    return repo
+
+
+def create_remediation_pr(
+    db: Session,
+    user: User,
+    *,
+    full_name: str,
+    base_branch: str | None = None,
+    branch_name: str,
+    file_path: str,
+    file_content: str,
+    file_sha: str | None = None,
+    commit_message: str,
+    pr_title: str,
+    pr_body: str,
+    verify_owner_repo_id: int | None = None,
+) -> dict[str, Any]:
+    """Create a remediation branch, commit file changes, and open a GitHub Pull Request."""
+    conn, token = _access_token(db, user)
+    owner_login, _, owner_repo = _parse_owner_repo(full_name)
+    clean_path = _sanitize_repo_file_path(file_path)
+    quoted_path = quote(clean_path, safe="/")
+    desired_branch = (branch_name or "").strip().strip("/")
+    if not desired_branch or ".." in desired_branch:
+        raise HTTPException(status_code=400, detail="Invalid remediation branch name.")
+
+    with httpx.Client(timeout=25.0) as client:
+        repo = _verify_pr_repo_access(
+            client,
+            db,
+            conn,
+            token,
+            owner_repo=owner_repo,
+            verify_owner_repo_id=verify_owner_repo_id,
+        )
+        default_branch = (repo.get("default_branch") or "main").strip()
+        target_base = (base_branch or default_branch).strip()
+
+        # Check if an open PR already exists for the deterministic finding branch.
+        existing_pulls = client.get(
+            f"{GITHUB_API}/repos/{owner_repo}/pulls",
+            headers=_github_headers(token),
+            params={"head": f"{owner_login}:{desired_branch}", "state": "open", "per_page": 5},
+        )
+        if existing_pulls.status_code == 200:
+            pulls_list = existing_pulls.json() or []
+            if pulls_list:
+                existing = pulls_list[0]
+                _note_github_ok(db, conn)
+                return {
+                    "pr_url": existing["html_url"],
+                    "pr_number": int(existing["number"]),
+                    "pr_state": existing.get("state") or "open",
+                    "branch_name": (existing.get("head") or {}).get("ref") or desired_branch,
+                    "base_branch": (existing.get("base") or {}).get("ref") or target_base,
+                    "commit_sha": (existing.get("head") or {}).get("sha"),
+                    "reused_existing": True,
+                }
+
+        # Resolve base branch SHA (fallback to default branch if ref is missing or not a branch).
+        ref_resp = client.get(
+            f"{GITHUB_API}/repos/{owner_repo}/git/ref/heads/{quote(target_base, safe='/')}",
+            headers=_github_headers(token),
+        )
+        if ref_resp.status_code == 404 and target_base != default_branch:
+            target_base = default_branch
+            ref_resp = client.get(
+                f"{GITHUB_API}/repos/{owner_repo}/git/ref/heads/{quote(target_base, safe='/')}",
+                headers=_github_headers(token),
+            )
+        if ref_resp.status_code == 401:
+            _raise_github_auth(db, conn)
+        if ref_resp.status_code == 403:
+            _raise_github_forbidden()
+        if ref_resp.status_code == 404:
+            raise HTTPException(status_code=400, detail=f"Base branch '{target_base}' was not found on GitHub.")
+        ref_resp.raise_for_status()
+        base_sha = ((ref_resp.json() or {}).get("object") or {}).get("sha")
+        if not base_sha:
+            raise HTTPException(status_code=400, detail="Could not resolve base branch HEAD commit on GitHub.")
+
+        # Create branch; if it already exists on remote without an open PR, pick a unique suffix.
+        active_branch = desired_branch
+        ref_create = client.post(
+            f"{GITHUB_API}/repos/{owner_repo}/git/refs",
+            headers=_github_headers(token),
+            json={"ref": f"refs/heads/{active_branch}", "sha": base_sha},
+        )
+        if ref_create.status_code == 422:
+            active_branch = f"{desired_branch}-{secrets.token_hex(2)}"
+            ref_create = client.post(
+                f"{GITHUB_API}/repos/{owner_repo}/git/refs",
+                headers=_github_headers(token),
+                json={"ref": f"refs/heads/{active_branch}", "sha": base_sha},
+            )
+        if ref_create.status_code == 401:
+            _raise_github_auth(db, conn)
+        if ref_create.status_code == 403:
+            _raise_github_forbidden()
+        if ref_create.status_code >= 400:
+            raise HTTPException(
+                status_code=400,
+                detail=f"GitHub rejected creating branch '{active_branch}' (HTTP {ref_create.status_code}).",
+            )
+
+        # Look up existing blob SHA on active_branch when updating an existing file without caller-supplied SHA.
+        commit_sha_target = file_sha
+        if not commit_sha_target:
+            existing_file = client.get(
+                f"{GITHUB_API}/repos/{owner_repo}/contents/{quoted_path}",
+                headers=_github_headers(token),
+                params={"ref": active_branch},
+            )
+            if existing_file.status_code == 200 and isinstance(existing_file.json(), dict):
+                commit_sha_target = existing_file.json().get("sha")
+
+        put_payload: dict[str, Any] = {
+            "message": (commit_message or f"fix(security): {pr_title}")[:256],
+            "content": base64.b64encode((file_content or "").encode("utf-8")).decode("ascii"),
+            "branch": active_branch,
+        }
+        if commit_sha_target:
+            put_payload["sha"] = commit_sha_target
+
+        put_resp = client.put(
+            f"{GITHUB_API}/repos/{owner_repo}/contents/{quoted_path}",
+            headers=_github_headers(token),
+            json=put_payload,
+        )
+        if put_resp.status_code == 401:
+            _raise_github_auth(db, conn)
+        if put_resp.status_code == 403:
+            _raise_github_forbidden()
+        if put_resp.status_code >= 400:
+            raise HTTPException(
+                status_code=400,
+                detail=f"GitHub rejected committing patch to '{clean_path}' (HTTP {put_resp.status_code}).",
+            )
+        commit_sha = ((put_resp.json() or {}).get("commit") or {}).get("sha")
+
+        pr_resp = client.post(
+            f"{GITHUB_API}/repos/{owner_repo}/pulls",
+            headers=_github_headers(token),
+            json={
+                "title": (pr_title or "VERITAS Security Remediation")[:256],
+                "head": active_branch,
+                "base": target_base,
+                "body": pr_body or "",
+            },
+        )
+        if pr_resp.status_code == 401:
+            _raise_github_auth(db, conn)
+        if pr_resp.status_code == 403:
+            _raise_github_forbidden()
+        if pr_resp.status_code == 422:
+            # Check if a PR already exists for active_branch before surfacing validation error.
+            fallback_pulls = client.get(
+                f"{GITHUB_API}/repos/{owner_repo}/pulls",
+                headers=_github_headers(token),
+                params={"head": f"{owner_login}:{active_branch}", "state": "open", "per_page": 5},
+            )
+            if fallback_pulls.status_code == 200 and fallback_pulls.json():
+                existing = fallback_pulls.json()[0]
+                _note_github_ok(db, conn)
+                return {
+                    "pr_url": existing["html_url"],
+                    "pr_number": int(existing["number"]),
+                    "pr_state": existing.get("state") or "open",
+                    "branch_name": active_branch,
+                    "base_branch": target_base,
+                    "commit_sha": commit_sha,
+                    "reused_existing": True,
+                }
+            gh_msg = (pr_resp.json() or {}).get("message") or "validation failed"
+            raise HTTPException(status_code=400, detail=f"GitHub could not open Pull Request: {gh_msg}.")
+        pr_resp.raise_for_status()
+        pr_data = pr_resp.json()
+
+    _note_github_ok(db, conn)
+    return {
+        "pr_url": pr_data["html_url"],
+        "pr_number": int(pr_data["number"]),
+        "pr_state": pr_data.get("state") or "open",
+        "branch_name": active_branch,
+        "base_branch": target_base,
+        "commit_sha": commit_sha,
+        "reused_existing": False,
+    }
 

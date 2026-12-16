@@ -529,6 +529,11 @@ def public_finding(finding: Finding) -> dict:
             if getattr(finding, "sla_due_at", None) and finding.status in ("open", "triage")
             else False
         ),
+        "remediation_pr_url": getattr(finding, "remediation_pr_url", None),
+        "remediation_pr_number": getattr(finding, "remediation_pr_number", None),
+        "remediation_branch": getattr(finding, "remediation_branch", None),
+        "remediation_pr_state": getattr(finding, "remediation_pr_state", None),
+        "remediation_created_at": ensure_utc(getattr(finding, "remediation_created_at", None)),
     }
 
 

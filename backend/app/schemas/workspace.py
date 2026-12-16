@@ -82,3 +82,12 @@ class SuppressionReviewIn(BaseModel):
 class GitHubLinkRepoIn(BaseModel):
     github_repo_id: int
 
+
+class FindingFixPrCreate(BaseModel):
+    unified_diff: str | None = Field(default=None, max_length=65536)
+    branch_name: str | None = Field(default=None, max_length=128)
+    commit_message: str | None = Field(default=None, max_length=512)
+    pr_title: str | None = Field(default=None, max_length=256)
+    pr_body: str | None = Field(default=None, max_length=32768)
+    base_branch: str | None = Field(default=None, max_length=128)
+

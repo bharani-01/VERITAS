@@ -20,6 +20,7 @@ from app.core.security import token_hash
 from app.core.time import is_expired
 from app.models import AuthSession, User
 from app.schemas.workspace import (
+    FindingFixPrCreate,
     FindingStatusPatch,
     FindingStatusUpdate,
     FindingSuppressCreate,
@@ -990,7 +991,7 @@ def export_scan_compliance_certificate(
     )
 
 
-from app.services.remediation import generate_finding_fix_plan
+from app.services.remediation import create_finding_fix_pr, generate_finding_fix_plan
 
 
 @router.post("/findings/{finding_id}/fix-plan")
@@ -1000,5 +1001,44 @@ def create_finding_fix_plan(
     db: Session = Depends(db_session),
 ):
     return generate_finding_fix_plan(db, user, finding_id)
+
+
+@router.post("/findings/{finding_id}/fix-pr")
+def open_finding_fix_pr(
+    finding_id: str,
+    request: Request,
+    payload: FindingFixPrCreate | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    body = payload or FindingFixPrCreate()
+    res = create_finding_fix_pr(
+        db,
+        user,
+        finding_id,
+        unified_diff=body.unified_diff,
+        branch_name=body.branch_name,
+        commit_message=body.commit_message,
+        pr_title=body.pr_title,
+        pr_body=body.pr_body,
+        base_branch=body.base_branch,
+    )
+    audit(
+        db,
+        request,
+        "finding_remediation_pr_created",
+        actor=user,
+        target=user,
+        after={
+            "finding_id": finding_id,
+            "pr_number": res["pr_number"],
+            "pr_url": res["pr_url"],
+            "branch": res["branch_name"],
+            "target_file": res["target_file"],
+            "patch_mode": res["patch_mode"],
+        },
+        status_code=200,
+    )
+    return res
 
 

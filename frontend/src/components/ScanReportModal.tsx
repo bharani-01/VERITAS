@@ -64,7 +64,7 @@ import { githubBlobUrl, githubCommitUrl } from "../lib/githubLinks";
 import { exportScanReport, sortFindingsByRisk, type ExportFormat } from "../lib/reportExport";
 import { formatScanDuration, scanTriggerLabel, shortCommit } from "../lib/scanDisplay";
 import { scanProgressLabel } from "../lib/scanProgress";
-import type { Finding, Scan, ScanComplianceResponse } from "../lib/workspace";
+import type { Finding, FindingFixPlan, FindingFixPrResult, Scan, ScanComplianceResponse } from "../lib/workspace";
 
 type Props = {
   scan: Scan;
@@ -232,14 +232,12 @@ export function ScanReportModal({
   const [complianceLoading, setComplianceLoading] = useState(false);
   const [complianceError, setComplianceError] = useState<string | null>(null);
   const [matrixCell, setMatrixCell] = useState<RiskCellCoord | null>(null);
-  const [fixPlan, setFixPlan] = useState<{
-    branch_name: string;
-    commit_message: string;
-    pr_title: string;
-    pr_body: string;
-    unified_diff: string;
-  } | null>(null);
+  const [fixPlan, setFixPlan] = useState<FindingFixPlan | null>(null);
   const [fixPlanBusy, setFixPlanBusy] = useState(false);
+  const [fixPlanError, setFixPlanError] = useState<string | null>(null);
+  const [prResult, setPrResult] = useState<FindingFixPrResult | null>(null);
+  const [prBusy, setPrBusy] = useState(false);
+  const [prError, setPrError] = useState<string | null>(null);
   const [aiReportOverride, setAiReportOverride] = useState<string | null | undefined>(undefined);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -727,6 +725,90 @@ export function ScanReportModal({
     }
   }
 
+  function openFindingDrawer(finding: Finding) {
+    setSelected(finding);
+    setFixPlan(null);
+    setFixPlanError(null);
+    setPrResult(null);
+    setPrError(null);
+    setDiffCopied(false);
+  }
+
+  function applyUpdatedFinding(updated: Finding) {
+    setSelected((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+    if (onFindingsChange) {
+      onFindingsChange(findings.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+    }
+  }
+
+  async function handleGenerateFixPlan(findingId: string) {
+    setFixPlanBusy(true);
+    setFixPlanError(null);
+    setDiffCopied(false);
+    try {
+      const plan = await api<FindingFixPlan>(`/workspace/findings/${findingId}/fix-plan`, {
+        method: "POST",
+      });
+      setFixPlan(plan);
+    } catch (err) {
+      setFixPlanError((err as Error).message || "Could not generate remediation patch.");
+    } finally {
+      setFixPlanBusy(false);
+    }
+  }
+
+  async function handleOpenPullRequest(findingId: string) {
+    setPrBusy(true);
+    setPrError(null);
+    setDiffCopied(false);
+    try {
+      const payload = fixPlan
+        ? {
+            unified_diff: fixPlan.unified_diff,
+            branch_name: fixPlan.branch_name,
+            commit_message: fixPlan.commit_message,
+            pr_title: fixPlan.pr_title,
+            pr_body: fixPlan.pr_body,
+          }
+        : {};
+      const res = await api<FindingFixPrResult>(`/workspace/findings/${findingId}/fix-pr`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setPrResult(res);
+      setFixPlan({
+        finding_id: res.finding_id,
+        scan_id: res.scan_id,
+        project_id: res.project_id,
+        branch_name: res.branch_name,
+        commit_message: res.commit_message,
+        pr_title: res.pr_title,
+        pr_body: res.pr_body,
+        unified_diff: res.unified_diff,
+        can_open_pr: true,
+        remediation_pr_url: res.pr_url,
+        remediation_pr_number: res.pr_number,
+        remediation_pr_state: res.pr_state,
+        remediation_branch: res.branch_name,
+      });
+      if (res.finding) {
+        applyUpdatedFinding(res.finding);
+      } else {
+        applyUpdatedFinding({
+          ...(selected as Finding),
+          remediation_pr_url: res.pr_url,
+          remediation_pr_number: res.pr_number,
+          remediation_branch: res.branch_name,
+          remediation_pr_state: res.pr_state,
+        });
+      }
+    } catch (err) {
+      setPrError((err as Error).message || "Could not create GitHub Pull Request.");
+    } finally {
+      setPrBusy(false);
+    }
+  }
+
   const caption = shareCaption(scan, projectName);
   const resolvedProjectName = projectName || scan.project_name || "Scan report";
   const commitDisplay = shortCommit(scan.commit_short, scan.commit_sha);
@@ -888,11 +970,7 @@ export function ScanReportModal({
             return (
               <tr
                 key={f.id}
-                onClick={() => {
-                  setSelected(f);
-                  setFixPlan(null);
-                  setDiffCopied(false);
-                }}
+                onClick={() => openFindingDrawer(f)}
                 className="cursor-pointer transition-colors hover:bg-background-secondary-default/70"
               >
                 <td className="align-top pt-3">
@@ -915,6 +993,19 @@ export function ScanReportModal({
                       )}
                       {f.ai_verdict && (
                         <span className="text-status-purple-text">· AI {f.ai_verdict}</span>
+                      )}
+                      {f.remediation_pr_url && (
+                        <a
+                          href={f.remediation_pr_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 rounded-md border border-status-lime-border bg-status-lime-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-status-lime-text hover:underline"
+                          title={`Open Pull Request #${f.remediation_pr_number ?? ""} on GitHub`}
+                        >
+                          <RiGitPullRequestLine className="size-3" aria-hidden />
+                          <span>PR #{f.remediation_pr_number ?? "Open"}</span>
+                        </a>
                       )}
                     </div>
                     <Phase6AFindingBadges finding={toPhase6AFinding(f, scan.project_id)} />
@@ -942,9 +1033,7 @@ export function ScanReportModal({
                     trailingIcon={RiArrowRightSLine}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelected(f);
-                      setFixPlan(null);
-                      setDiffCopied(false);
+                      openFindingDrawer(f);
                     }}
                   >
                     Inspect
@@ -1901,42 +1990,101 @@ export function ScanReportModal({
                   <div className="flex flex-col gap-3 border-t border-separator-border pt-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h3 className="m-0 text-body-2-semibold text-text-primary">Remediation patch</h3>
+                        <h3 className="m-0 text-body-2-semibold text-text-primary">Remediation patch &amp; Pull Request</h3>
                         <p className="m-0 text-caption-1-regular text-text-tertiary">
-                          Generate a targeted code patch and pull request template for this finding.
+                          Preview a targeted patch or create a branch and open a live Pull Request on GitHub.
                         </p>
                       </div>
-                      <BuiButton
-                        type="button"
-                        variant="primary"
-                        leadingIcon={RiGitPullRequestLine}
-                        disabled={fixPlanBusy}
-                        onClick={async () => {
-                          setFixPlanBusy(true);
-                          setDiffCopied(false);
-                          try {
-                            const plan = await api<{
-                              branch_name: string;
-                              commit_message: string;
-                              pr_title: string;
-                              pr_body: string;
-                              unified_diff: string;
-                            }>(`/workspace/findings/${selected.id}/fix-plan`, { method: "POST" });
-                            setFixPlan(plan);
-                          } finally {
-                            setFixPlanBusy(false);
+                      <div className="flex flex-wrap items-center gap-2">
+                        <BuiButton
+                          type="button"
+                          variant="secondary"
+                          size="small"
+                          leadingIcon={RiCodeSSlashLine}
+                          disabled={fixPlanBusy || prBusy}
+                          onClick={() => void handleGenerateFixPlan(selected.id)}
+                        >
+                          {fixPlanBusy ? "Generating Patch…" : "Preview Fix Patch"}
+                        </BuiButton>
+                        <BuiButton
+                          type="button"
+                          variant="primary"
+                          size="small"
+                          leadingIcon={RiGitPullRequestLine}
+                          disabled={prBusy || fixPlanBusy || !githubRepoFullName}
+                          title={
+                            githubRepoFullName
+                              ? `Create branch & open PR in ${githubRepoFullName}`
+                              : "Link a GitHub repository on this project to open Pull Requests"
                           }
-                        }}
-                      >
-                        {fixPlanBusy ? "Generating Patch…" : "Generate Fix Patch / PR"}
-                      </BuiButton>
+                          onClick={() => void handleOpenPullRequest(selected.id)}
+                        >
+                          {prBusy
+                            ? "Opening PR on GitHub…"
+                            : selected.remediation_pr_url
+                              ? "Re-open / Refresh PR"
+                              : "Open Pull Request"}
+                        </BuiButton>
+                      </div>
                     </div>
+
+                    {!githubRepoFullName ? (
+                      <p className="m-0 text-caption-1-regular text-text-tertiary">
+                        GitHub repository not linked on this project — preview/copy the diff below, or attach a repo to open Pull Requests in 1 click.
+                      </p>
+                    ) : null}
+
+                    {fixPlanError ? (
+                      <p className="notice error m-0" role="alert">
+                        {fixPlanError}
+                      </p>
+                    ) : null}
+
+                    {prError ? (
+                      <p className="notice error m-0" role="alert">
+                        {prError}
+                      </p>
+                    ) : null}
+
+                    {selected.remediation_pr_url ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-lime-border bg-status-lime-background/55 px-3.5 py-2.5">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-body-2-semibold text-text-primary">
+                            <RiGitPullRequestLine className="size-4 text-status-lime-text" aria-hidden />
+                            <span>
+                              GitHub Pull Request #{selected.remediation_pr_number ?? prResult?.pr_number}
+                            </span>
+                            <Chip variant="caption" color="lime" className="capitalize">
+                              {selected.remediation_pr_state || prResult?.pr_state || "open"}
+                            </Chip>
+                          </div>
+                          {(selected.remediation_branch || prResult?.branch_name) && (
+                            <span className="truncate font-mono text-[11px] text-text-secondary">
+                              Branch: {selected.remediation_branch || prResult?.branch_name}
+                              {prResult?.target_file ? ` · Updated ${prResult.target_file}` : ""}
+                            </span>
+                          )}
+                        </div>
+                        <a
+                          href={selected.remediation_pr_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-caption-1-semibold text-accent-500 no-underline hover:bg-background-secondary-default"
+                        >
+                          <span>View PR on GitHub</span>
+                          <RiExternalLinkLine className="size-3.5 shrink-0" aria-hidden />
+                        </a>
+                      </div>
+                    ) : null}
 
                     {fixPlan ? (
                       <div className="overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default/45">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-3.5 py-2.5">
-                          <div className="flex min-w-0 flex-col">
-                            <span className="text-caption-1-semibold text-text-primary">
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <span className="truncate text-caption-1-semibold text-text-primary">
+                              {fixPlan.pr_title}
+                            </span>
+                            <span className="text-caption-1-medium text-text-secondary">
                               Branch: <code className="font-mono text-accent-500">{fixPlan.branch_name}</code>
                             </span>
                             <span className="truncate font-mono text-[11px] text-text-tertiary">

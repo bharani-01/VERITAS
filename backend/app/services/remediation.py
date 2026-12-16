@@ -7,15 +7,27 @@ import re
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import GROQ_API_KEY, GROQ_MODEL, OPENROUTER_FREE_MODELS, OPENROUTER_REPORT_MODEL, reload_env
+from app.core.logging import log_action
+from app.core.time import utcnow
 from app.models.identity import User
 from app.models.workspace import Finding
-from app.services.projects import get_owned_scan
+from app.services import github as github_svc
+from app.services.projects import get_owned_scan, public_finding
 
 logger = logging.getLogger(__name__)
+
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_LOCKFILE_TO_MANIFEST = {
+    "package-lock.json": "package.json",
+    "npm-shrinkwrap.json": "package.json",
+    "yarn.lock": "package.json",
+    "pnpm-lock.yaml": "package.json",
+}
 
 
 def _sanitize_branch_slug(val: str) -> str:
@@ -23,25 +35,29 @@ def _sanitize_branch_slug(val: str) -> str:
     return slug[:36] or "security-patch"
 
 
-def _build_deterministic_diff(finding: Finding) -> str:
-    file_path = (finding.file_path or "src/app.py").lstrip("./")
+def _repo_relative_path(raw_path: str | None) -> str | None:
+    text = (raw_path or "").strip().replace("\\", "/")
+    if not text or text.startswith("http://") or text.startswith("https://"):
+        return None
+    while text.startswith("./"):
+        text = text[2:]
+    text = text.lstrip("/")
+    if not text or ".." in text.split("/"):
+        return None
+    return text
+
+
+def _extract_sca_metadata(finding: Finding) -> tuple[str | None, str | None, str | None]:
     raw_data: dict[str, Any] = {}
     if finding.raw_json:
         try:
-            raw_data = json.loads(finding.raw_json)
+            loaded = json.loads(finding.raw_json)
+            if isinstance(loaded, dict):
+                raw_data = loaded
         except Exception:
             raw_data = {}
-
-    pkg = (
-        raw_data.get("package_name")
-        or raw_data.get("PkgName")
-        or raw_data.get("package")
-    )
-    installed_ver = (
-        raw_data.get("installed_version")
-        or raw_data.get("InstalledVersion")
-        or raw_data.get("version")
-    )
+    pkg = raw_data.get("package_name") or raw_data.get("PkgName") or raw_data.get("package")
+    installed_ver = raw_data.get("installed_version") or raw_data.get("InstalledVersion") or raw_data.get("version")
     fixed_ver = (
         raw_data.get("fixed_version")
         or raw_data.get("FixedVersion")
@@ -51,113 +67,266 @@ def _build_deterministic_diff(finding: Finding) -> str:
             else None
         )
     )
+    return (
+        str(pkg) if pkg else None,
+        str(installed_ver) if installed_ver else None,
+        str(fixed_ver) if fixed_ver else None,
+    )
+
+
+def _build_deterministic_diff(finding: Finding) -> tuple[str, bool]:
+    """Return `(unified_diff, is_auto_applicable_template)`."""
+    file_path = _repo_relative_path(finding.file_path) or "src/app.py"
+    pkg, installed_ver, fixed_ver = _extract_sca_metadata(finding)
 
     if finding.vuln_family in ("sca", "dependency", "license") or pkg:
         pkg_name = str(pkg or "package")
         old_ver = str(installed_ver or "1.0.0")
         new_ver = str(fixed_ver or "latest-patched")
-        target_file = file_path if not file_path.startswith("http") else "requirements.txt"
+        base_name = file_path.rsplit("/", 1)[-1].lower()
+        if base_name in _LOCKFILE_TO_MANIFEST:
+            parent = file_path.rsplit("/", 1)[0] if "/" in file_path else ""
+            manifest = _LOCKFILE_TO_MANIFEST[base_name]
+            target_file = f"{parent}/{manifest}".lstrip("/") if parent else manifest
+        else:
+            target_file = file_path
         if target_file.endswith("package.json"):
             return (
-                f"--- a/{target_file}\n"
-                f"+++ b/{target_file}\n"
-                f"@@ -1,3 +1,3 @@\n"
-                f'-    "{pkg_name}": "{old_ver}"\n'
-                f'+    "{pkg_name}": "^{new_ver}"\n'
+                (
+                    f"--- a/{target_file}\n"
+                    f"+++ b/{target_file}\n"
+                    f"@@ -1,3 +1,3 @@\n"
+                    f'-    "{pkg_name}": "{old_ver}"\n'
+                    f'+    "{pkg_name}": "^{new_ver}"\n'
+                ),
+                bool(pkg and fixed_ver),
             )
         return (
-            f"--- a/{target_file}\n"
-            f"+++ b/{target_file}\n"
-            f"@@ -1,1 +1,1 @@\n"
-            f"-{pkg_name}=={old_ver}\n"
-            f"+{pkg_name}>={new_ver}\n"
+            (
+                f"--- a/{target_file}\n"
+                f"+++ b/{target_file}\n"
+                f"@@ -1,1 +1,1 @@\n"
+                f"-{pkg_name}=={old_ver}\n"
+                f"+{pkg_name}>={new_ver}\n"
+            ),
+            bool(pkg and fixed_ver),
         )
 
     if finding.vuln_family in ("secret", "secrets"):
         line_no = finding.line_start or 1
         snippet = (finding.snippet or "API_KEY = 'REDACTED'").splitlines()[0]
         return (
-            f"--- a/{file_path}\n"
-            f"+++ b/{file_path}\n"
-            f"@@ -{line_no},1 +{line_no},2 @@\n"
-            f"-{snippet}\n"
-            f"+import os\n"
-            f"+# Loaded securely from environment secret manager\n"
+            (
+                f"--- a/{file_path}\n"
+                f"+++ b/{file_path}\n"
+                f"@@ -{line_no},1 +{line_no},2 @@\n"
+                f"-{snippet}\n"
+                f"+import os\n"
+                f"+# Loaded securely from environment secret manager\n"
+            ),
+            False,
         )
 
     if finding.engine == "veritas_dast":
         return (
-            "--- a/backend/app/services/security_headers.py\n"
-            "+++ b/backend/app/services/security_headers.py\n"
-            "@@ -1,3 +1,8 @@\n"
-            "+response.headers['Content-Security-Policy'] = \"default-src 'self'; frame-ancestors 'none'\"\n"
-            "+response.headers['Strict-Transport-Security'] = 'max-age=63072000; includeSubDomains; preload'\n"
-            "+response.headers['X-Content-Type-Options'] = 'nosniff'\n"
-            "+response.headers['X-Frame-Options'] = 'DENY'\n"
+            (
+                "--- a/backend/app/services/security_headers.py\n"
+                "+++ b/backend/app/services/security_headers.py\n"
+                "@@ -1,3 +1,8 @@\n"
+                "+response.headers['Content-Security-Policy'] = \"default-src 'self'; frame-ancestors 'none'\"\n"
+                "+response.headers['Strict-Transport-Security'] = 'max-age=63072000; includeSubDomains; preload'\n"
+                "+response.headers['X-Content-Type-Options'] = 'nosniff'\n"
+                "+response.headers['X-Frame-Options'] = 'DENY'\n"
+            ),
+            False,
         )
 
     line_no = finding.line_start or 1
     old_line = (finding.snippet or "# vulnerable code").splitlines()[0]
     return (
-        f"--- a/{file_path}\n"
-        f"+++ b/{file_path}\n"
-        f"@@ -{line_no},1 +{line_no},1 @@\n"
-        f"-{old_line}\n"
-        f"+{old_line}  # remediated per {finding.cwe or finding.rule_id or 'VERITAS policy'}\n"
+        (
+            f"--- a/{file_path}\n"
+            f"+++ b/{file_path}\n"
+            f"@@ -{line_no},1 +{line_no},1 @@\n"
+            f"-{old_line}\n"
+            f"+{old_line}  # remediated per {finding.cwe or finding.rule_id or 'VERITAS policy'}\n"
+        ),
+        False,
     )
 
 
-def generate_finding_fix_plan(
-    db: Session,
-    user: User,
-    finding_id: str,
-) -> dict[str, Any]:
-    """
-    Generates a ready-to-apply Git remediation plan (`branch_name`, `commit_message`,
-    `unified_diff`, `pr_title`, `pr_body`) for a finding, enforcing project RBAC.
-    """
-    finding = db.scalar(select(Finding).where(Finding.id == finding_id))
-    if not finding:
-        from fastapi import HTTPException
+def _apply_sca_update(original_text: str, *, target_file: str, pkg: str | None, fixed_ver: str | None) -> str | None:
+    """Attempt an exact manifest version bump on package.json or requirements*.txt."""
+    if not pkg or not fixed_ver or fixed_ver == "latest-patched":
+        return None
+    name_lower = target_file.rsplit("/", 1)[-1].lower()
+    if name_lower == "package.json":
+        pattern = re.compile(rf'("{re.escape(pkg)}"\s*:\s*")([^"]+)(")')
+        new_text, count = pattern.subn(rf'\g<1>^{fixed_ver}\g<3>', original_text, count=1)
+        if count and new_text != original_text:
+            return new_text
+        return None
 
-        raise HTTPException(status_code=404, detail="Finding not found.")
+    if "requirements" in name_lower and name_lower.endswith(".txt"):
+        pattern = re.compile(
+            rf"^(\s*{re.escape(pkg)}(?:\[[^\]]+\])?\s*)(?:===|==|~=|>=|<=|!=|<|>)?\s*([^\s;#]+)?(.*)$",
+            re.IGNORECASE | re.MULTILINE,
+        )
 
-    scan, project = get_owned_scan(db, user, finding.scan_id)
+        def _replace(match: re.Match[str]) -> str:
+            prefix, _old, suffix = match.group(1), match.group(2), match.group(3)
+            return f"{prefix}>={fixed_ver}{suffix}"
 
-    tag = _sanitize_branch_slug(finding.cwe or finding.cve_id or finding.vuln_family or "vuln")
-    branch_name = f"veritas/fix-{tag}-{finding.id[:6]}"
-    commit_message = (
-        f"fix(security): remediate {finding.title[:56]} "
-        f"[{finding.cve_id or finding.cwe or finding.rule_id or finding.engine}]"
-    )
-    unified_diff = _build_deterministic_diff(finding)
+        new_text, count = pattern.subn(_replace, original_text, count=1)
+        if count and new_text != original_text:
+            return new_text
+    return None
 
+
+def _apply_unified_diff(
+    original_text: str,
+    diff_text: str,
+    *,
+    hint_line: int | None = None,
+) -> str | None:
+    """Safely apply a unified diff to `original_text`; returns None if hunks don't match cleanly."""
+    if not diff_text or "@@" not in diff_text:
+        return None
+    had_trailing_nl = original_text.endswith("\n")
+    lines = original_text.splitlines()
+    raw_hunks = diff_text.splitlines()
+
+    hunks: list[tuple[int, list[str], list[str]]] = []
+    idx = 0
+    while idx < len(raw_hunks):
+        line = raw_hunks[idx]
+        m = _HUNK_RE.match(line)
+        if not m:
+            idx += 1
+            continue
+        start_line = max(int(m.group(1)) - 1, 0)
+        idx += 1
+        old_block: list[str] = []
+        new_block: list[str] = []
+        has_mutation = False
+        while idx < len(raw_hunks):
+            hl = raw_hunks[idx]
+            if hl.startswith("@@") or hl.startswith("--- ") or hl.startswith("+++ ") or hl.startswith("diff --git "):
+                break
+            if hl.startswith("\\ No newline"):
+                idx += 1
+                continue
+            if hl.startswith("-"):
+                has_mutation = True
+                old_block.append(hl[1:])
+            elif hl.startswith("+"):
+                has_mutation = True
+                new_block.append(hl[1:])
+            elif hl.startswith(" "):
+                old_block.append(hl[1:])
+                new_block.append(hl[1:])
+            elif hl == "":
+                old_block.append("")
+                new_block.append("")
+            else:
+                break
+            idx += 1
+        if has_mutation and (old_block or new_block):
+            hunks.append((start_line, old_block, new_block))
+
+    if not hunks:
+        return None
+
+    updated = list(lines)
+    cumulative_offset = 0
+    for orig_start, old_block, new_block in hunks:
+        if not old_block:
+            insert_at = min(max(orig_start + cumulative_offset, 0), len(updated))
+            updated[insert_at:insert_at] = new_block
+            cumulative_offset += len(new_block)
+            continue
+
+        expected_at = min(max((hint_line - 1 if orig_start == 0 and hint_line else orig_start) + cumulative_offset, 0), len(updated))
+        span = len(old_block)
+        matched_pos: int | None = None
+        candidates: list[int] = [expected_at]
+        for delta in range(1, 50):
+            if expected_at - delta >= 0:
+                candidates.append(expected_at - delta)
+            if expected_at + delta + span <= len(updated):
+                candidates.append(expected_at + delta)
+        for pos in candidates:
+            if pos + span <= len(updated) and updated[pos : pos + span] == old_block:
+                matched_pos = pos
+                break
+        if matched_pos is None:
+            stripped_old = [x.rstrip() for x in old_block]
+            for pos in candidates:
+                if pos + span <= len(updated) and [x.rstrip() for x in updated[pos : pos + span]] == stripped_old:
+                    matched_pos = pos
+                    break
+        if matched_pos is None:
+            return None
+
+        updated[matched_pos : matched_pos + span] = new_block
+        cumulative_offset += len(new_block) - span
+
+    result = "\n".join(updated)
+    if had_trailing_nl and not result.endswith("\n"):
+        result += "\n"
+    if result == original_text:
+        return None
+    return result
+
+
+def _llm_refine_diff(
+    finding: Finding,
+    *,
+    code_context: str | None,
+) -> str | None:
+    """Try Groq then OpenRouter to refine unified diff grounded in actual code context."""
     reload_env()
+    providers: list[tuple[str, dict[str, str], str]] = []
     groq_key = (os.getenv("GROQ_API_KEY") or GROQ_API_KEY or "").strip()
     or_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
-    endpoint = None
-    headers: dict[str, str] = {}
-    model = ""
     if groq_key:
-        endpoint = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"}
-        model = (os.getenv("GROQ_MODEL") or GROQ_MODEL or "openai/gpt-oss-120b").strip()
-    elif or_key:
-        endpoint = "https://openrouter.ai/api/v1/chat/completions"
+        providers.append(
+            (
+                "https://api.groq.com/openai/v1/chat/completions",
+                {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                (os.getenv("GROQ_MODEL") or GROQ_MODEL or "openai/gpt-oss-120b").strip(),
+            )
+        )
+    if or_key:
         public_url = (os.getenv("PUBLIC_APP_URL") or "https://veritas.trackifyapp.co.in").rstrip("/")
-        headers = {
-            "Authorization": f"Bearer {or_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": public_url,
-            "X-Title": "VERITAS",
-        }
-        model = (
-            os.getenv("OPENROUTER_REPORT_MODEL") or OPENROUTER_REPORT_MODEL or OPENROUTER_FREE_MODELS[0]
-        ).strip()
+        providers.append(
+            (
+                "https://openrouter.ai/api/v1/chat/completions",
+                {
+                    "Authorization": f"Bearer {or_key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": public_url,
+                    "X-Title": "VERITAS",
+                },
+                (os.getenv("OPENROUTER_REPORT_MODEL") or OPENROUTER_REPORT_MODEL or OPENROUTER_FREE_MODELS[0]).strip(),
+            )
+        )
 
-    if endpoint and os.getenv("APP_ENV") != "test" and finding.snippet:
+    if not providers or os.getenv("APP_ENV") == "test" or not (code_context or finding.snippet):
+        return None
+
+    payload_obj = {
+        "title": finding.title,
+        "cwe": finding.cwe,
+        "file_path": finding.file_path,
+        "line": finding.line_start,
+        "snippet": finding.snippet,
+        "file_context_window": code_context,
+        "message": finding.message,
+    }
+    for endpoint, headers, model in providers:
         try:
-            with httpx.Client(timeout=12.0) as client:
+            with httpx.Client(timeout=15.0) as client:
                 resp = client.post(
                     endpoint,
                     headers=headers,
@@ -168,30 +337,102 @@ def generate_finding_fix_plan(
                         "messages": [
                             {
                                 "role": "system",
-                                "content": 'Return JSON only: {"unified_diff": "--- a/...\\n+++ b/..."} fixing the security issue.',
-                            },
-                            {
-                                "role": "user",
-                                "content": json.dumps(
-                                    {
-                                        "title": finding.title,
-                                        "cwe": finding.cwe,
-                                        "file_path": finding.file_path,
-                                        "line": finding.line_start,
-                                        "snippet": finding.snippet,
-                                        "message": finding.message,
-                                    }
+                                "content": (
+                                    "Return JSON only: {\"unified_diff\": \"--- a/...\\n+++ b/...\\n@@ ...\"} "
+                                    "with exact context lines matching file_context_window/snippet so git apply succeeds."
                                 ),
                             },
+                            {"role": "user", "content": json.dumps(payload_obj)},
                         ],
                     },
                 )
                 if resp.status_code == 200:
                     parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
-                    if isinstance(parsed.get("unified_diff"), str) and "--- " in parsed["unified_diff"]:
-                        unified_diff = parsed["unified_diff"]
+                    diff = parsed.get("unified_diff")
+                    if isinstance(diff, str) and "--- " in diff and "@@" in diff:
+                        return diff
         except Exception as exc:
-            logger.debug("AI diff refinement skipped (fail-open): %s", str(exc)[:160])
+            logger.debug("AI diff refinement failed for %s (fail-open): %s", model, str(exc)[:160])
+    return None
+
+
+def _context_window_from_file(content: str, line_start: int | None) -> str:
+    lines = content.splitlines()
+    if not lines:
+        return ""
+    center = max((line_start or 1) - 1, 0)
+    lo = max(center - 20, 0)
+    hi = min(center + 25, len(lines))
+    return "\n".join(lines[lo:hi])
+
+
+def _resolve_target_repo_file(
+    db: Session,
+    user: User,
+    *,
+    full_name: str | None,
+    base_branch: str | None,
+    finding: Finding,
+) -> tuple[str | None, dict[str, Any] | None]:
+    rel = _repo_relative_path(finding.file_path)
+    if not rel or not full_name:
+        return rel, None
+    candidate = rel
+    base_name = rel.rsplit("/", 1)[-1].lower()
+    if base_name in _LOCKFILE_TO_MANIFEST:
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        manifest = _LOCKFILE_TO_MANIFEST[base_name]
+        candidate = f"{parent}/{manifest}".lstrip("/") if parent else manifest
+    try:
+        info = github_svc.get_repo_file_content(
+            db,
+            user,
+            full_name=full_name,
+            path=candidate,
+            ref=base_branch,
+        )
+        return candidate, info
+    except Exception as exc:
+        logger.debug("Repo context lookup skipped for %s: %s", candidate, str(exc)[:160])
+        return candidate, None
+
+
+def _build_plan_core(
+    db: Session,
+    user: User,
+    finding: Finding,
+    scan: Any,
+    project: Any,
+    *,
+    include_remote_context: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any] | None, str | None, bool]:
+    tag = _sanitize_branch_slug(finding.cwe or finding.cve_id or finding.vuln_family or "vuln")
+    branch_name = f"veritas/fix-{tag}-{finding.id[:6]}"
+    commit_message = (
+        f"fix(security): remediate {finding.title[:56]} "
+        f"[{finding.cve_id or finding.cwe or finding.rule_id or finding.engine}]"
+    )
+    unified_diff, det_applicable = _build_deterministic_diff(finding)
+    ai_generated = False
+
+    base_branch = scan.ref or project.github_default_branch or "main"
+    target_path, file_info = (
+        _resolve_target_repo_file(
+            db,
+            user,
+            full_name=project.github_repo_full_name,
+            base_branch=base_branch,
+            finding=finding,
+        )
+        if include_remote_context and project.github_repo_full_name and os.getenv("APP_ENV") != "test"
+        else (_repo_relative_path(finding.file_path), None)
+    )
+
+    code_ctx = _context_window_from_file(file_info["content"], finding.line_start) if file_info else None
+    llm_diff = _llm_refine_diff(finding, code_context=code_ctx)
+    if llm_diff:
+        unified_diff = llm_diff
+        ai_generated = True
 
     epss_str = f"{(finding.epss_score * 100):.1f}%" if finding.epss_score is not None else "N/A"
     kev_badge = "YES (CISA KEV Active Exploit)" if getattr(finding, "is_kev", False) else "No"
@@ -212,7 +453,7 @@ def generate_finding_fix_plan(
         f"- [ ] Re-run VERITAS scan to verify finding closure\n"
     )
 
-    return {
+    plan = {
         "finding_id": finding.id,
         "scan_id": scan.id,
         "project_id": project.id,
@@ -221,4 +462,213 @@ def generate_finding_fix_plan(
         "pr_title": pr_title,
         "pr_body": pr_body,
         "unified_diff": unified_diff,
+        "can_open_pr": bool(project.github_repo_full_name),
+        "remediation_pr_url": getattr(finding, "remediation_pr_url", None),
+        "remediation_pr_number": getattr(finding, "remediation_pr_number", None),
+        "remediation_pr_state": getattr(finding, "remediation_pr_state", None),
+        "remediation_branch": getattr(finding, "remediation_branch", None),
+    }
+    return plan, file_info, target_path, (ai_generated or det_applicable)
+
+
+def generate_finding_fix_plan(
+    db: Session,
+    user: User,
+    finding_id: str,
+) -> dict[str, Any]:
+    """
+    Generates a ready-to-apply Git remediation plan (`branch_name`, `commit_message`,
+    `unified_diff`, `pr_title`, `pr_body`) for a finding, enforcing project RBAC.
+    """
+    finding = db.scalar(select(Finding).where(Finding.id == finding_id))
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+
+    scan, project = get_owned_scan(db, user, finding.scan_id)
+    plan, _, _, _ = _build_plan_core(db, user, finding, scan, project)
+    return plan
+
+
+def create_finding_fix_pr(
+    db: Session,
+    user: User,
+    finding_id: str,
+    *,
+    unified_diff: str | None = None,
+    branch_name: str | None = None,
+    commit_message: str | None = None,
+    pr_title: str | None = None,
+    pr_body: str | None = None,
+    base_branch: str | None = None,
+) -> dict[str, Any]:
+    """Create a branch, commit remediation changes, and open a real Pull Request on GitHub."""
+    finding = db.scalar(select(Finding).where(Finding.id == finding_id))
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+
+    scan, project = get_owned_scan(db, user, finding.scan_id, require_write=True)
+    if not project.github_repo_full_name:
+        raise HTTPException(
+            status_code=400,
+            detail="This project does not have a linked GitHub repository. Attach a GitHub repository first.",
+        )
+
+    plan, _, _ = (None, None, None)
+    resolved_base = (base_branch or scan.ref or project.github_default_branch or "main").strip()
+    if unified_diff and branch_name and commit_message and pr_title and pr_body:
+        plan = {
+            "branch_name": branch_name,
+            "commit_message": commit_message,
+            "pr_title": pr_title,
+            "pr_body": pr_body,
+            "unified_diff": unified_diff,
+        }
+        target_path, file_info = _resolve_target_repo_file(
+            db,
+            user,
+            full_name=project.github_repo_full_name,
+            base_branch=resolved_base,
+            finding=finding,
+        )
+        allow_direct_diff = "# remediated per VERITAS" not in unified_diff and "# Loaded securely from environment" not in unified_diff
+    else:
+        plan, file_info, target_path, allow_direct_diff = _build_plan_core(
+            db,
+            user,
+            finding,
+            scan,
+            project,
+            include_remote_context=True,
+        )
+        if unified_diff:
+            plan["unified_diff"] = unified_diff
+        if branch_name:
+            plan["branch_name"] = branch_name
+        if commit_message:
+            plan["commit_message"] = commit_message
+        if pr_title:
+            plan["pr_title"] = pr_title
+        if pr_body:
+            plan["pr_body"] = pr_body
+
+    # When target file was not loaded during unit tests (mocked github calls), try loading explicitly now.
+    if file_info is None and target_path:
+        try:
+            file_info = github_svc.get_repo_file_content(
+                db,
+                user,
+                full_name=project.github_repo_full_name,
+                path=target_path,
+                ref=resolved_base,
+            )
+        except Exception as exc:
+            logger.debug("Target repo file fetch skipped for %s: %s", target_path, str(exc)[:160])
+
+    patch_mode = "remediation_plan"
+    commit_target_path: str | None = None
+    commit_content: str | None = None
+    commit_file_sha: str | None = None
+
+    if file_info and target_path:
+        pkg, _, fixed_ver = _extract_sca_metadata(finding)
+        sca_patched = _apply_sca_update(
+            file_info["content"],
+            target_file=target_path,
+            pkg=pkg,
+            fixed_ver=fixed_ver,
+        )
+        if sca_patched:
+            commit_target_path = target_path
+            commit_content = sca_patched
+            commit_file_sha = file_info.get("sha")
+            patch_mode = "source_patch"
+        elif allow_direct_diff:
+            diff_patched = _apply_unified_diff(
+                file_info["content"],
+                plan["unified_diff"],
+                hint_line=finding.line_start,
+            )
+            if diff_patched:
+                commit_target_path = target_path
+                commit_content = diff_patched
+                commit_file_sha = file_info.get("sha")
+                patch_mode = "source_patch"
+
+    if not commit_target_path or commit_content is None:
+        slug = _sanitize_branch_slug(finding.cwe or finding.cve_id or finding.rule_id or finding.title)
+        commit_target_path = f".veritas/remediations/{slug}-{finding.id[:8]}.md"
+        commit_content = (
+            f"# VERITAS Security Remediation — {finding.title}\n\n"
+            f"- **Finding ID:** `{finding.id}`\n"
+            f"- **Severity:** `{finding.severity.upper()}`\n"
+            f"- **Source Path:** `{finding.file_path or scan.target}`\n\n"
+            f"{plan['pr_body'].strip()}\n"
+        )
+        commit_file_sha = None
+        patch_mode = "remediation_plan"
+
+    final_body = plan["pr_body"]
+    if patch_mode == "source_patch":
+        final_body = f"{final_body}\n- [x] Applied patch directly to `{commit_target_path}`\n"
+    else:
+        final_body = (
+            f"{final_body}\n> **Note:** Auto-patching could not unambiguously modify `{finding.file_path or 'the target'}` "
+            f"in place, so this PR adds an actionable remediation spec at `{commit_target_path}`.\n"
+        )
+
+    pr_result = github_svc.create_remediation_pr(
+        db,
+        user,
+        full_name=project.github_repo_full_name,
+        base_branch=resolved_base,
+        branch_name=plan["branch_name"],
+        file_path=commit_target_path,
+        file_content=commit_content,
+        file_sha=commit_file_sha,
+        commit_message=plan["commit_message"],
+        pr_title=plan["pr_title"],
+        pr_body=final_body,
+        verify_owner_repo_id=project.github_repo_id,
+    )
+
+    finding.remediation_pr_url = pr_result["pr_url"]
+    finding.remediation_pr_number = pr_result["pr_number"]
+    finding.remediation_branch = pr_result["branch_name"]
+    finding.remediation_pr_state = pr_result.get("pr_state") or "open"
+    finding.remediation_created_at = utcnow()
+    db.add(finding)
+    db.commit()
+    db.refresh(finding)
+
+    log_action(
+        "REMEDIATION",
+        "pr_created",
+        actor=user.email,
+        target=project.github_repo_full_name,
+        status=finding.remediation_pr_state or "open",
+        extra={
+            "finding_id": finding.id,
+            "pr_number": finding.remediation_pr_number,
+            "branch": finding.remediation_branch,
+            "patch_mode": patch_mode,
+        },
+    )
+
+    return {
+        "finding_id": finding.id,
+        "scan_id": scan.id,
+        "project_id": project.id,
+        "pr_url": pr_result["pr_url"],
+        "pr_number": pr_result["pr_number"],
+        "pr_state": pr_result.get("pr_state") or "open",
+        "branch_name": pr_result["branch_name"],
+        "base_branch": pr_result["base_branch"],
+        "target_file": commit_target_path,
+        "patch_mode": patch_mode,
+        "reused_existing": bool(pr_result.get("reused_existing")),
+        "commit_message": plan["commit_message"],
+        "pr_title": plan["pr_title"],
+        "pr_body": final_body,
+        "unified_diff": plan["unified_diff"],
+        "finding": public_finding(finding),
     }
