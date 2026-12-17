@@ -120,6 +120,7 @@ def login_page():
 @router.get("/admin/files")
 @router.get("/admin/audit")
 @router.get("/admin/security")
+@router.get("/admin/notifications")
 @router.get("/admin/profile")
 @router.get("/admin/settings")
 def admin_spa(user_id: str | None = None):
@@ -140,11 +141,13 @@ def admin_spa_fallback(full_path: str, request: Request):
 @router.get("/user/projects")
 @router.get("/user/projects/new")
 @router.get("/user/scans")
+@router.get("/user/notifications")
 @router.get("/user/integrations")
 def user_spa():
     return spa_or_legacy("user")
 
 
+@router.get("/user/invites/{project_id}")
 @router.get("/user/projects/{project_id}")
 @router.get("/user/projects/{project_id}/scans/{scan_id}")
 def user_project_spa(project_id: str, scan_id: str | None = None):
