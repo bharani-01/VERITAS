@@ -190,3 +190,32 @@ def send_ops_scan_alert(
         html=msg.html,
         user_id=None,
     )
+
+
+def send_project_invite(
+    db: Session,
+    user: User,
+    *,
+    inviter_name: str,
+    project_name: str,
+    project_id: str,
+    role_label: str,
+    requires_acceptance: bool,
+) -> None:
+    target_url = (
+        f"{PUBLIC_APP_URL}/user/invites/{project_id}"
+        if requires_acceptance
+        else f"{PUBLIC_APP_URL}/user/projects/{project_id}"
+    )
+    send_message(
+        db,
+        user,
+        templates.project_invite_email(
+            display_name=user.display_name,
+            inviter_name=inviter_name,
+            project_name=project_name,
+            role_label=role_label,
+            requires_acceptance=requires_acceptance,
+            action_url=target_url,
+        ),
+    )

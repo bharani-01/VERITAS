@@ -625,6 +625,38 @@ def test_workspace_user_search_and_invite_lifecycle(client: TestClient):
     assert role_patch.status_code == 200, role_patch.text
     assert role_patch.json()["member"]["role"] == "security_lead"
 
+    # Re-sending declined invite to Bob transitions back to pending + sends another invite email
+    resend_bob = client.patch(
+        f"/workspace/projects/{project_id}/members/{other_id}",
+        json={"role": "auditor", "resend_invite": True},
+    )
+    assert resend_bob.status_code == 200, resend_bob.text
+    assert resend_bob.json()["member"]["invite_status"] == "pending"
+
+    from app.models import EmailDelivery
+    from app.services import email_templates
+
+    with db.SessionLocal() as session:
+        invite_emails = list(
+            session.scalars(
+                select(EmailDelivery).where(EmailDelivery.template == "project_invite")
+            ).all()
+        )
+        assert {e.user_id for e in invite_emails} == {dev_id, other_id}
+        assert len(invite_emails) == 3  # Alice initial + Bob initial + Bob resend
+
+    rendered = email_templates.project_invite_email(
+        display_name="Alice Researcher",
+        inviter_name="@owner",
+        project_name="Invite Governance App",
+        role_label="Developer",
+        requires_acceptance=True,
+        action_url=f"https://veritas.trackifyapp.co.in/user/invites/{project_id}",
+    )
+    assert rendered.template == "project_invite"
+    assert "Invite Governance App" in rendered.html
+    assert f"/user/invites/{project_id}" in rendered.html
+
 
 # ============================================================================
 # 6. Admin Notification Studio, User Inbox & Notify-on-Scan Preferences
@@ -845,4 +877,84 @@ def test_multi_branch_scans_and_branch_filter(client: TestClient, monkeypatch: p
             project=proj_row,
         )
         assert skip_res.get("skipped") == "not_watched_branch"
+
+
+def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    import subprocess
+    from app.core.crypto import encrypt_secret
+    from app.models import GitHubConnection, ProjectMember
+    from app.services import github as github_svc
+    from app.services import scan_clone
+
+    owner_id = _make_active_user("gh_owner_main@example.com")
+    collab_id = _make_active_user("gh_collab_dev@example.com")
+
+    with db.SessionLocal() as session:
+        session.add(
+            GitHubConnection(
+                user_id=owner_id,
+                github_user_id=88001,
+                github_login="owner-org",
+                token_encrypted=encrypt_secret("gho_owner_secret_token"),
+                scopes="read:user repo",
+            )
+        )
+        proj = Project(
+            owner_user_id=owner_id,
+            name="Shared Linked Repo",
+            github_repo_id=777001,
+            github_repo_full_name="owner-org/shared-repo",
+            github_default_branch="main",
+        )
+        session.add(proj)
+        session.commit()
+        session.refresh(proj)
+        session.add(
+            ProjectMember(
+                project_id=proj.id,
+                user_id=collab_id,
+                role="developer",
+                invite_status="accepted",
+            )
+        )
+        session.commit()
+        proj_id = proj.id
+
+    verified_for_users: list[str] = []
+
+    def _fake_verify_owned_repo(db_sess, holder: User, repo_id: int):
+        verified_for_users.append(holder.id)
+        if holder.id != owner_id:
+            from fastapi import HTTPException
+
+            raise HTTPException(
+                status_code=400,
+                detail="Only repositories owned by your connected GitHub account can be linked.",
+            )
+        return {"id": repo_id, "full_name": "owner-org/shared-repo", "default_branch": "main"}
+
+    monkeypatch.setattr(github_svc, "verify_owned_repo", _fake_verify_owned_repo)
+    monkeypatch.setattr(scan_clone, "_git_bin", lambda: "git")
+
+    def _fake_run(cmd, *args, **kwargs):
+        if len(cmd) >= 2 and cmd[1] == "clone":
+            Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="deadbeef1234567890\n", stderr="")
+        if "log" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(scan_clone.subprocess, "run", _fake_run)
+
+    with tempfile.TemporaryDirectory(prefix="veritas-shared-clone-") as tmp_dir, db.SessionLocal() as session:
+        collab = session.get(User, collab_id)
+        proj = session.get(Project, proj_id)
+        assert collab is not None and proj is not None
+        cloned_path, meta = scan_clone.clone_project_repo(session, collab, proj, Path(tmp_dir), ref="main")
+        assert Path(cloned_path).exists()
+        assert meta.get("commit_sha") == "deadbeef1234567890"
+        assert verified_for_users == [owner_id]
+
 

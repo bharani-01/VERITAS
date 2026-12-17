@@ -485,7 +485,8 @@ def generate_finding_fix_plan(
         raise HTTPException(status_code=404, detail="Finding not found.")
 
     scan, project = get_owned_scan(db, user, finding.scan_id)
-    plan, _, _, _ = _build_plan_core(db, user, finding, scan, project)
+    repo_user = github_svc.resolve_repo_owner_user(db, user, project)
+    plan, _, _, _ = _build_plan_core(db, repo_user, finding, scan, project)
     return plan
 
 
@@ -513,6 +514,7 @@ def create_finding_fix_pr(
             detail="This project does not have a linked GitHub repository. Attach a GitHub repository first.",
         )
 
+    repo_user = github_svc.resolve_repo_owner_user(db, user, project)
     plan, _, _ = (None, None, None)
     resolved_base = (base_branch or scan.ref or project.github_default_branch or "main").strip()
     if unified_diff and branch_name and commit_message and pr_title and pr_body:
@@ -525,7 +527,7 @@ def create_finding_fix_pr(
         }
         target_path, file_info = _resolve_target_repo_file(
             db,
-            user,
+            repo_user,
             full_name=project.github_repo_full_name,
             base_branch=resolved_base,
             finding=finding,
@@ -534,7 +536,7 @@ def create_finding_fix_pr(
     else:
         plan, file_info, target_path, allow_direct_diff = _build_plan_core(
             db,
-            user,
+            repo_user,
             finding,
             scan,
             project,
@@ -556,7 +558,7 @@ def create_finding_fix_pr(
         try:
             file_info = github_svc.get_repo_file_content(
                 db,
-                user,
+                repo_user,
                 full_name=project.github_repo_full_name,
                 path=target_path,
                 ref=resolved_base,
@@ -618,7 +620,7 @@ def create_finding_fix_pr(
 
     pr_result = github_svc.create_remediation_pr(
         db,
-        user,
+        repo_user,
         full_name=project.github_repo_full_name,
         base_branch=resolved_base,
         branch_name=plan["branch_name"],

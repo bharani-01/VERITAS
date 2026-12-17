@@ -318,3 +318,54 @@ def account_status_email(*, display_name: str, status: str, sign_in_url: str) ->
             ],
         ),
     )
+
+
+def project_invite_email(
+    *,
+    display_name: str,
+    inviter_name: str,
+    project_name: str,
+    role_label: str,
+    requires_acceptance: bool,
+    action_url: str,
+) -> EmailMessage:
+    name = display_name.strip() or "there"
+    inviter = inviter_name.strip() or "A project administrator"
+    if requires_acceptance:
+        return EmailMessage(
+            template="project_invite",
+            subject=f"Team invitation: {project_name} · VERITAS",
+            html=render_layout(
+                title=f"Invitation to join {project_name}",
+                paragraphs=[
+                    f"Hi {name},",
+                    f"{inviter} invited you to collaborate on {project_name} as {role_label}.",
+                    "Confirm or decline this invitation using the link below.",
+                ],
+                meta_lines=[
+                    f"Project: {project_name}",
+                    f"Role: {role_label}",
+                    f"Invited by: {inviter}",
+                ],
+                cta_label="Review invitation",
+                cta_url=action_url,
+            ),
+        )
+    return EmailMessage(
+        template="project_invite",
+        subject=f"Added to {project_name} · VERITAS",
+        html=render_layout(
+            title=f"Access granted to {project_name}",
+            paragraphs=[
+                f"Hi {name},",
+                f"{inviter} added you to {project_name} as {role_label}.",
+            ],
+            meta_lines=[
+                f"Project: {project_name}",
+                f"Role: {role_label}",
+                f"Added by: {inviter}",
+            ],
+            cta_label="Open project",
+            cta_url=action_url,
+        ),
+    )

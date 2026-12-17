@@ -62,9 +62,9 @@ Deliver end-to-end multi-engine vulnerability correlation, real-time threat inte
 
 ### 2. GitHub-Style Team Collaboration & Invite Workflow
 - **Active Account Directory Search**: `GET /workspace/users/search?q=` matches active accounts by `@username` or display name while masking emails (`email_hint`) and reporting existing member role/invite status.
-- **Accept/Decline Invites & Live Status**: Owners invite members with `require_acceptance=true` (`project_members.invite_status` = `pending` → `accepted` / `declined`), triggering real-time `team_invite` notifications and WebSocket `project_members_updated` broadcasts.
+- **Accept/Decline Invites, Email Delivery & Live Status**: Owners invite members with `require_acceptance=true` (`project_members.invite_status` = `pending` → `accepted` / `declined`), triggering real-time `team_invite` notifications, transactional `project_invite` emails (on initial invite and resend), and WebSocket `project_members_updated` broadcasts.
 - **Dedicated Invite Acceptance View**: `/user/invites/:projectId` (`UserInvitePage.tsx`) displays project metadata, inviter profile, assigned role scope, and Confirm/Deny actions (`POST /workspace/projects/{id}/members/respond`), alongside role edits (`PATCH /workspace/projects/{id}/members/{member_user_id}`).
-- **Strict RBAC Enforcement**: Collaborator access (`project_members`) applies across dashboard metrics, project list, scan triggers, and UI controls (`auditor` read-only vs `developer` / `security_lead` / `owner`).
+- **Strict RBAC & Shared-Repo Credentials**: Collaborator access (`project_members`) applies across dashboard metrics, project list, scan triggers, branch listings, PR creation, and UI controls (`auditor` read-only vs `developer` / `security_lead` / `owner`), using `resolve_repo_owner_user` so collaborators scan and branch-check the owner's linked GitHub repo seamlessly.
 
 ### 3. Notification Center, Top-Right Hover Bell & Admin Broadcasts
 - **Top-Right Hover Bell**: `NotificationBell.tsx` mounts fixed top-right on `/user/*` (removed from `UserNav` sidebar) with unread badge, live WebSocket updates (`notification_created`, `notifications_unread_count`), hover preview popover (`limit=8`), and smart click routing (`/user/notifications` or `/user/invites/:projectId`).

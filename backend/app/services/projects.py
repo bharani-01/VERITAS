@@ -29,6 +29,7 @@ from app.models import (
     ScanSbomArtifact,
     User,
 )
+from app.services import email as email_svc
 from app.services import github as github_svc
 from app.services import notifications as notif_svc
 from app.services.audit import record_audit_event
@@ -930,6 +931,11 @@ def update_project(
 
     repo_changed = False
     if clear_github:
+        if project.owner_user_id != user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the project owner can unlink the project's GitHub repository.",
+            )
         if project.github_webhook_id and project.github_repo_full_name:
             try:
                 github_svc.delete_repo_webhook(
@@ -946,6 +952,11 @@ def update_project(
         project.auto_scan_on_push = False
         repo_changed = True
     elif github_repo_id is not None:
+        if project.owner_user_id != user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the project owner can link or change the project's GitHub repository.",
+            )
         # Tear down old hook before switching repos
         if project.github_webhook_id and project.github_repo_full_name:
             try:
@@ -971,7 +982,7 @@ def update_project(
         raise HTTPException(status_code=400, detail="Auto-scan on push requires a linked GitHub repository.")
 
     if auto_scan_on_push is not None or auto_scan_branch is not None or repo_changed:
-        sync_project_webhook(db, user, project)
+        sync_project_webhook(db, github_svc.resolve_repo_owner_user(db, user, project), project)
 
     project.updated_at = utcnow()
     db.add(project)
@@ -1632,7 +1643,8 @@ def list_project_git_refs(db: Session, user: User, project_id: str) -> dict:
     project = get_owned_project(db, user, project_id)
     if not project.github_repo_full_name:
         raise HTTPException(status_code=400, detail="Project has no linked GitHub repository.")
-    return github_svc.list_repo_refs(db, user, project.github_repo_full_name)
+    repo_owner = github_svc.resolve_repo_owner_user(db, user, project)
+    return github_svc.list_repo_refs(db, repo_owner, project.github_repo_full_name)
 
 
 def list_project_branches(db: Session, user: User, project_id: str) -> dict:
@@ -1644,7 +1656,8 @@ def list_project_branches(db: Session, user: User, project_id: str) -> dict:
     remote_branches: list[str] = []
     if project.github_repo_full_name:
         try:
-            refs = github_svc.list_repo_refs(db, user, project.github_repo_full_name)
+            repo_owner = github_svc.resolve_repo_owner_user(db, user, project)
+            refs = github_svc.list_repo_refs(db, repo_owner, project.github_repo_full_name)
             remote_branches = [str(item.get("name") or "").strip() for item in refs.get("branches") or []]
         except Exception as exc:
             logger.debug("Remote branch lookup skipped for project %s: %s", project.id, str(exc)[:160])
@@ -1928,12 +1941,14 @@ def add_or_update_project_member(
             ProjectMember.user_id == target_user.id,
         )
     )
-    is_new_or_reinvite = existing is None or getattr(existing, "invite_status", "accepted") == "declined"
+    prev_status = getattr(existing, "invite_status", "accepted") if existing is not None else None
+    is_new_or_reinvite = existing is None or prev_status == "declined"
     next_status = (
         "pending"
         if (require_acceptance and is_new_or_reinvite)
         else (getattr(existing, "invite_status", "accepted") if existing and require_acceptance else "accepted")
     )
+    should_send_invite_email = is_new_or_reinvite or prev_status == "pending" or next_status == "pending"
 
     if existing is None:
         existing = ProjectMember(
@@ -1955,6 +1970,19 @@ def add_or_update_project_member(
             existing.responded_at = None
         db.add(existing)
 
+    actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
+    role_label = norm_role.replace("_", " ").title()
+    if should_send_invite_email:
+        email_svc.send_project_invite(
+            db,
+            target_user,
+            inviter_name=actor_handle,
+            project_name=project.name,
+            project_id=project.id,
+            role_label=role_label,
+            requires_acceptance=(next_status == "pending"),
+        )
+
     record_audit_event(
         db,
         action="project.member.invited" if next_status == "pending" else "project.member.added",
@@ -1965,13 +1993,12 @@ def add_or_update_project_member(
             "role": norm_role,
             "invite_status": next_status,
             "member_email": target_user.email,
+            "email_sent": should_send_invite_email,
         },
     )
     db.commit()
     db.refresh(existing)
 
-    actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
-    role_label = norm_role.replace("_", " ").title()
     notif_svc.create_notification(
         db,
         user_id=target_user.id,
@@ -2043,18 +2070,35 @@ def update_project_member_role(
         member.responded_at = None
         member.added_by_user_id = actor.id
     db.add(member)
+
+    actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
+    role_label = norm_role.replace("_", " ").title()
+    if resend_invite and getattr(member, "invite_status", "accepted") == "pending":
+        email_svc.send_project_invite(
+            db,
+            target_user,
+            inviter_name=actor_handle,
+            project_name=project.name,
+            project_id=project.id,
+            role_label=role_label,
+            requires_acceptance=True,
+        )
+
     record_audit_event(
         db,
         action="project.member.updated",
         actor_user_id=actor.id,
         target_user_id=member_user_id,
-        metadata={"project_id": project.id, "role": norm_role, "invite_status": member.invite_status},
+        metadata={
+            "project_id": project.id,
+            "role": norm_role,
+            "invite_status": member.invite_status,
+            "resend_invite": resend_invite,
+        },
     )
     db.commit()
     db.refresh(member)
 
-    actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
-    role_label = norm_role.replace("_", " ").title()
     notif_svc.create_notification(
         db,
         user_id=target_user.id,

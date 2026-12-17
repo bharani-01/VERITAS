@@ -157,16 +157,33 @@ def clone_project_repo(
 ) -> tuple[str, dict]:
     if not project.github_repo_full_name or project.github_repo_id is None:
         raise CloneError("Project has no linked GitHub repository.")
+    repo_owner = github_svc.resolve_repo_owner_user(db, user, project)
+    is_shared_member = repo_owner.id != user.id
     try:
-        github_svc.verify_owned_repo(db, user, int(project.github_repo_id))
+        github_svc.verify_owned_repo(db, repo_owner, int(project.github_repo_id))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "GitHub authorization failed."
+        if is_shared_member and (
+            "connect github" in detail.lower()
+            or "only repositories owned" in detail.lower()
+            or exc.status_code in {401, 403}
+        ):
+            raise CloneError(
+                "Project owner needs to reconnect GitHub before scanning this shared repository."
+            ) from exc
         raise CloneError(detail) from exc
     conn = db.scalar(
-        select(GitHubConnection).where(GitHubConnection.user_id == user.id, GitHubConnection.revoked_at.is_(None))
+        select(GitHubConnection).where(
+            GitHubConnection.user_id == repo_owner.id,
+            GitHubConnection.revoked_at.is_(None),
+        )
     )
     if not conn:
-        raise CloneError("Connect GitHub before scanning a linked repository.")
+        raise CloneError(
+            "Project owner must connect GitHub before scanning a linked repository."
+            if is_shared_member
+            else "Connect GitHub before scanning a linked repository."
+        )
     token = decrypt_secret(conn.token_encrypted)
     branch = ref or project.github_default_branch or "main"
     url = f"https://x-access-token:{token}@github.com/{project.github_repo_full_name}.git"

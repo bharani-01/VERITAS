@@ -65,6 +65,16 @@ def active_connection(db: Session, user: User) -> GitHubConnection | None:
     return conn
 
 
+def resolve_repo_owner_user(db: Session, actor: User, project: Any) -> User:
+    """Resolve the GitHub credential holder for a linked project (project owner first)."""
+    owner_id = getattr(project, "owner_user_id", None)
+    if owner_id and owner_id != getattr(actor, "id", None):
+        owner = db.get(User, owner_id)
+        if owner is not None:
+            return owner
+    return actor
+
+
 def _try_refresh_token(db: Session, conn: GitHubConnection) -> str | None:
     """Automatically exchange a GitHub App refresh_token for a fresh access_token."""
     if not conn.refresh_token_encrypted:

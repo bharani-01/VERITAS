@@ -1883,7 +1883,7 @@ export function UserProjectDetailPage() {
                               : res.member.display_name || res.member.email;
                             setInviteNotice(
                               res.member.invite_status === "pending"
-                                ? `Invitation sent to ${who}. They were notified to confirm or deny.`
+                                ? `Invitation & email sent to ${who}. They were notified to confirm or deny.`
                                 : `${who} updated on project.`,
                             );
                           } catch (err) {
@@ -1987,7 +1987,7 @@ export function UserProjectDetailPage() {
                             </select>
                           ) : null}
 
-                          {canManageTeam && invStatus === "declined" ? (
+                          {canManageTeam && invStatus !== "accepted" ? (
                             <BuiButton
                               type="button"
                               variant="secondary"
@@ -1997,6 +1997,7 @@ export function UserProjectDetailPage() {
                                 if (!projectId) return;
                                 setMemberActionBusyId(m.user_id);
                                 setInviteError(null);
+                                setInviteNotice(null);
                                 try {
                                   const res = await api<{ member: ProjectMember }>(
                                     `/workspace/projects/${projectId}/members/${m.user_id}`,
@@ -2008,6 +2009,10 @@ export function UserProjectDetailPage() {
                                   setMembers((prev) =>
                                     prev.map((x) => (x.user_id === m.user_id ? res.member : x)),
                                   );
+                                  const who = res.member.username
+                                    ? `@${res.member.username}`
+                                    : res.member.display_name || res.member.email;
+                                  setInviteNotice(`Invitation & email re-sent to ${who}.`);
                                 } catch (err) {
                                   setInviteError((err as Error).message || "Could not resend invite.");
                                 } finally {
@@ -2015,7 +2020,7 @@ export function UserProjectDetailPage() {
                                 }
                               }}
                             >
-                              Re-invite
+                              {invStatus === "declined" ? "Re-invite" : "Resend"}
                             </BuiButton>
                           ) : null}
 
