@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   RiArrowUpDownLine,
   RiCloseLine,
+  RiCrosshair2Line,
   RiFolderShield2Line,
   RiHomeLine,
   RiLogoutBoxRLine,
@@ -32,6 +33,7 @@ type NavEntry = {
   to: string;
   active: boolean;
   icon: typeof RiHomeLine;
+  badge?: string;
 };
 
 function CollapseGlyph({ className }: { className?: string }) {
@@ -64,6 +66,7 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
   const homeActive = pathname === "/user" || pathname === "/user/";
   const projectsActive =
     pathname.startsWith("/user/projects") || pathname.startsWith("/user/scans");
+  const pentestingActive = pathname.startsWith("/user/pentesting");
   const profileActive = pathname.startsWith("/user/profile");
   const settingsActive = pathname.startsWith("/user/settings");
 
@@ -116,6 +119,14 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
   const primaryEntries: NavEntry[] = [
     { key: "home", label: "Overview", to: "/user/", active: homeActive, icon: RiHomeLine },
     { key: "projects", label: "Projects", to: "/user/projects", active: projectsActive, icon: RiFolderShield2Line },
+    {
+      key: "pentesting",
+      label: "Pentesting",
+      to: "/user/pentesting",
+      active: pentestingActive,
+      icon: RiCrosshair2Line,
+      badge: "Soon",
+    },
   ];
 
   const searchableEntries: NavEntry[] = [
@@ -282,6 +293,18 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
                           </span>
                         )}
                       </span>
+                      {!isRail && item.badge && (
+                        <span
+                          className={cx(
+                            "rounded-full px-1.5 py-px text-[10px] font-semibold tracking-wide whitespace-nowrap",
+                            item.active
+                              ? "bg-white/20 text-white"
+                              : "bg-status-blue-background text-status-blue-text",
+                          )}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
                     </Link>
                   );
                 })

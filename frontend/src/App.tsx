@@ -20,6 +20,7 @@ import { UserDashboardPage } from "./user/UserDashboardPage";
 import { UserIntegrationsPage } from "./user/UserIntegrationsPage";
 import { UserInvitePage } from "./user/UserInvitePage";
 import { UserNotificationsPage } from "./user/UserNotificationsPage";
+import { UserPentestingPage } from "./user/UserPentestingPage";
 import { UserProfilePage } from "./user/UserProfilePage";
 import { UserNewProjectPage } from "./user/UserNewProjectPage";
 import { UserProjectDetailPage } from "./user/UserProjectDetailPage";
@@ -80,6 +81,7 @@ export default function App() {
         <Route path="/user/projects/:projectId" element={<UserProjectDetailPage />} />
         <Route path="/user/projects/:projectId/scans/:scanId" element={<UserScanDetailPage />} />
         <Route path="/user/scans" element={<UserScansPage />} />
+        <Route path="/user/pentesting" element={<UserPentestingPage />} />
         <Route path="/user/notifications" element={<UserNotificationsPage />} />
         <Route path="/user/invites/:projectId" element={<UserInvitePage />} />
         <Route path="/user/integrations" element={<UserIntegrationsPage />} />
