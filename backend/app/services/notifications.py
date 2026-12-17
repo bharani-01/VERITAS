@@ -5,13 +5,28 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import PUBLIC_APP_URL
 from app.core.logging import log_action
 from app.core.time import ensure_utc, to_iso_utc, utcnow
-from app.models import AppNotification, Project, ProjectMember, Scan, User
+from app.models.workspace_v2 import RawPayloadBlob
+from app.services.store_common import NotificationView
+from app.services.store_identity import (
+    get_user_by_id,
+    get_user_notification_prefs as _load_user_prefs_v2,
+    list_users as list_users_v2,
+    update_user_notification_rules,
+)
+from app.services.store_projects import (
+    create_notification_row,
+    list_project_members,
+    list_user_notifications_rows,
+    mark_all_notifications_read_v2,
+    transition_notification_state,
+    unread_notification_count,
+)
 from app.services.ws_hub import workspace_broadcaster
 
 logger = logging.getLogger(__name__)
@@ -32,63 +47,54 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, bool] = {
 
 def sanitize_action_url(raw: str | None) -> str | None:
     """Allow only single-leading-slash relative app paths or same-origin URLs."""
-    text = (raw or "").strip()
-    if not text:
+    text_val = (raw or "").strip()
+    if not text_val:
         return None
-    if text.startswith("/") and not text.startswith("//"):
-        return text[:512]
+    if text_val.startswith("/") and not text_val.startswith("//"):
+        return text_val[:512]
     origin = (PUBLIC_APP_URL or "").strip().rstrip("/")
-    if origin and (text == origin or text.startswith(f"{origin}/")):
-        rel = text[len(origin) :] or "/"
+    if origin and (text_val == origin or text_val.startswith(f"{origin}/")):
+        rel = text_val[len(origin) :] or "/"
         if rel.startswith("/") and not rel.startswith("//"):
             return rel[:512]
     return None
 
 
-def get_user_notification_prefs(user: User) -> dict[str, bool]:
-    prefs = dict(DEFAULT_NOTIFICATION_PREFS)
-    raw = getattr(user, "notification_prefs_json", None)
-    if not raw:
-        return prefs
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict):
+def get_user_notification_prefs(db_or_user: Any, user: Any = None) -> dict[str, bool]:
+    """Read 1NF notification preferences, preserving single-arg and (db, user) calls."""
+    if user is None:
+        target = db_or_user
+        cached = getattr(target, "notification_prefs", None)
+        if isinstance(cached, dict) and cached:
+            merged = dict(DEFAULT_NOTIFICATION_PREFS)
             for k in DEFAULT_NOTIFICATION_PREFS:
-                if k in parsed:
-                    prefs[k] = bool(parsed[k])
-    except Exception:
-        return prefs
-    return prefs
+                if k in cached:
+                    merged[k] = bool(cached[k])
+            return merged
+        raw = getattr(target, "notification_prefs_json", None)
+        merged = dict(DEFAULT_NOTIFICATION_PREFS)
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    for k in DEFAULT_NOTIFICATION_PREFS:
+                        if k in parsed:
+                            merged[k] = bool(parsed[k])
+            except Exception:
+                return merged
+        return merged
+    return _load_user_prefs_v2(db_or_user, user.id)
 
 
-def update_user_notification_prefs(db: Session, user: User, updates: dict[str, bool | None]) -> dict[str, bool]:
-    prefs = get_user_notification_prefs(user)
-    for k, val in updates.items():
-        if k in DEFAULT_NOTIFICATION_PREFS and val is not None:
-            prefs[k] = bool(val)
-    user.notification_prefs_json = json.dumps(prefs)
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return prefs
+def update_user_notification_prefs(db: Session, user: Any, updates: dict[str, bool | None]) -> dict[str, bool]:
+    return update_user_notification_rules(db, user.id, updates, actor_user_id=user.id, commit=True)
 
 
 def _unread_count(db: Session, user_id: str) -> int:
-    return (
-        db.scalar(
-            select(func.count())
-            .select_from(AppNotification)
-            .where(
-                AppNotification.user_id == user_id,
-                AppNotification.read_at.is_(None),
-                AppNotification.archived_at.is_(None),
-            )
-        )
-        or 0
-    )
+    return unread_notification_count(db, user_id)
 
 
-def _sender_payload(sender: User | None) -> dict[str, Any] | None:
+def _sender_payload(sender: Any | None) -> dict[str, Any] | None:
     if not sender:
         return None
     return {
@@ -100,9 +106,11 @@ def _sender_payload(sender: User | None) -> dict[str, Any] | None:
     }
 
 
-def public_notification(row: AppNotification, sender: User | None = None) -> dict[str, Any]:
+def public_notification(row: NotificationView | Any, sender: Any | None = None) -> dict[str, Any]:
     meta: dict[str, Any] = {}
-    if getattr(row, "metadata_json", None):
+    if isinstance(getattr(row, "metadata", None), dict):
+        meta = dict(row.metadata)
+    elif getattr(row, "metadata_json", None):
         try:
             loaded = json.loads(row.metadata_json or "{}")
             if isinstance(loaded, dict):
@@ -139,7 +147,7 @@ def create_notification(
     title: str,
     body: str = "",
     priority: str = "normal",
-    sender: User | None = None,
+    sender: Any | None = None,
     sender_user_id: str | None = None,
     project_id: str | None = None,
     scan_id: str | None = None,
@@ -148,147 +156,106 @@ def create_notification(
     metadata: dict[str, Any] | None = None,
     commit: bool = True,
     broadcast: bool = True,
-) -> AppNotification:
+) -> NotificationView:
     cat = category if category in VALID_CATEGORIES else "scan"
     prio = priority if priority in VALID_PRIORITIES else "normal"
-    row = AppNotification(
+    view = create_notification_row(
+        db,
         user_id=user_id,
-        scan_id=scan_id,
-        project_id=project_id,
-        sender_user_id=sender.id if sender else sender_user_id,
         category=cat,
         priority=prio,
         title=title[:256],
         body=body[:4000],
+        scan_id=scan_id,
+        project_id=project_id,
+        sender_user_id=sender.id if sender else sender_user_id,
         action_url=sanitize_action_url(action_url),
         action_label=(action_label or "").strip()[:64] or None,
-        metadata_json=json.dumps(metadata) if metadata else None,
+        metadata=metadata,
+        commit=commit,
     )
-    db.add(row)
-    if commit:
-        db.commit()
-        db.refresh(row)
-    else:
-        db.flush()
-
     if broadcast:
         unread = _unread_count(db, user_id)
         workspace_broadcaster.broadcast_to_users(
             {user_id},
             {
                 "type": "notification_created",
-                "notification": public_notification(row, sender=sender),
+                "notification": public_notification(view, sender=sender),
                 "unread_count": unread,
             },
         )
-    return row
+    return view
+
+
+def _load_users_map(db: Session, user_ids: set[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for uid in user_ids:
+        u = get_user_by_id(db, uid)
+        if u:
+            out[uid] = u
+    return out
 
 
 def list_user_notifications(
     db: Session,
-    user: User,
+    user: Any,
     *,
     category: str | None = None,
     unread_only: bool = False,
     limit: int = 80,
 ) -> dict[str, Any]:
     limit = min(max(limit, 1), 200)
-    base_stmt = select(AppNotification).where(
-        AppNotification.user_id == user.id,
-        AppNotification.archived_at.is_(None),
+    views, unread_total, raw_counts = list_user_notifications_rows(
+        db,
+        user.id,
+        category=None if category == "all" else category,
+        unread_only=unread_only,
+        limit=limit,
     )
-    all_rows = list(db.scalars(base_stmt.order_by(AppNotification.created_at.desc()).limit(250)).all())
-
-    category_counts: dict[str, int] = {k: 0 for k in VALID_CATEGORIES}
-    unread_total = 0
-    for r in all_rows:
-        cat = getattr(r, "category", "scan") or "scan"
-        if cat in category_counts:
-            category_counts[cat] += 1
-        if r.read_at is None:
-            unread_total += 1
-
-    filtered = all_rows
-    if category and category != "all":
-        filtered = [r for r in filtered if (getattr(r, "category", "scan") or "scan") == category]
-    if unread_only:
-        filtered = [r for r in filtered if r.read_at is None]
-    filtered = filtered[:limit]
-
-    sender_ids = {r.sender_user_id for r in filtered if getattr(r, "sender_user_id", None)}
-    senders: dict[str, User] = {}
-    if sender_ids:
-        for s in db.scalars(select(User).where(User.id.in_(sender_ids))).all():
-            senders[s.id] = s
-
+    category_counts: dict[str, int] = {k: int(raw_counts.get(k, 0)) for k in VALID_CATEGORIES}
+    sender_ids = {r.sender_user_id for r in views if r.sender_user_id}
+    senders = _load_users_map(db, sender_ids) if sender_ids else {}
     return {
-        "items": [public_notification(r, senders.get(getattr(r, "sender_user_id", "") or "")) for r in filtered],
+        "items": [public_notification(r, senders.get(r.sender_user_id or "")) for r in views],
         "unread_count": unread_total,
         "category_counts": category_counts,
-        "total": len(all_rows),
+        "total": sum(category_counts.values()),
     }
 
 
-def mark_notification_read(db: Session, user: User, notification_id: str) -> dict[str, Any] | None:
-    row = db.scalar(
-        select(AppNotification).where(
-            AppNotification.id == notification_id,
-            AppNotification.user_id == user.id,
-        )
-    )
-    if not row:
+def mark_notification_read(db: Session, user: Any, notification_id: str) -> dict[str, Any] | None:
+    view = transition_notification_state(db, notification_id, user.id, next_state="read", commit=True)
+    if not view:
         return None
-    if row.read_at is None:
-        row.read_at = utcnow()
-        db.add(row)
-        db.commit()
-        db.refresh(row)
     unread = _unread_count(db, user.id)
     workspace_broadcaster.broadcast_to_users(
         {user.id},
         {"type": "notifications_unread_count", "unread_count": unread},
     )
-    sender = db.get(User, row.sender_user_id) if getattr(row, "sender_user_id", None) else None
-    return public_notification(row, sender=sender)
+    sender = get_user_by_id(db, view.sender_user_id) if view.sender_user_id else None
+    return public_notification(view, sender=sender)
 
 
-def mark_all_notifications_read(db: Session, user: User) -> int:
-    rows = list(
-        db.scalars(
-            select(AppNotification).where(
-                AppNotification.user_id == user.id,
-                AppNotification.read_at.is_(None),
-                AppNotification.archived_at.is_(None),
-            )
-        ).all()
-    )
-    now = utcnow()
-    for r in rows:
-        r.read_at = now
-        db.add(r)
-    if rows:
-        db.commit()
+def mark_all_notifications_read(db: Session, user: Any) -> int:
+    count = mark_all_notifications_read_v2(db, user.id)
     workspace_broadcaster.broadcast_to_users(
         {user.id},
         {"type": "notifications_unread_count", "unread_count": 0},
     )
-    return len(rows)
+    return count
 
 
-def archive_notification(db: Session, user: User, notification_id: str) -> bool:
-    row = db.scalar(
-        select(AppNotification).where(
-            AppNotification.id == notification_id,
-            AppNotification.user_id == user.id,
-        )
-    )
-    if not row:
-        return False
-    row.archived_at = utcnow()
-    if row.read_at is None:
-        row.read_at = row.archived_at
-    db.add(row)
-    db.commit()
+def archive_notification(db: Session, user: Any, notification_id: str) -> bool:
+    row = transition_notification_state(db, notification_id, user.id, next_state="archived", commit=True)
+    if row is None:
+        # Check if notification existed vs wasn't ours; transition returns None if not found OR archived!
+        # Verify whether notification is now archived in DB for this user.
+        check = db.execute(
+            text("SELECT state FROM v_notifications_current WHERE id = :nid AND user_id = :uid"),
+            {"nid": notification_id, "uid": user.id},
+        ).scalar()
+        if check != "archived":
+            return False
     unread = _unread_count(db, user.id)
     workspace_broadcaster.broadcast_to_users(
         {user.id},
@@ -297,30 +264,29 @@ def archive_notification(db: Session, user: User, notification_id: str) -> bool:
     return True
 
 
-def _accepted_project_recipients(db: Session, project: Project, extra_user: User | None = None) -> list[User]:
+def _accepted_project_recipients(db: Session, project: Any, extra_user: Any | None = None) -> list[Any]:
     ids: set[str] = {project.owner_user_id}
     if extra_user:
         ids.add(extra_user.id)
-    for uid in db.scalars(
-        select(ProjectMember.user_id).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.invite_status == "accepted",
-        )
-    ).all():
-        if uid:
-            ids.add(uid)
-    users = list(db.scalars(select(User).where(User.id.in_(ids), User.status == "active")).all())
+    for m in list_project_members(db, project.id):
+        if m.invite_status == "accepted" and m.user_id:
+            ids.add(m.user_id)
+    users = []
+    for uid in ids:
+        u = get_user_by_id(db, uid)
+        if u and u.status == "active":
+            users.append(u)
     return users
 
 
-def notify_scan_started(db: Session, scan: Scan, project: Project, triggered_by: User | None) -> None:
+def notify_scan_started(db: Session, scan: Any, project: Any, triggered_by: Any | None) -> None:
     if not getattr(scan, "notify_in_app", True):
         return
     recipients = _accepted_project_recipients(db, project, triggered_by)
     ref_label = f" ({scan.ref})" if getattr(scan, "ref", None) else ""
     report_url = f"/user/projects/{project.id}/scans/{scan.id}"
     for recipient in recipients:
-        prefs = get_user_notification_prefs(recipient)
+        prefs = get_user_notification_prefs(db, recipient)
         if not prefs.get("notify_on_scan_started", False):
             continue
         create_notification(
@@ -340,9 +306,9 @@ def notify_scan_started(db: Session, scan: Scan, project: Project, triggered_by:
 
 def notify_scan_finished_all(
     db: Session,
-    scan: Scan,
-    project: Project,
-    actor: User | None,
+    scan: Any,
+    project: Any,
+    actor: Any | None,
     summary: dict[str, Any],
 ) -> None:
     count = int(summary.get("findings_count") or 0)
@@ -357,7 +323,7 @@ def notify_scan_finished_all(
 
     if getattr(scan, "notify_in_app", True):
         for recipient in recipients:
-            prefs = get_user_notification_prefs(recipient)
+            prefs = get_user_notification_prefs(db, recipient)
             if status_val == "failed":
                 if prefs.get("notify_on_scan_failed", True):
                     create_notification(
@@ -427,7 +393,7 @@ def notify_scan_finished_all(
 
 def admin_dispatch_notifications(
     db: Session,
-    admin_user: User,
+    admin_user: Any,
     *,
     category: str,
     priority: str,
@@ -448,28 +414,22 @@ def admin_dispatch_notifications(
     clean_url = sanitize_action_url(action_url)
     clean_label = (action_label or "").strip()[:64] or ("Open details" if clean_url else None)
 
+    active_users = list_users_v2(db, status="active")
     if audience == "selected":
-        targets_map: dict[str, User] = {}
-        if user_ids:
-            for u in db.scalars(select(User).where(User.id.in_(user_ids), User.status == "active")).all():
-                targets_map[u.id] = u
-        if emails:
-            norm_emails = [e.strip().lower() for e in emails if (e or "").strip()]
-            if norm_emails:
-                for u in db.scalars(
-                    select(User).where(func.lower(User.email).in_(norm_emails), User.status == "active")
-                ).all():
-                    targets_map[u.id] = u
-        candidates = list(targets_map.values())
+        wanted_ids = set(user_ids or [])
+        wanted_emails = {e.strip().lower() for e in (emails or []) if (e or "").strip()}
+        candidates = [
+            u
+            for u in active_users
+            if (u.id in wanted_ids) or (u.email.lower() in wanted_emails)
+        ]
     else:
-        candidates = list(
-            db.scalars(select(User).where(User.status == "active", User.role != "admin")).all()
-        )
+        candidates = [u for u in active_users if u.role != "admin"]
 
-    recipients: list[User] = []
+    recipients: list[Any] = []
     skipped_opt_out = 0
     for u in candidates:
-        prefs = get_user_notification_prefs(u)
+        prefs = get_user_notification_prefs(db, u)
         if audience == "all":
             if cat == "update" and not prefs.get("receive_admin_updates", True):
                 skipped_opt_out += 1
@@ -483,7 +443,7 @@ def admin_dispatch_notifications(
         recipients.append(u)
 
     batch_id = str(uuid4())
-    delivered_ids: list[str] = []
+    created_views: list[NotificationView] = []
     email_sent = 0
     for recipient in recipients:
         notif = create_notification(
@@ -500,7 +460,7 @@ def admin_dispatch_notifications(
             commit=False,
             broadcast=False,
         )
-        delivered_ids.append(notif.id)
+        created_views.append(notif)
 
         if send_email and recipient.email:
             full_cta = (
@@ -527,19 +487,16 @@ def admin_dispatch_notifications(
 
     db.commit()
 
-    # Broadcast created events after commit so WS readers fetch committed rows immediately.
-    if recipients:
-        all_rows = list(db.scalars(select(AppNotification).where(AppNotification.id.in_(delivered_ids))).all())
-        for r in all_rows:
-            unread = _unread_count(db, r.user_id)
-            workspace_broadcaster.broadcast_to_users(
-                {r.user_id},
-                {
-                    "type": "notification_created",
-                    "notification": public_notification(r, sender=admin_user),
-                    "unread_count": unread,
-                },
-            )
+    for view in created_views:
+        unread = _unread_count(db, view.user_id)
+        workspace_broadcaster.broadcast_to_users(
+            {view.user_id},
+            {
+                "type": "notification_created",
+                "notification": public_notification(view, sender=admin_user),
+                "unread_count": unread,
+            },
+        )
 
     log_action(
         "ADMIN_NOTIFY",
@@ -547,7 +504,7 @@ def admin_dispatch_notifications(
         actor=admin_user.email,
         target=audience,
         status=200,
-        extra={"batch_id": batch_id, "delivered": len(delivered_ids), "skipped_opt_out": skipped_opt_out},
+        extra={"batch_id": batch_id, "delivered": len(created_views), "skipped_opt_out": skipped_opt_out},
     )
 
     return {
@@ -555,7 +512,7 @@ def admin_dispatch_notifications(
         "category": cat,
         "priority": prio,
         "audience": audience,
-        "delivered_count": len(delivered_ids),
+        "delivered_count": len(created_views),
         "skipped_opt_out": skipped_opt_out,
         "email_queued_count": email_sent,
         "created_at": to_iso_utc(utcnow()),
@@ -563,41 +520,43 @@ def admin_dispatch_notifications(
 
 
 def list_admin_notification_history(db: Session, *, limit: int = 40) -> list[dict[str, Any]]:
-    rows = list(
-        db.scalars(
-            select(AppNotification)
-            .where(AppNotification.sender_user_id.isnot(None), AppNotification.category.in_(("update", "promotion", "alert", "message")))
-            .order_by(AppNotification.created_at.desc())
-            .limit(400)
-        ).all()
-    )
+    rows = db.execute(
+        text(
+            "SELECT * FROM v_notifications_current "
+            "WHERE sender_user_id IS NOT NULL "
+            "AND category IN ('update', 'promotion', 'alert', 'message') "
+            "ORDER BY created_at DESC LIMIT 400"
+        )
+    ).mappings().all()
+
     grouped: dict[str, dict[str, Any]] = {}
-    sender_ids = {r.sender_user_id for r in rows if r.sender_user_id}
-    senders = {u.id: u for u in db.scalars(select(User).where(User.id.in_(sender_ids))).all()} if sender_ids else {}
+    sender_ids = {r["sender_user_id"] for r in rows if r["sender_user_id"]}
+    senders = _load_users_map(db, sender_ids) if sender_ids else {}
 
     for r in rows:
         meta: dict[str, Any] = {}
-        try:
-            meta = json.loads(r.metadata_json or "{}") if r.metadata_json else {}
-        except Exception:
-            meta = {}
-        key = str(meta.get("batch_id") or r.id)
+        if r["metadata_blob_sha256"]:
+            blob = db.get(RawPayloadBlob, r["metadata_blob_sha256"])
+            if blob and isinstance(blob.payload_json, dict):
+                meta = blob.payload_json
+        key = str(meta.get("batch_id") or r["id"])
         if key not in grouped:
+            created = ensure_utc(r["created_at"]) if r["created_at"] else None
             grouped[key] = {
                 "batch_id": key,
-                "title": r.title,
-                "body": r.body,
-                "category": r.category,
-                "priority": r.priority,
+                "title": r["title"],
+                "body": r["body"],
+                "category": r["category"],
+                "priority": r["priority"],
                 "audience": meta.get("audience") or "selected",
-                "action_url": r.action_url,
-                "sender": _sender_payload(senders.get(r.sender_user_id or "")),
+                "action_url": r["action_url"],
+                "sender": _sender_payload(senders.get(r["sender_user_id"] or "")),
                 "recipient_count": 0,
                 "read_count": 0,
-                "created_at": to_iso_utc(ensure_utc(r.created_at)) if r.created_at else None,
+                "created_at": to_iso_utc(created) if created else None,
             }
         grouped[key]["recipient_count"] += 1
-        if r.read_at is not None:
+        if r["state"] == "read":
             grouped[key]["read_count"] += 1
 
     return list(grouped.values())[:limit]

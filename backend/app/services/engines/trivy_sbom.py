@@ -16,8 +16,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.models.workspace import ScanSbomArtifact
 from app.services.correlator import CorrelatedFinding
+from app.services.store_scans import create_sbom_version
 
 logger = logging.getLogger("veritas.trivy_sbom")
 
@@ -569,31 +569,18 @@ def generate_and_persist_sbom(
 
     result = analyze_cyclonedx_sbom(sbom_data)
 
-    # Upsert ScanSbomArtifact record for this scan
-    existing = (
-        db.query(ScanSbomArtifact)
-        .filter(ScanSbomArtifact.scan_id == str(scan_id))
-        .first()
+    # Append immutable ScanSbomVersion ledger row for this scan
+    create_sbom_version(
+        db,
+        scan_id=str(scan_id),
+        project_id=str(project_id),
+        spec_version=result.spec_version,
+        component_count=result.component_count,
+        license_summary=result.license_summary,
+        policy_violations_count=result.policy_violations_count,
+        sbom_data=sbom_data,
+        commit=True,
     )
-    if existing is None:
-        artifact = ScanSbomArtifact(
-            scan_id=str(scan_id),
-            project_id=str(project_id),
-            spec_version=result.spec_version,
-            component_count=result.component_count,
-            license_summary_json=json.dumps(result.license_summary),
-            policy_violations_count=result.policy_violations_count,
-            sbom_json=result.sbom_json,
-        )
-        db.add(artifact)
-    else:
-        existing.spec_version = result.spec_version
-        existing.component_count = result.component_count
-        existing.license_summary_json = json.dumps(result.license_summary)
-        existing.policy_violations_count = result.policy_violations_count
-        existing.sbom_json = result.sbom_json
-
-    db.commit()
     return result
 
 

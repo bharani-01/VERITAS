@@ -1026,24 +1026,20 @@ def generate_scan_ai_summary(
     on_event: AiEventCallback | None = None,
 ) -> dict[str, Any]:
     """Generate/refresh and persist AI Executive Summary for an existing completed scan."""
-    from app.models.workspace import Finding, Project, Scan
+    from app.services.store_projects import get_project
+    from app.services.store_scans import append_finding_ai_triage, append_scan_state, get_scan, list_scan_findings
 
-    scan = session.get(Scan, scan_id)
+    scan = get_scan(session, scan_id)
     if not scan:
         raise ValueError("Scan not found")
-    project = session.get(Project, scan.project_id)
+    project = get_project(session, scan.project_id)
     project_name = project.name if project else scan.target
 
-    rows = list(session.scalars(select(Finding).where(Finding.scan_id == scan.id)).all())
+    rows = list_scan_findings(session, scan.id)
 
-    nf_items: list[tuple[NormalizedFinding, Finding]] = []
+    nf_items: list[tuple[NormalizedFinding, Any]] = []
     for row in rows:
-        try:
-            matched = json.loads(row.matched_engines_json or "[]")
-            if not isinstance(matched, list) or not matched:
-                matched = [row.engine]
-        except Exception:
-            matched = [row.engine]
+        matched = list(row.matched_engines or [row.engine])
         nf = NormalizedFinding(
             engine=row.engine,
             title=row.title,
@@ -1061,26 +1057,19 @@ def generate_scan_ai_summary(
                 "finding_id": row.id,
                 "matched_engines": matched,
                 "cve_id": row.cve_id,
-                "is_kev": bool(getattr(row, "is_kev", False)),
-                "epss_score": getattr(row, "epss_score", None),
+                "is_kev": bool(row.is_kev),
+                "epss_score": row.epss_score,
                 "ai_verdict": row.ai_verdict,
                 "ai_rationale": row.ai_rationale,
-                "effective_priority_score": float(
-                    getattr(row, "effective_priority_score", None) or row.risk_score or 0.0
-                ),
+                "effective_priority_score": float(row.effective_priority_score or row.risk_score or 0.0),
             },
         )
         nf_items.append((nf, row))
 
-    try:
-        summary = json.loads(scan.summary_json) if scan.summary_json else {}
-        if not isinstance(summary, dict):
-            summary = {}
-    except Exception:
-        summary = {}
+    summary = dict(scan.summary) if isinstance(scan.summary, dict) else {}
 
     kev_count = sum(1 for _, r in nf_items if getattr(r, "is_kev", False))
-    raw_count = int(getattr(scan, "raw_findings_count", None) or summary.get("raw_findings_count") or len(nf_items))
+    raw_count = int(scan.raw_findings_count or summary.get("raw_findings_count") or len(nf_items))
     dedup_count = int(summary.get("deduplicated_count") or max(0, raw_count - len(nf_items)))
     intel_summary = {
         "headline": (
@@ -1128,22 +1117,21 @@ def generate_scan_ai_summary(
             fid = raw_data.get("finding_id")
             if isinstance(steps, list) and steps and fid in by_id:
                 row = by_id[fid][1]
-                try:
-                    existing_cm = json.loads(row.countermeasures_json or "[]")
-                    if not isinstance(existing_cm, list):
-                        existing_cm = []
-                except Exception:
-                    existing_cm = []
+                existing_cm = list(row.countermeasures or [])
                 filtered = [
                     c for c in existing_cm if isinstance(c, dict) and c.get("title") != "AI recommended fix"
                 ]
                 updated_cm = [{"title": "AI recommended fix", "steps": steps, "severity": row.severity}, *filtered]
-                row.countermeasures_json = json.dumps(updated_cm)
-                session.add(row)
+                append_finding_ai_triage(
+                    session,
+                    row.id,
+                    ai_verdict=row.ai_verdict,
+                    ai_rationale=row.ai_rationale,
+                    countermeasures=updated_cm,
+                    commit=False,
+                )
     else:
         summary.setdefault("ai_report", None)
 
-    scan.summary_json = json.dumps(summary)
-    session.add(scan)
-    session.commit()
+    append_scan_state(session, scan.id, summary=summary, reason="ai_summary_generated", commit=True)
     return report_meta

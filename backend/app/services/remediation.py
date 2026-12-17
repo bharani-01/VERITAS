@@ -8,16 +8,13 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import GROQ_API_KEY, GROQ_MODEL, OPENROUTER_FREE_MODELS, OPENROUTER_REPORT_MODEL, reload_env
 from app.core.logging import log_action
-from app.core.time import utcnow
-from app.models.identity import User
-from app.models.workspace import Finding
 from app.services import github as github_svc
 from app.services.projects import get_owned_scan, public_finding
+from app.services.store_scans import append_finding_remediation_pr, get_finding
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +44,7 @@ def _repo_relative_path(raw_path: str | None) -> str | None:
     return text
 
 
-def _extract_sca_metadata(finding: Finding) -> tuple[str | None, str | None, str | None]:
+def _extract_sca_metadata(finding: Any) -> tuple[str | None, str | None, str | None]:
     raw_data: dict[str, Any] = {}
     if finding.raw_json:
         try:
@@ -74,7 +71,7 @@ def _extract_sca_metadata(finding: Finding) -> tuple[str | None, str | None, str
     )
 
 
-def _build_deterministic_diff(finding: Finding) -> tuple[str, bool]:
+def _build_deterministic_diff(finding: Any) -> tuple[str, bool]:
     """Return `(unified_diff, is_auto_applicable_template)`."""
     file_path = _repo_relative_path(finding.file_path) or "src/app.py"
     pkg, installed_ver, fixed_ver = _extract_sca_metadata(finding)
@@ -280,7 +277,7 @@ def _apply_unified_diff(
 
 
 def _llm_refine_diff(
-    finding: Finding,
+    finding: Any,
     *,
     code_context: str | None,
 ) -> str | None:
@@ -368,11 +365,11 @@ def _context_window_from_file(content: str, line_start: int | None) -> str:
 
 def _resolve_target_repo_file(
     db: Session,
-    user: User,
+    user: Any,
     *,
     full_name: str | None,
     base_branch: str | None,
-    finding: Finding,
+    finding: Any,
 ) -> tuple[str | None, dict[str, Any] | None]:
     rel = _repo_relative_path(finding.file_path)
     if not rel or not full_name:
@@ -399,8 +396,8 @@ def _resolve_target_repo_file(
 
 def _build_plan_core(
     db: Session,
-    user: User,
-    finding: Finding,
+    user: Any,
+    finding: Any,
     scan: Any,
     project: Any,
     *,
@@ -473,14 +470,14 @@ def _build_plan_core(
 
 def generate_finding_fix_plan(
     db: Session,
-    user: User,
+    user: Any,
     finding_id: str,
 ) -> dict[str, Any]:
     """
     Generates a ready-to-apply Git remediation plan (`branch_name`, `commit_message`,
     `unified_diff`, `pr_title`, `pr_body`) for a finding, enforcing project RBAC.
     """
-    finding = db.scalar(select(Finding).where(Finding.id == finding_id))
+    finding = get_finding(db, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
 
@@ -492,7 +489,7 @@ def generate_finding_fix_plan(
 
 def create_finding_fix_pr(
     db: Session,
-    user: User,
+    user: Any,
     finding_id: str,
     *,
     unified_diff: str | None = None,
@@ -503,7 +500,7 @@ def create_finding_fix_pr(
     base_branch: str | None = None,
 ) -> dict[str, Any]:
     """Create a branch, commit remediation changes, and open a real Pull Request on GitHub."""
-    finding = db.scalar(select(Finding).where(Finding.id == finding_id))
+    finding = get_finding(db, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
 
@@ -633,31 +630,34 @@ def create_finding_fix_pr(
         verify_owner_repo_id=project.github_repo_id,
     )
 
-    finding.remediation_pr_url = pr_result["pr_url"]
-    finding.remediation_pr_number = pr_result["pr_number"]
-    finding.remediation_branch = pr_result["branch_name"]
-    finding.remediation_pr_state = pr_result.get("pr_state") or "open"
-    finding.remediation_created_at = utcnow()
-    db.add(finding)
-    db.commit()
-    db.refresh(finding)
+    updated_finding = append_finding_remediation_pr(
+        db,
+        finding.id,
+        pr_url=pr_result["pr_url"],
+        pr_number=pr_result["pr_number"],
+        branch_name=pr_result["branch_name"],
+        pr_state=pr_result.get("pr_state") or "open",
+        actor_user_id=user.id,
+        commit=True,
+    )
+    assert updated_finding is not None
 
     log_action(
         "REMEDIATION",
         "pr_created",
         actor=user.email,
         target=project.github_repo_full_name,
-        status=finding.remediation_pr_state or "open",
+        status=updated_finding.remediation_pr_state or "open",
         extra={
-            "finding_id": finding.id,
-            "pr_number": finding.remediation_pr_number,
-            "branch": finding.remediation_branch,
+            "finding_id": updated_finding.id,
+            "pr_number": updated_finding.remediation_pr_number,
+            "branch": updated_finding.remediation_branch,
             "patch_mode": patch_mode,
         },
     )
 
     return {
-        "finding_id": finding.id,
+        "finding_id": updated_finding.id,
         "scan_id": scan.id,
         "project_id": project.id,
         "pr_url": pr_result["pr_url"],
@@ -672,5 +672,5 @@ def create_finding_fix_pr(
         "pr_title": plan["pr_title"],
         "pr_body": final_body,
         "unified_diff": plan["unified_diff"],
-        "finding": public_finding(finding),
+        "finding": public_finding(updated_finding),
     }

@@ -12,16 +12,18 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from app.models.workspace import CveIntelCache
+from app.core.time import ensure_utc
 from app.services.correlator import (
     CorrelatedFinding,
     extract_primary_cve,
     normalize_severity,
     to_correlated_finding,
 )
+from app.services.store_common import CveIntelView
+from app.services.store_scans import get_cve_intel, list_all_cve_intel, upsert_cve_intel
 
 logger = logging.getLogger("veritas.threat_intel")
 
@@ -100,8 +102,8 @@ def compute_effective_priority_score(
 
 def sync_cisa_kev_feed(db: Session, timeout: float = 15.0) -> int:
     """
-    Fetches the public CISA Known Exploited Vulnerabilities JSON catalog and upserts
-    entries into `CveIntelCache`. Fail-open: returns 0 on network or parse failure.
+    Fetches the public CISA Known Exploited Vulnerabilities JSON catalog and appends
+    updated entries into immutable `cve_intel_versions`. Fail-open: returns 0 on error.
     """
     try:
         raw_bytes = _http_get_bytes(CISA_KEV_FEED_URL, timeout=timeout)
@@ -113,10 +115,7 @@ def sync_cisa_kev_feed(db: Session, timeout: float = 15.0) -> int:
         logger.warning("CISA KEV feed sync skipped/failed (fail-open): %s", exc)
         return 0
 
-    now = _utcnow()
-    existing_map: dict[str, CveIntelCache] = {
-        row.cve_id: row for row in db.query(CveIntelCache).all()
-    }
+    existing_map: dict[str, CveIntelView] = list_all_cve_intel(db)
 
     upserted = 0
     for item in vulnerabilities:
@@ -126,19 +125,38 @@ def sync_cisa_kev_feed(db: Session, timeout: float = 15.0) -> int:
         if not cve_id.startswith("CVE-"):
             continue
 
-        row = existing_map.get(cve_id)
-        if row is None:
-            row = CveIntelCache(cve_id=cve_id)
-            db.add(row)
-            existing_map[cve_id] = row
+        vendor = str(item.get("vendorProject") or "")[:255] or None
+        product = str(item.get("product") or "")[:255] or None
+        date_added = str(item.get("dateAdded") or "")[:32] or None
+        due_date = str(item.get("dueDate") or "")[:32] or None
+        ransomware = str(item.get("knownRansomwareCampaignUse") or "")[:64] or None
 
-        row.is_kev = True
-        row.kev_vendor = str(item.get("vendorProject") or "")[:255] or None
-        row.kev_product = str(item.get("product") or "")[:255] or None
-        row.kev_date_added = str(item.get("dateAdded") or "")[:32] or None
-        row.kev_due_date = str(item.get("dueDate") or "")[:32] or None
-        row.kev_ransomware_use = str(item.get("knownRansomwareCampaignUse") or "")[:64] or None
-        row.updated_at = now
+        existing = existing_map.get(cve_id)
+        if (
+            existing
+            and existing.is_kev
+            and existing.kev_vendor == vendor
+            and existing.kev_product == product
+            and existing.kev_date_added == date_added
+            and existing.kev_due_date == due_date
+            and existing.kev_ransomware_use == ransomware
+        ):
+            upserted += 1
+            continue
+
+        updated_view = upsert_cve_intel(
+            db,
+            cve_id=cve_id,
+            is_kev=True,
+            kev_vendor=vendor,
+            kev_product=product,
+            kev_date_added=date_added,
+            kev_due_date=due_date,
+            kev_ransomware_use=ransomware,
+            existing=existing,
+            commit=False,
+        )
+        existing_map[cve_id] = updated_view
         upserted += 1
 
     try:
@@ -157,8 +175,8 @@ def sync_epss_batch(
     timeout: float = 5.0,
 ) -> int:
     """
-    Queries the FIRST EPSS REST API in batches of up to 100 CVEs and upserts
-    `epss_score` and `epss_percentile` into `CveIntelCache`. Fail-open on any error.
+    Queries the FIRST EPSS REST API in batches of up to 100 CVEs and appends
+    `epss_score` and `epss_percentile` into immutable `cve_intel_versions`. Fail-open on error.
     """
     normalized_cves = sorted(
         {cve.strip().upper() for cve in cve_ids if cve and cve.strip().upper().startswith("CVE-")}
@@ -166,9 +184,9 @@ def sync_epss_batch(
     if not normalized_cves:
         return 0
 
-    now = _utcnow()
     updated_count = 0
     batch_size = 100
+    all_existing = list_all_cve_intel(db)
 
     for idx in range(0, len(normalized_cves), batch_size):
         chunk = normalized_cves[idx : idx + batch_size]
@@ -185,11 +203,6 @@ def sync_epss_batch(
             logger.warning("FIRST EPSS batch query failed for %d CVEs (fail-open): %s", len(chunk), exc)
             continue
 
-        existing_rows = {
-            row.cve_id: row
-            for row in db.query(CveIntelCache).filter(CveIntelCache.cve_id.in_(chunk)).all()
-        }
-
         for entry in data_rows:
             if not isinstance(entry, dict):
                 continue
@@ -203,15 +216,17 @@ def sync_epss_batch(
             except (TypeError, ValueError):
                 continue
 
-            row = existing_rows.get(cve_id)
-            if row is None:
-                row = CveIntelCache(cve_id=cve_id, is_kev=False)
-                db.add(row)
-                existing_rows[cve_id] = row
-
-            row.epss_score = epss_val
-            row.epss_percentile = pct_val
-            row.updated_at = now
+            existing = all_existing.get(cve_id)
+            view = upsert_cve_intel(
+                db,
+                cve_id=cve_id,
+                is_kev=bool(existing.is_kev) if existing else False,
+                epss_score=epss_val,
+                epss_percentile=pct_val,
+                existing=existing,
+                commit=False,
+            )
+            all_existing[cve_id] = view
             updated_count += 1
 
     try:
@@ -227,16 +242,14 @@ def sync_epss_batch(
 def sync_epss_bulk_csv_for_cached_cves(db: Session, timeout: float = 15.0) -> int:
     """
     Streams `epss_scores-current.csv.gz` and updates EPSS scores for all CVEs currently
-    present in `CveIntelCache` (such as KEV entries) without loading 250k rows into memory.
-    Falls back to `sync_epss_batch` if the gzip stream is unreachable.
+    present in `v_cve_intel_current`. Falls back to `sync_epss_batch` if unreachable.
     """
-    cached_cves = {row.cve_id: row for row in db.query(CveIntelCache).all()}
+    cached_cves = list_all_cve_intel(db)
     if not cached_cves:
         return 0
 
     try:
         raw_gz = _http_get_bytes(FIRST_EPSS_BULK_CSV_GZ_URL, timeout=timeout)
-        now = _utcnow()
         updated = 0
         with gzip.GzipFile(fileobj=io.BytesIO(raw_gz), mode="rb") as gz_file:
             text_stream = io.TextIOWrapper(gz_file, encoding="utf-8", errors="replace")
@@ -250,13 +263,21 @@ def sync_epss_bulk_csv_for_cached_cves(db: Session, timeout: float = 15.0) -> in
                 if len(parts) < 3:
                     continue
                 cve_id = parts[0].strip().upper()
-                row = cached_cves.get(cve_id)
-                if row is None:
+                existing = cached_cves.get(cve_id)
+                if existing is None:
                     continue
                 try:
-                    row.epss_score = float(parts[1])
-                    row.epss_percentile = float(parts[2])
-                    row.updated_at = now
+                    epss_val = float(parts[1])
+                    pct_val = float(parts[2])
+                    cached_cves[cve_id] = upsert_cve_intel(
+                        db,
+                        cve_id=cve_id,
+                        is_kev=existing.is_kev,
+                        epss_score=epss_val,
+                        epss_percentile=pct_val,
+                        existing=existing,
+                        commit=False,
+                    )
                     updated += 1
                 except ValueError:
                     continue
@@ -275,7 +296,7 @@ def sync_threat_intel_feeds(
     timeout: float = 15.0,
 ) -> dict[str, Any]:
     """
-    Synchronizes CISA KEV and FIRST EPSS feeds into `CveIntelCache`.
+    Synchronizes CISA KEV and FIRST EPSS feeds into `cve_intel_versions`.
     Never raises unhandled exceptions (strictly fail-open).
     """
     kev_synced = sync_cisa_kev_feed(db, timeout=timeout)
@@ -286,14 +307,11 @@ def sync_threat_intel_feeds(
     elif include_bulk_epss:
         epss_synced += sync_epss_bulk_csv_for_cached_cves(db, timeout=15.0)
     else:
-        # Refresh EPSS for KEV CVEs missing EPSS scores
         missing_epss_cves = [
             row.cve_id
-            for row in db.query(CveIntelCache)
-            .filter(CveIntelCache.is_kev.is_(True), CveIntelCache.epss_score.is_(None))
-            .limit(300)
-            .all()
-        ]
+            for row in list_all_cve_intel(db).values()
+            if row.is_kev and row.epss_score is None
+        ][:300]
         if missing_epss_cves:
             epss_synced += sync_epss_batch(db, missing_epss_cves, timeout=5.0)
 
@@ -304,20 +322,37 @@ def sync_threat_intel_feeds(
 
 
 def get_threat_intel_status(db: Session) -> dict[str, Any]:
-    total_cached = db.query(func.count(CveIntelCache.cve_id)).scalar() or 0
-    total_kev = (
-        db.query(func.count(CveIntelCache.cve_id))
-        .filter(CveIntelCache.is_kev.is_(True))
-        .scalar()
-        or 0
-    )
-    last_updated: datetime | None = db.query(func.max(CveIntelCache.updated_at)).scalar()
-    last_synced_iso = _ensure_aware_utc(last_updated).isoformat() if last_updated else None
+    row = db.execute(
+        text(
+            "SELECT COUNT(*) AS total_cached, "
+            "COALESCE(SUM(CASE WHEN is_kev THEN 1 ELSE 0 END), 0) AS total_kev, "
+            "MAX(recorded_at) AS last_upd "
+            "FROM v_cve_intel_current"
+        )
+    ).mappings().first()
+    total_cached = int(row["total_cached"] or 0) if row else 0
+    total_kev = int(row["total_kev"] or 0) if row else 0
+    raw_last = row["last_upd"] if row else None
+    last_dt: datetime | None = None
+    if isinstance(raw_last, datetime):
+        last_dt = _ensure_aware_utc(raw_last)
+    elif isinstance(raw_last, str) and raw_last:
+        try:
+            last_dt = _ensure_aware_utc(datetime.fromisoformat(raw_last.replace("Z", "+00:00")))
+        except ValueError:
+            last_dt = None
     return {
-        "total_cached_cves": int(total_cached),
-        "total_kev_cves": int(total_kev),
-        "last_synced_at": last_synced_iso,
+        "total_cached_cves": total_cached,
+        "total_kev_cves": total_kev,
+        "last_synced_at": last_dt.isoformat() if last_dt else None,
     }
+
+
+def _load_cves_map(db: Session, cve_list: list[str]) -> dict[str, CveIntelView]:
+    if not cve_list:
+        return {}
+    all_intel = list_all_cve_intel(db)
+    return {c: all_intel[c] for c in cve_list if c in all_intel}
 
 
 def enrich_findings_with_intel(
@@ -342,12 +377,16 @@ def enrich_findings_with_intel(
     now = _utcnow()
     stale_cutoff = now - timedelta(hours=24)
 
-    # 1. If the local cache has never synced KEV or is older than 24h, attempt a background KEV sync
-    latest_sync = _ensure_aware_utc(db.query(func.max(CveIntelCache.updated_at)).scalar())
+    status_info = get_threat_intel_status(db)
+    latest_sync = None
+    if status_info.get("last_synced_at"):
+        try:
+            latest_sync = _ensure_aware_utc(datetime.fromisoformat(status_info["last_synced_at"]))
+        except ValueError:
+            latest_sync = None
     if auto_fetch_missing_epss and (latest_sync is None or latest_sync < stale_cutoff):
         sync_cisa_kev_feed(db, timeout=10.0)
 
-    # 2. Collect all distinct CVE IDs across the scan findings
     distinct_cves: set[str] = set()
     for f in findings:
         cve = f.get("cve_id") or extract_primary_cve(f)
@@ -356,36 +395,21 @@ def enrich_findings_with_intel(
             f["cve_id"] = norm_cve
             distinct_cves.add(norm_cve)
 
-    # 3. Query local CveIntelCache
-    cache_map: dict[str, CveIntelCache] = {}
-    if distinct_cves:
-        rows = (
-            db.query(CveIntelCache)
-            .filter(CveIntelCache.cve_id.in_(sorted(distinct_cves)))
-            .all()
-        )
-        cache_map = {row.cve_id: row for row in rows}
-
-        # 4. Identify missing or stale (>24h) EPSS entries and perform one batched lookup
-        if auto_fetch_missing_epss:
-            missing_or_stale = [
-                cve
-                for cve in sorted(distinct_cves)
-                if cve not in cache_map
-                or cache_map[cve].epss_score is None
-                or (
-                    _ensure_aware_utc(cache_map[cve].updated_at) is not None
-                    and _ensure_aware_utc(cache_map[cve].updated_at) < stale_cutoff
-                )
-            ]
-            if missing_or_stale:
-                sync_epss_batch(db, missing_or_stale, timeout=5.0)
-                rows = (
-                    db.query(CveIntelCache)
-                    .filter(CveIntelCache.cve_id.in_(sorted(distinct_cves)))
-                    .all()
-                )
-                cache_map = {row.cve_id: row for row in rows}
+    cache_map: dict[str, CveIntelView] = _load_cves_map(db, sorted(distinct_cves))
+    if distinct_cves and auto_fetch_missing_epss:
+        missing_or_stale = [
+            cve
+            for cve in sorted(distinct_cves)
+            if cve not in cache_map
+            or cache_map[cve].epss_score is None
+            or (
+                _ensure_aware_utc(cache_map[cve].updated_at) is not None
+                and _ensure_aware_utc(cache_map[cve].updated_at) < stale_cutoff
+            )
+        ]
+        if missing_or_stale:
+            sync_epss_batch(db, missing_or_stale, timeout=5.0)
+            cache_map = _load_cves_map(db, sorted(distinct_cves))
 
     # 5. Attach threat intel fields & calculate effective_priority_score
     for f in findings:

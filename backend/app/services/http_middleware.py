@@ -26,6 +26,7 @@ _AUDIT_EXCLUDE_PATHS = (
     "/admin/http-requests",
     "/admin/security-overview",
     "/admin/security-analyze",
+    "/admin/state-history",
     "/health",
 )
 

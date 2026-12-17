@@ -5,14 +5,14 @@ import hmac
 import json
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_secret
 from app.core.database import db_session
 from app.core.logging import log_action
-from app.models import Project
 from app.services import projects as project_svc
+from app.services.store_common import ProjectView
+from app.services.store_projects import find_projects_for_webhook_repo
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -58,18 +58,11 @@ async def github_webhook(
         return {"ok": True, "skipped": "no_repo"}
 
     # Match candidate projects that have this repo + auto-scan; verify signature against each secret.
-    candidates = list(
-        db.scalars(
-            select(Project).where(
-                Project.github_repo_id == int(repo_id),
-                Project.auto_scan_on_push.is_(True),
-            )
-        )
-    )
+    candidates = find_projects_for_webhook_repo(db, int(repo_id))
     if not candidates:
         return {"ok": True, "skipped": "no_project"}
 
-    matched: Project | None = None
+    matched: ProjectView | None = None
     for project in candidates:
         enc = getattr(project, "github_webhook_secret", None)
         if not enc:

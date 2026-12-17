@@ -19,7 +19,6 @@ os.environ["TOKEN_ENCRYPTION_SECRET"] = "test-secret-for-phase6c-suite"
 from app.core import database as db  # noqa: E402
 from app.core.time import utcnow  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Finding, Project, Scan, User  # noqa: E402
 from app.services.auth import bootstrap_admin_account, ensure_schema, hash_password  # noqa: E402
 from app.services.engines.dast_probe import (  # noqa: E402
     DastTargetBlockedError,
@@ -27,11 +26,15 @@ from app.services.engines.dast_probe import (  # noqa: E402
     validate_dast_target_url,
 )
 from app.services.http_traffic import refresh_blocked_ip_cache  # noqa: E402
+from app.services.store_identity import create_user, upsert_github_connection  # noqa: E402
+from app.services.store_projects import create_project, upsert_project_membership  # noqa: E402
+from app.services.store_scans import create_finding_occurrence, create_scan  # noqa: E402
 
 
 def _make_active_user(email: str, password: str = "UserPass!123456") -> str:
     with db.SessionLocal() as session:
-        user = User(
+        user = create_user(
+            session,
             email=email,
             password_hash=hash_password(password),
             role="user",
@@ -39,8 +42,6 @@ def _make_active_user(email: str, password: str = "UserPass!123456") -> str:
             email_verified_at=utcnow(),
             approved_at=utcnow(),
         )
-        session.add(user)
-        session.commit()
         return user.id
 
 
@@ -163,22 +164,18 @@ def test_finding_fix_plan_generation_and_authz(client: TestClient):
     _make_active_user("fix_stranger@example.com")
 
     with db.SessionLocal() as session:
-        proj = Project(owner_user_id=owner_id, name="Remediation PR App")
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
+        proj = create_project(session, owner_user_id=owner_id, name="Remediation PR App")
 
-        scan = Scan(
+        scan = create_scan(
+            session,
             project_id=proj.id,
             created_by_user_id=owner_id,
             target="https://github.com/example/remediation-app",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
 
-        finding = Finding(
+        finding = create_finding_occurrence(
+            session,
             scan_id=scan.id,
             engine="osv",
             rule_id="CVE-2026-102268",
@@ -193,10 +190,9 @@ def test_finding_fix_plan_generation_and_authz(client: TestClient):
             is_kev=True,
             epss_score=0.72,
             effective_priority_score=10.0,
-            raw_json='{"package_name": "requests", "installed_version": "2.31.0", "fixed_version": "2.32.2"}',
+            raw_payload={"package_name": "requests", "installed_version": "2.31.0", "fixed_version": "2.32.2"},
+            commit=True,
         )
-        session.add(finding)
-        session.commit()
         finding_id = finding.id
 
     _login(client, "fix_owner@example.com")
@@ -250,47 +246,51 @@ def test_finding_fix_pr_creation_persistence_and_rbac(client: TestClient, monkey
     import base64
     import json
     from app.core.crypto import encrypt_secret
-    from app.models import GitHubConnection, ProjectMember
 
     owner_id = _make_active_user("pr_owner@example.com")
     auditor_id = _make_active_user("pr_auditor@example.com")
 
     with db.SessionLocal() as session:
-        session.add(
-            GitHubConnection(
-                user_id=owner_id,
-                github_user_id=9001,
-                github_login="sec-owner",
-                token_encrypted=encrypt_secret("gho_dummy_token_for_mock_pr"),
-                scopes="read:user repo",
-            )
+        upsert_github_connection(
+            session,
+            owner_id,
+            github_user_id=9001,
+            github_login="sec-owner",
+            token_encrypted=encrypt_secret("gho_dummy_token_for_mock_pr"),
+            scopes="read:user repo",
+            commit=False,
         )
-        proj = Project(
+        proj = create_project(
+            session,
             owner_user_id=owner_id,
             name="PR Live Repo",
             github_repo_id=5555,
             github_repo_full_name="sec-owner/pr-live-repo",
             github_default_branch="main",
         )
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
         project_id = proj.id
 
-        session.add(ProjectMember(project_id=project_id, user_id=auditor_id, role="auditor"))
-        scan = Scan(
+        upsert_project_membership(
+            session,
+            project_id=project_id,
+            user_id=auditor_id,
+            actor_user_id=owner_id,
+            role="auditor",
+            invite_status="accepted",
+            commit=False,
+        )
+        scan = create_scan(
+            session,
             project_id=project_id,
             created_by_user_id=owner_id,
             target="sec-owner/pr-live-repo",
             ref="main",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
         scan_id = scan.id
 
-        sca_finding = Finding(
+        sca_finding = create_finding_occurrence(
+            session,
             scan_id=scan_id,
             engine="osv",
             rule_id="CVE-2026-102268",
@@ -301,9 +301,11 @@ def test_finding_fix_pr_creation_persistence_and_rbac(client: TestClient, monkey
             file_path="requirements.txt",
             line_start=2,
             cve_id="CVE-2026-102268",
-            raw_json='{"package_name": "requests", "installed_version": "2.31.0", "fixed_version": "2.32.2"}',
+            raw_payload={"package_name": "requests", "installed_version": "2.31.0", "fixed_version": "2.32.2"},
+            commit=False,
         )
-        dast_finding = Finding(
+        dast_finding = create_finding_occurrence(
+            session,
             scan_id=scan_id,
             engine="veritas_dast",
             rule_id="dast.headers.csp",
@@ -311,8 +313,8 @@ def test_finding_fix_pr_creation_persistence_and_rbac(client: TestClient, monkey
             severity="medium",
             title="Missing Content-Security-Policy header",
             file_path="https://app.example.test",
+            commit=False,
         )
-        session.add_all([sca_finding, dast_finding])
         session.commit()
         sca_id = sca_finding.id
         dast_id = dast_finding.id

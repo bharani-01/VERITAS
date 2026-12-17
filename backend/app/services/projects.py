@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import case, desc, func, or_, select
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy import column, func, select, table, text
+from sqlalchemy.orm import Session
 
 from app.core.config import (
     APP_ENV,
@@ -17,30 +17,54 @@ from app.core.config import (
     SCAN_RATE_LIMIT,
     SCAN_RATE_WINDOW_SECONDS,
 )
-from app.core.crypto import decrypt_secret, encrypt_secret
+from app.core.crypto import encrypt_secret
 from app.core.rate_limit import rate_limiter
 from app.core.time import ensure_utc, to_iso_utc, utcnow
-from app.models import (
-    AppNotification,
-    Finding,
-    FindingSuppression,
-    Project,
-    ProjectMember,
-    Scan,
-    ScanSbomArtifact,
-    User,
-)
 from app.services import email as email_svc
 from app.services import github as github_svc
 from app.services import notifications as notif_svc
 from app.services.audit import record_audit_event
-from app.services.compliance import compute_finding_sla
 from app.services.engines import ALL_ENGINES, DEFAULT_ENGINES
 from app.services.engines.dast_probe import DastTargetBlockedError, validate_dast_target_url
 from app.services.engines.normalize import finding_fingerprint, public_repo_path
 from app.services.engines.trivy_sbom import analyze_cyclonedx_sbom
 from app.services.scan_clone import CloneError, validate_git_ref
 from app.services.scan_runner import enqueue_scan, estimate_eta_seconds, run_scan_job
+from app.services.store_common import FindingView, MemberView, ProjectView, SbomView, ScanView, SuppressionView
+from app.services.store_identity import (
+    get_user_by_email,
+    get_user_by_id,
+    get_user_by_username,
+    list_users as list_users_v2,
+)
+from app.services.store_projects import (
+    append_project_config,
+    append_project_repo_link,
+    create_project as create_project_v2,
+    get_project,
+    get_project_member,
+    list_project_members as list_project_members_v2,
+    list_projects as list_projects_v2,
+    list_user_accepted_project_ids,
+    list_user_pending_memberships,
+    upsert_project_membership,
+)
+from app.services.store_scans import (
+    append_finding_workflow,
+    append_scan_share,
+    append_scan_state,
+    create_scan as create_scan_v2,
+    get_finding,
+    get_latest_sbom,
+    get_scan,
+    get_scan_by_share_token,
+    get_suppression,
+    list_scan_findings,
+    list_scans as list_scans_v2,
+    list_suppressions,
+    upsert_scan_progress,
+    upsert_suppression,
+)
 from app.services.ws_hub import workspace_broadcaster
 
 FINDING_STATUSES = {"open", "triage", "fixed", "false_positive"}
@@ -49,6 +73,16 @@ VALID_MEMBER_ROLES = {"security_lead", "developer", "auditor"}
 _SEVERITY_KEYS = ("critical", "high", "medium", "low", "info")
 logger = logging.getLogger(__name__)
 
+
+def _parse_ts(val: datetime | str | None) -> datetime | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return ensure_utc(val)
+    try:
+        return ensure_utc(datetime.fromisoformat(str(val).replace("Z", "+00:00")))
+    except ValueError:
+        return None
 
 
 def _empty_severity() -> dict[str, int]:
@@ -69,18 +103,16 @@ def _normalize_severity_counts(raw: dict | None) -> dict[str, int]:
     return out
 
 
-def _accessible_project_filter(db: Session, user: User):
-    accepted_ids = list(
-        db.scalars(
-            select(ProjectMember.project_id).where(
-                ProjectMember.user_id == user.id,
-                ProjectMember.invite_status == "accepted",
-            )
-        ).all()
-    )
-    if accepted_ids:
-        return (Project.owner_user_id == user.id) | (Project.id.in_(accepted_ids))
-    return Project.owner_user_id == user.id
+def _accessible_project_ids(db: Session, user: Any) -> list[str]:
+    owned_ids = [p.id for p in list_projects_v2(db, owner_user_id=user.id)]
+    member_ids = list_user_accepted_project_ids(db, user.id)
+    seen = set(owned_ids)
+    out = list(owned_ids)
+    for pid in member_ids:
+        if pid not in seen:
+            seen.add(pid)
+            out.append(pid)
+    return out
 
 
 def _normalize_branches(raw: list[str] | None, *, fallback: str | None = None) -> list[str]:
@@ -96,7 +128,10 @@ def _normalize_branches(raw: list[str] | None, *, fallback: str | None = None) -
     return out[:25]
 
 
-def project_monitored_branches(project: Project) -> list[str]:
+def project_monitored_branches(project: ProjectView | Any) -> list[str]:
+    cached = getattr(project, "monitored_branches", None)
+    if isinstance(cached, list) and cached:
+        return _normalize_branches(cached)
     raw = getattr(project, "monitored_branches_json", None)
     if raw:
         try:
@@ -107,68 +142,83 @@ def project_monitored_branches(project: Project) -> list[str]:
                     return branches
         except Exception as exc:
             logger.debug("Failed parsing monitored branches JSON: %s", exc)
-    fallback = getattr(project, "auto_scan_branch", None) or project.github_default_branch
+    fallback = getattr(project, "auto_scan_branch", None) or getattr(project, "github_default_branch", None)
     return _normalize_branches([fallback] if fallback else None)
 
 
-def _dashboard_charts(db: Session, user: User) -> dict:
+def _dashboard_charts(db: Session, user: Any) -> dict:
     """Compare previous scan runs + open-finding distributions for the user dashboard."""
-    owned = _accessible_project_filter(db, user)
+    proj_ids = _accessible_project_ids(db, user)
+    if not proj_ids:
+        return {
+            "runs": [],
+            "open_by_severity": _empty_severity(),
+            "open_by_severity_by_project": {},
+            "open_by_family": {},
+            "open_by_engine": {},
+            "scan_outcomes": {"completed": 0, "failed": 0, "cancelled": 0, "running": 0, "queued": 0},
+        }
 
-    # Look back over recent finished scans; prefer ones that still have finding rows.
-    # (Newest commits can be clean redeploys while open findings live on older scans.)
-    candidates = db.execute(
-        select(Scan, Project.name, func.count(Finding.id))
-        .join(Project, Scan.project_id == Project.id)
-        .outerjoin(Finding, Finding.scan_id == Scan.id)
-        .where(owned, Scan.status.in_(("completed", "failed")))
-        .group_by(Scan.id, Project.name)
-        .order_by(Scan.created_at.desc())
-        .limit(120)
-    ).all()
-    with_findings = [(scan, name) for scan, name, count in candidates if int(count or 0) > 0][:30]
-    if len(with_findings) >= 2:
-        run_rows = list(reversed(with_findings))
-    else:
-        run_rows = list(reversed([(scan, name) for scan, name, _ in candidates[:30]]))
-    run_ids = [scan.id for scan, _ in run_rows]
+    proj_map = {p.id: p.name for p in list_projects_v2(db, ids=proj_ids)}
+    recent_scans = list_scans_v2(db, project_ids=proj_ids, limit=120)
+    finished = [s for s in recent_scans if s.status in ("completed", "failed")]
+    scan_ids = [s.id for s in finished]
 
-    # Prefer live Finding rows — older summaries often omit by_severity / findings_count.
+    v_find = table(
+        "v_findings_current",
+        column("scan_id"),
+        column("severity"),
+        column("vuln_family"),
+        column("engine"),
+        column("status"),
+    )
+    v_scans = table("v_scans_current", column("id"), column("project_id"), column("status"))
+
+    counts_per_scan: dict[str, int] = {}
+    if scan_ids:
+        for sid, cnt in db.execute(
+            select(column("scan_id"), func.count())
+            .select_from(v_find)
+            .where(column("scan_id").in_(scan_ids))
+            .group_by(column("scan_id"))
+        ).all():
+            counts_per_scan[str(sid)] = int(cnt or 0)
+
+    with_findings = [s for s in finished if counts_per_scan.get(s.id, 0) > 0][:30]
+    run_scans = list(reversed(with_findings if len(with_findings) >= 2 else finished[:30]))
+    run_ids = [s.id for s in run_scans]
+
     sev_by_scan: dict[str, dict[str, int]] = {sid: _empty_severity() for sid in run_ids}
     total_by_scan: dict[str, int] = {sid: 0 for sid in run_ids}
     family_by_scan: dict[str, dict[str, int]] = {sid: {} for sid in run_ids}
+
     if run_ids:
-        for scan_id, severity, count in db.execute(
-            select(Finding.scan_id, Finding.severity, func.count())
-            .where(Finding.scan_id.in_(run_ids))
-            .group_by(Finding.scan_id, Finding.severity)
+        for sid, severity, count in db.execute(
+            select(column("scan_id"), column("severity"), func.count())
+            .select_from(v_find)
+            .where(column("scan_id").in_(run_ids))
+            .group_by(column("scan_id"), column("severity"))
         ).all():
-            sid = str(scan_id)
+            s_id = str(sid)
             key = str(severity or "info").lower()
             n = int(count)
-            if sid in sev_by_scan and key in sev_by_scan[sid]:
-                sev_by_scan[sid][key] = n
-            if sid in total_by_scan:
-                total_by_scan[sid] += n
-        for scan_id, family, count in db.execute(
-            select(Finding.scan_id, Finding.vuln_family, func.count())
-            .where(Finding.scan_id.in_(run_ids))
-            .group_by(Finding.scan_id, Finding.vuln_family)
+            if s_id in sev_by_scan and key in sev_by_scan[s_id]:
+                sev_by_scan[s_id][key] = n
+            if s_id in total_by_scan:
+                total_by_scan[s_id] += n
+        for sid, family, count in db.execute(
+            select(column("scan_id"), column("vuln_family"), func.count())
+            .select_from(v_find)
+            .where(column("scan_id").in_(run_ids))
+            .group_by(column("scan_id"), column("vuln_family"))
         ).all():
-            sid = str(scan_id)
-            if sid in family_by_scan:
-                family_by_scan[sid][str(family or "other")] = int(count)
+            s_id = str(sid)
+            if s_id in family_by_scan:
+                family_by_scan[s_id][str(family or "other")] = int(count)
 
     runs: list[dict] = []
-    for scan, project_name in run_rows:
-        summary: dict = {}
-        if scan.summary_json:
-            try:
-                parsed = json.loads(scan.summary_json)
-                if isinstance(parsed, dict):
-                    summary = parsed
-            except json.JSONDecodeError:
-                summary = {}
+    for scan in run_scans:
+        summary = dict(scan.summary) if isinstance(scan.summary, dict) else {}
         by_sev = sev_by_scan.get(scan.id) or _empty_severity()
         if not sum(by_sev.values()):
             by_sev = _normalize_severity_counts(summary.get("by_severity"))
@@ -184,7 +234,7 @@ def _dashboard_charts(db: Session, user: User) -> dict:
             {
                 "id": scan.id,
                 "project_id": scan.project_id,
-                "project_name": project_name,
+                "project_name": proj_map.get(scan.project_id, "Project"),
                 "label": label,
                 "status": scan.status,
                 "created_at": scan.finished_at or scan.created_at,
@@ -196,12 +246,10 @@ def _dashboard_charts(db: Session, user: User) -> dict:
 
     open_by_severity = _empty_severity()
     for severity, count in db.execute(
-        select(Finding.severity, func.count())
-        .select_from(Finding)
-        .join(Scan, Finding.scan_id == Scan.id)
-        .join(Project, Scan.project_id == Project.id)
-        .where(owned, Finding.status == "open")
-        .group_by(Finding.severity)
+        select(column("severity"), func.count())
+        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
+        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
+        .group_by(column("severity"))
     ).all():
         key = str(severity or "info").lower()
         if key in open_by_severity:
@@ -209,12 +257,10 @@ def _dashboard_charts(db: Session, user: User) -> dict:
 
     open_by_severity_by_project: dict[str, dict[str, int]] = {}
     for project_id, severity, count in db.execute(
-        select(Scan.project_id, Finding.severity, func.count())
-        .select_from(Finding)
-        .join(Scan, Finding.scan_id == Scan.id)
-        .join(Project, Scan.project_id == Project.id)
-        .where(owned, Finding.status == "open")
-        .group_by(Scan.project_id, Finding.severity)
+        select(v_scans.c.project_id, v_find.c.severity, func.count())
+        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
+        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
+        .group_by(v_scans.c.project_id, v_find.c.severity)
     ).all():
         pid = str(project_id)
         bucket = open_by_severity_by_project.setdefault(pid, _empty_severity())
@@ -224,12 +270,10 @@ def _dashboard_charts(db: Session, user: User) -> dict:
 
     open_by_family: dict[str, int] = {}
     for family, count in db.execute(
-        select(Finding.vuln_family, func.count())
-        .select_from(Finding)
-        .join(Scan, Finding.scan_id == Scan.id)
-        .join(Project, Scan.project_id == Project.id)
-        .where(owned, Finding.status == "open")
-        .group_by(Finding.vuln_family)
+        select(v_find.c.vuln_family, func.count())
+        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
+        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
+        .group_by(v_find.c.vuln_family)
         .order_by(func.count().desc())
         .limit(8)
     ).all():
@@ -237,12 +281,10 @@ def _dashboard_charts(db: Session, user: User) -> dict:
 
     open_by_engine: dict[str, int] = {}
     for engine, count in db.execute(
-        select(Finding.engine, func.count())
-        .select_from(Finding)
-        .join(Scan, Finding.scan_id == Scan.id)
-        .join(Project, Scan.project_id == Project.id)
-        .where(owned, Finding.status == "open")
-        .group_by(Finding.engine)
+        select(v_find.c.engine, func.count())
+        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
+        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
+        .group_by(v_find.c.engine)
         .order_by(func.count().desc())
         .limit(8)
     ).all():
@@ -250,16 +292,13 @@ def _dashboard_charts(db: Session, user: User) -> dict:
 
     outcomes = {"completed": 0, "failed": 0, "cancelled": 0, "running": 0, "queued": 0}
     for status, count in db.execute(
-        select(Scan.status, func.count())
-        .select_from(Scan)
-        .join(Project, Scan.project_id == Project.id)
-        .where(owned)
-        .group_by(Scan.status)
+        select(v_scans.c.status, func.count())
+        .select_from(v_scans)
+        .where(v_scans.c.project_id.in_(proj_ids))
+        .group_by(v_scans.c.status)
     ).all():
         key = str(status or "").lower()
-        if key in outcomes:
-            outcomes[key] = int(count)
-        elif key:
+        if key:
             outcomes[key] = int(count)
 
     return {
@@ -272,12 +311,12 @@ def _dashboard_charts(db: Session, user: User) -> dict:
     }
 
 
-def _resolve_project_security_flags(db: Session | None, project: Project, role: str | None) -> dict:
+def _resolve_project_security_flags(db: Session | None, project: ProjectView | Any, role: str | None) -> dict:
     allow_dev = bool(getattr(project, "allow_developer_scans", False))
     owner_gh_connected = True
     owner_gh_reauth = False
     if db is not None and getattr(project, "github_repo_id", None) is not None:
-        owner_row = db.get(User, project.owner_user_id) if project.owner_user_id else None
+        owner_row = get_user_by_id(db, project.owner_user_id) if project.owner_user_id else None
         conn = github_svc.active_connection(db, owner_row) if owner_row else None
         if conn is None:
             owner_gh_connected = False
@@ -316,7 +355,7 @@ def _resolve_project_security_flags(db: Session | None, project: Project, role: 
 
 
 def public_project(
-    project: Project,
+    project: ProjectView | Any,
     *,
     my_role: str | None = None,
     my_invite_status: str | None = None,
@@ -324,8 +363,7 @@ def public_project(
 ) -> dict:
     opts = project_scan_options(project)
     monitored = project_monitored_branches(project)
-    sess = db or object_session(project)
-    flags = _resolve_project_security_flags(sess, project, my_role)
+    flags = _resolve_project_security_flags(db, project, my_role)
     data = {
         "id": project.id,
         "name": project.name,
@@ -365,9 +403,7 @@ def public_project(
     return data
 
 
-
-def project_scan_options(project: Project) -> dict:
-    """Saved Advanced defaults for this project (engines, excludes, gates, mode)."""
+def _sanitize_scan_options(data: dict | None) -> dict:
     default = {
         "engines": list(ALL_ENGINES),
         "path_excludes": ["node_modules/**", "vendor/**", "dist/**"],
@@ -375,14 +411,7 @@ def project_scan_options(project: Project) -> dict:
         "scan_mode": "rules_plus_ai",
         "scan_scope": "full",
     }
-    raw = getattr(project, "scan_options_json", None)
-    if not raw:
-        return default
-    try:
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            return default
-    except json.JSONDecodeError:
+    if not isinstance(data, dict):
         return default
     allowed = set(ALL_ENGINES)
     engines = [e for e in (data.get("engines") or default["engines"]) if e in allowed]
@@ -412,8 +441,30 @@ def project_scan_options(project: Project) -> dict:
     }
 
 
+def project_scan_options(project: ProjectView | Any) -> dict:
+    """Saved Advanced defaults for this project (engines, excludes, gates, mode)."""
+    if hasattr(project, "engines") and isinstance(getattr(project, "engines", None), list):
+        return _sanitize_scan_options(
+            {
+                "engines": project.engines,
+                "path_excludes": getattr(project, "path_excludes", None),
+                "fail_severity": getattr(project, "fail_severity", None),
+                "scan_mode": getattr(project, "scan_mode", None),
+                "scan_scope": getattr(project, "scan_scope", None),
+            }
+        )
+    raw = getattr(project, "scan_options_json", None)
+    if not raw:
+        return _sanitize_scan_options(None)
+    try:
+        data = json.loads(raw)
+        return _sanitize_scan_options(data if isinstance(data, dict) else None)
+    except json.JSONDecodeError:
+        return _sanitize_scan_options(None)
+
+
 def set_project_scan_options(
-    project: Project,
+    project: ProjectView | Any,
     *,
     engines: list[str] | None = None,
     path_excludes: list[str] | None = None,
@@ -450,13 +501,13 @@ def set_project_scan_options(
         if scope not in {"full", "changed"}:
             raise HTTPException(status_code=400, detail="Invalid scan_scope.")
         current["scan_scope"] = scope
-    project.scan_options_json = json.dumps(current)
     return current
 
 
-
-def _progress(scan: Scan) -> dict | None:
-    if not scan.progress_json:
+def _progress(scan: ScanView | Any) -> dict | None:
+    if isinstance(getattr(scan, "progress", None), dict):
+        return scan.progress
+    if not getattr(scan, "progress_json", None):
         return None
     try:
         return json.loads(scan.progress_json)
@@ -464,8 +515,10 @@ def _progress(scan: Scan) -> dict | None:
         return None
 
 
-def _git_history(scan: Scan) -> list:
-    if not scan.git_history_json:
+def _git_history(scan: ScanView | Any) -> list:
+    if isinstance(getattr(scan, "git_history", None), list):
+        return scan.git_history
+    if not getattr(scan, "git_history_json", None):
         return []
     try:
         data = json.loads(scan.git_history_json)
@@ -474,15 +527,16 @@ def _git_history(scan: Scan) -> list:
         return []
 
 
-def public_scan(scan: Scan, project_name: str | None = None) -> dict:
-    summary = None
-    if scan.summary_json:
+def public_scan(scan: ScanView | Any, project_name: str | None = None) -> dict:
+    summary = dict(scan.summary) if isinstance(getattr(scan, "summary", None), dict) else None
+    if summary is None and getattr(scan, "summary_json", None):
         try:
             summary = json.loads(scan.summary_json)
         except json.JSONDecodeError:
             summary = None
-    risk = None
-    if scan.risk_summary_json:
+
+    risk = dict(scan.risk_summary) if isinstance(getattr(scan, "risk_summary", None), dict) else None
+    if risk is None and getattr(scan, "risk_summary_json", None):
         try:
             risk = json.loads(scan.risk_summary_json)
         except json.JSONDecodeError:
@@ -500,39 +554,7 @@ def public_scan(scan: Scan, project_name: str | None = None) -> dict:
             "open_findings": summary.get("findings_count"),
             "by_severity": summary.get("by_severity"),
         }
-    elif summary is None and risk is None and scan.status in ("completed", "succeeded", "failed"):
-        try:
-            from sqlalchemy.orm import object_session
-            sess = object_session(scan)
-            if sess is not None:
-                from app.models.workspace import Finding
-                rows = (
-                    sess.query(Finding.severity, Finding.risk_score, Finding.effective_priority_score)
-                    .filter(Finding.scan_id == scan.id)
-                    .all()
-                )
-                if rows:
-                    sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-                    max_r = 0.0
-                    for sev, rs, eps in rows:
-                        s = (sev or "info").lower()
-                        if s in sev_counts:
-                            sev_counts[s] += 1
-                        r = max(float(rs or 0.0), float(eps or 0.0))
-                        if r > max_r:
-                            max_r = r
-                    summary = {
-                        "findings_count": len(rows),
-                        "by_severity": sev_counts,
-                        "max_risk": round(max_r, 1),
-                    }
-                    risk = {
-                        "max_risk": round(max_r, 1),
-                        "open_findings": len(rows),
-                        "by_severity": sev_counts,
-                    }
-        except Exception as exc:
-            logger.debug("Fallback scan summary load skipped: %s", exc)
+
     return {
         "id": scan.id,
         "project_id": scan.project_id,
@@ -567,7 +589,13 @@ def public_scan(scan: Scan, project_name: str | None = None) -> dict:
     }
 
 
-def _scan_options(scan: Scan) -> dict:
+def _scan_options(scan: ScanView | Any) -> dict:
+    if hasattr(scan, "engines") and isinstance(getattr(scan, "engines", None), list):
+        return {
+            "engines": list(scan.engines),
+            "path_excludes": list(getattr(scan, "path_excludes", None) or []),
+            "fail_severity": getattr(scan, "fail_severity", None) or "off",
+        }
     raw = getattr(scan, "options_json", None)
     if not raw:
         return {
@@ -582,19 +610,16 @@ def _scan_options(scan: Scan) -> dict:
         return {}
 
 
-def public_finding(finding: Finding) -> dict:
-    countermeasures = None
-    if finding.countermeasures_json:
+def public_finding(finding: FindingView | Any) -> dict:
+    countermeasures = getattr(finding, "countermeasures", None)
+    if countermeasures is None and getattr(finding, "countermeasures_json", None):
         try:
             countermeasures = json.loads(finding.countermeasures_json)
         except json.JSONDecodeError:
             countermeasures = None
 
-    try:
-        matched_engines = json.loads(finding.matched_engines_json or "[]")
-        if not isinstance(matched_engines, list) or not matched_engines:
-            matched_engines = [finding.engine] if getattr(finding, "engine", None) else ["unknown"]
-    except Exception:
+    matched_engines = getattr(finding, "matched_engines", None)
+    if not isinstance(matched_engines, list) or not matched_engines:
         matched_engines = [finding.engine] if getattr(finding, "engine", None) else ["unknown"]
 
     return {
@@ -626,7 +651,6 @@ def public_finding(finding: Finding) -> dict:
         "countermeasure": getattr(finding, "countermeasure", None),
         "created_at": finding.created_at,
         "is_suppressed": getattr(finding, "is_suppressed", finding.status == "false_positive"),
-        # Phase 6A fields
         "cve_id": getattr(finding, "cve_id", None),
         "matched_engines": matched_engines,
         "engine_count": int(getattr(finding, "engine_count", None) or len(matched_engines)),
@@ -650,38 +674,29 @@ def public_finding(finding: Finding) -> dict:
     }
 
 
-def get_project_role(db: Session, user: User, project: Project) -> str | None:
-    """
-    Returns 'owner', 'security_lead', 'developer', 'auditor', or None if the user
-    is not an accepted member of project.
-    """
+def get_project_role(db: Session, user: Any, project: ProjectView | Any) -> str | None:
     if project.owner_user_id == user.id:
         return "owner"
-    member = db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == user.id,
-            ProjectMember.invite_status == "accepted",
-        )
-    )
-    return member.role if member else None
+    member = get_project_member(db, project.id, user.id)
+    if not member or member.invite_status != "accepted":
+        return None
+    return member.role
 
 
 def get_project_with_role(
     db: Session,
-    user: User,
+    user: Any,
     project_id: str,
     *,
     allowed_roles: set[str] | None = None,
     require_write: bool = False,
-) -> tuple[Project, str]:
-    project = db.scalar(select(Project).where(Project.id == project_id))
+) -> tuple[ProjectView, str]:
+    project = get_project(db, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found.")
 
     role = get_project_role(db, user, project)
     if role is None:
-        # Preserve strict 404 isolation for non-members
         raise HTTPException(status_code=404, detail="Project not found.")
 
     if require_write and role == "auditor":
@@ -695,12 +710,12 @@ def get_project_with_role(
 
 def get_owned_project(
     db: Session,
-    user: User,
+    user: Any,
     project_id: str,
     *,
     require_write: bool = False,
     allowed_roles: set[str] | None = None,
-) -> Project:
+) -> ProjectView:
     project, _ = get_project_with_role(
         db,
         user,
@@ -713,13 +728,13 @@ def get_owned_project(
 
 def get_owned_scan(
     db: Session,
-    user: User,
+    user: Any,
     scan_id: str,
     *,
     require_write: bool = False,
     allowed_roles: set[str] | None = None,
-) -> tuple[Scan, Project]:
-    scan = db.scalar(select(Scan).where(Scan.id == scan_id))
+) -> tuple[ScanView, ProjectView]:
+    scan = get_scan(db, scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found.")
     project = get_owned_project(
@@ -733,96 +748,83 @@ def get_owned_scan(
 
 
 def expire_stale_suppressions(db: Session, project_id: str) -> int:
-    """
-    Transitions any FindingSuppression with expires_at < utcnow() to status='expired'
-    and re-opens any findings in the project's scans that were suppressed solely by that fingerprint.
-    """
+    """Append 'expired' versions for timed-out suppressions and reopen affected findings."""
     now = utcnow()
-    rows = list(
-        db.scalars(
-            select(FindingSuppression).where(
-                FindingSuppression.project_id == project_id,
-                FindingSuppression.status == "approved",
-                FindingSuppression.expires_at.isnot(None),
-            )
-        ).all()
-    )
+    rows = list_suppressions(db, project_id, status_filter="approved")
     expired_fps: set[str] = set()
     for row in rows:
         exp = ensure_utc(row.expires_at)
         if exp and exp < now:
-            row.status = "expired"
-            db.add(row)
+            upsert_suppression(
+                db,
+                project_id=project_id,
+                fingerprint=row.fingerprint,
+                reason=row.reason,
+                created_by_user_id=row.created_by_user_id,
+                status="expired",
+                suppression_type=row.suppression_type,
+                justification=row.justification,
+                requested_by_user_id=row.requested_by_user_id,
+                reviewed_by_user_id=row.reviewed_by_user_id,
+                reviewed_at=row.reviewed_at,
+                expires_at=row.expires_at,
+                suppression_id=row.id,
+                commit=False,
+            )
             if row.fingerprint:
                 expired_fps.add(row.fingerprint)
 
     if expired_fps:
-        scan_ids = list(
-            db.scalars(select(Scan.id).where(Scan.project_id == project_id)).all()
-        )
-        if scan_ids:
-            findings_to_reopen = list(
-                db.scalars(
-                    select(Finding).where(
-                        Finding.scan_id.in_(scan_ids),
-                        Finding.fingerprint.in_(sorted(expired_fps)),
-                        Finding.status == "false_positive",
+        scans = list_scans_v2(db, project_id=project_id, limit=500)
+        for s in scans:
+            for f in list_scan_findings(db, s.id, status_filter="false_positive"):
+                if f.fingerprint in expired_fps:
+                    append_finding_workflow(
+                        db,
+                        f.id,
+                        status="open",
+                        reason="suppression_expired",
+                        commit=False,
                     )
-                ).all()
-            )
-            for f in findings_to_reopen:
-                f.status = "open"
-                db.add(f)
         db.commit()
 
     return len(expired_fps)
 
 
-def list_projects(db: Session, user: User) -> list[Project]:
-    stmt = (
-        select(Project)
-        .where(_accessible_project_filter(db, user))
-        .order_by(Project.created_at.desc())
-    )
-    return list(db.scalars(stmt))
+def list_projects(db: Session, user: Any) -> list[ProjectView]:
+    proj_ids = _accessible_project_ids(db, user)
+    return list_projects_v2(db, ids=proj_ids)
 
 
-def list_projects_with_roles(db: Session, user: User) -> list[tuple[Project, str, str]]:
+def list_projects_with_roles(db: Session, user: Any) -> list[tuple[ProjectView, str, str]]:
     """Return `(project, role, invite_status)` for owned + accepted shared projects."""
     projects = list_projects(db, user)
     if not projects:
         return []
-    members = {
-        m.project_id: m
-        for m in db.scalars(
-            select(ProjectMember).where(
-                ProjectMember.user_id == user.id,
-                ProjectMember.invite_status == "accepted",
-            )
-        ).all()
-    }
-    out: list[tuple[Project, str, str]] = []
+    member_rows = db.execute(
+        text(
+            "SELECT project_id, role, invite_status FROM v_project_members_current "
+            "WHERE user_id = :uid AND invite_status = 'accepted'"
+        ),
+        {"uid": user.id},
+    ).mappings().all()
+    members = {r["project_id"]: r for r in member_rows}
+    out: list[tuple[ProjectView, str, str]] = []
     for p in projects:
         if p.owner_user_id == user.id:
             out.append((p, "owner", "accepted"))
         else:
             m = members.get(p.id)
-            out.append((p, m.role if m else "developer", getattr(m, "invite_status", "accepted") if m else "accepted"))
+            out.append((p, m["role"] if m else "developer", m["invite_status"] if m else "accepted"))
     return out
-
 
 
 def _webhook_callback_url() -> str:
     return f"{PUBLIC_APP_URL.rstrip('/')}/webhooks/github"
 
 
-def _clear_webhook_fields(project: Project) -> None:
-    project.github_webhook_id = None
-    project.github_webhook_secret = None
-
-
-def sync_project_webhook(db: Session, user: User, project: Project) -> None:
-    """Ensure GitHub webhook exists iff auto_scan_on_push and a repo are set."""
+def sync_project_webhook(db: Session, user: Any, project: ProjectView) -> tuple[int | None, str | None, bool]:
+    """Compute desired GitHub webhook state and persist via repo-link version."""
     want = bool(project.auto_scan_on_push) and bool(project.github_repo_full_name)
     full_name = project.github_repo_full_name or ""
     hook_id = getattr(project, "github_webhook_id", None)
@@ -831,10 +833,9 @@ def sync_project_webhook(db: Session, user: User, project: Project) -> None:
         if hook_id and full_name:
             try:
                 github_svc.delete_repo_webhook(db, user, full_name=full_name, hook_id=int(hook_id))
-            except Exception as exc:  # noqa: BLE001 — best-effort cleanup
+            except Exception as exc:
                 logger.warning("webhook delete failed: %s", str(exc)[:200])
-        _clear_webhook_fields(project)
-        return
+        return None, None, True
 
     secret = secrets.token_urlsafe(32)
     try:
@@ -847,24 +848,22 @@ def sync_project_webhook(db: Session, user: User, project: Project) -> None:
         )
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("webhook create failed: %s", str(exc)[:200])
         raise HTTPException(status_code=400, detail="Could not register GitHub push webhook.") from exc
 
-    # Remove previous hook if recreate
     if hook_id and int(hook_id) != int(new_id) and full_name:
         try:
             github_svc.delete_repo_webhook(db, user, full_name=full_name, hook_id=int(hook_id))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("Previous GitHub webhook cleanup skipped: %s", exc)
 
-    project.github_webhook_id = int(new_id)
-    project.github_webhook_secret = encrypt_secret(secret)
+    return int(new_id), encrypt_secret(secret), False
 
 
 def create_project(
     db: Session,
-    user: User,
+    user: Any,
     *,
     name: str,
     description: str = "",
@@ -874,39 +873,59 @@ def create_project(
     auto_scan_branch: str | None = None,
     monitored_branches: list[str] | None = None,
     allow_developer_scans: bool = False,
-) -> Project:
+) -> ProjectView:
     level = security_level if security_level in {"basic", "standard", "strict"} else "strict"
-    project = Project(
+    gh_id = None
+    gh_full = None
+    gh_branch = None
+    gh_url = None
+    if github_repo_id is not None:
+        repo = github_svc.verify_owned_repo(db, user, github_repo_id)
+        gh_id = int(repo["id"])
+        gh_full = repo["full_name"]
+        gh_branch = repo.get("default_branch")
+        gh_url = repo.get("html_url")
+
+    branch = (auto_scan_branch or "").strip() or gh_branch
+    branches = _normalize_branches(monitored_branches, fallback=branch)
+    primary_branch = branches[0] if branches else branch
+    if auto_scan_on_push and not gh_full:
+        raise HTTPException(status_code=400, detail="Auto-scan on push requires a linked GitHub repository.")
+
+    project = create_project_v2(
+        db,
         owner_user_id=user.id,
         name=name.strip(),
         description=(description or "").strip(),
         security_level=level,
-        auto_scan_on_push=bool(auto_scan_on_push),
         allow_developer_scans=bool(allow_developer_scans),
+        github_repo_id=gh_id,
+        github_repo_full_name=gh_full,
+        github_default_branch=gh_branch,
+        github_html_url=gh_url,
+        auto_scan_on_push=bool(auto_scan_on_push),
+        auto_scan_branch=primary_branch,
+        monitored_branches=branches,
+        commit=True,
     )
-    if github_repo_id is not None:
-        repo = github_svc.verify_owned_repo(db, user, github_repo_id)
-        project.github_repo_id = int(repo["id"])
-        project.github_repo_full_name = repo["full_name"]
-        project.github_default_branch = repo.get("default_branch")
-        project.github_html_url = repo.get("html_url")
-    branch = (auto_scan_branch or "").strip() or project.github_default_branch
-    branches = _normalize_branches(monitored_branches, fallback=branch)
-    project.auto_scan_branch = branches[0] if branches else branch
-    project.monitored_branches_json = json.dumps(branches) if branches else None
-    if project.auto_scan_on_push and not project.github_repo_full_name:
-        raise HTTPException(status_code=400, detail="Auto-scan on push requires a linked GitHub repository.")
     if project.auto_scan_on_push:
-        sync_project_webhook(db, user, project)
-    db.add(project)
-    db.commit()
-    db.refresh(project)
+        hook_id, hook_sec, _ = sync_project_webhook(db, user, project)
+        if hook_id is not None:
+            project = append_project_repo_link(
+                db,
+                project.id,
+                actor_user_id=user.id,
+                github_webhook_id=hook_id,
+                github_webhook_secret=hook_sec,
+                reason="project_webhook_registered",
+                commit=True,
+            )
     return project
 
 
 def update_project(
     db: Session,
-    user: User,
+    user: Any,
     project_id: str,
     *,
     name: str | None = None,
@@ -928,7 +947,7 @@ def update_project(
     sla_low_days: int | None = None,
     require_suppression_approval: bool | None = None,
     allow_developer_scans: bool | None = None,
-) -> Project:
+) -> ProjectView:
     project, role = get_project_with_role(
         db, user, project_id, allowed_roles={"owner", "security_lead"}, require_write=True
     )
@@ -945,65 +964,33 @@ def update_project(
             status_code=403,
             detail="Only the project owner can modify governance, SLA, or collaborator scan policies.",
         )
-    if name is not None:
-        project.name = name.strip()
-    if description is not None:
-        project.description = description.strip()
-    if security_level is not None:
-        if security_level not in {"basic", "standard", "strict"}:
-            raise HTTPException(status_code=400, detail="Invalid security_level.")
-        project.security_level = security_level
+
+    if security_level is not None and security_level not in {"basic", "standard", "strict"}:
+        raise HTTPException(status_code=400, detail="Invalid security_level.")
+    cleaned_base_url: str | None = None
+    clear_base = False
     if base_url is not None:
         if role != "owner":
             raise HTTPException(
                 status_code=403,
                 detail="Only the project owner can configure the live DAST target URL.",
             )
-        cleaned_url = base_url.strip()
-        if cleaned_url:
+        raw_base = base_url.strip()
+        if raw_base:
             try:
-                cleaned_url = validate_dast_target_url(cleaned_url)
+                cleaned_base_url = validate_dast_target_url(raw_base)
             except DastTargetBlockedError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        project.base_url = cleaned_url or None
-    if criticality is not None:
-        if criticality not in {"low", "medium", "high"}:
-            raise HTTPException(status_code=400, detail="Invalid criticality.")
-        project.criticality = criticality
-    if notify_email_default is not None:
-        project.notify_email_default = notify_email_default
-    if notify_in_app_default is not None:
-        project.notify_in_app_default = notify_in_app_default
-    if auto_scan_on_push is not None:
-        project.auto_scan_on_push = bool(auto_scan_on_push)
-    if auto_scan_branch is not None:
-        project.auto_scan_branch = auto_scan_branch.strip() or None
-    if monitored_branches is not None:
-        norm_branches = _normalize_branches(monitored_branches, fallback=project.auto_scan_branch or project.github_default_branch)
-        project.monitored_branches_json = json.dumps(norm_branches) if norm_branches else None
-        if norm_branches and auto_scan_branch is None:
-            project.auto_scan_branch = norm_branches[0]
-    elif auto_scan_branch is not None:
-        existing_branches = project_monitored_branches(project)
-        clean_b = auto_scan_branch.strip()
-        if clean_b and clean_b not in existing_branches:
-            project.monitored_branches_json = json.dumps(_normalize_branches([clean_b, *existing_branches]))
-    if sla_critical_days is not None:
-        project.sla_critical_days = max(1, int(sla_critical_days))
-    if sla_high_days is not None:
-        project.sla_high_days = max(1, int(sla_high_days))
-    if sla_medium_days is not None:
-        project.sla_medium_days = max(1, int(sla_medium_days))
-    if sla_low_days is not None:
-        project.sla_low_days = max(1, int(sla_low_days))
-    if require_suppression_approval is not None:
-        project.require_suppression_approval = bool(require_suppression_approval)
-    if allow_developer_scans is not None:
-        project.allow_developer_scans = bool(allow_developer_scans)
+        else:
+            clear_base = True
+    if criticality is not None and criticality not in {"low", "medium", "high"}:
+        raise HTTPException(status_code=400, detail="Invalid criticality.")
+
+    new_scan_opts = None
     if scan_options is not None:
         if not isinstance(scan_options, dict):
             raise HTTPException(status_code=400, detail="Invalid scan_options.")
-        set_project_scan_options(
+        new_scan_opts = set_project_scan_options(
             project,
             engines=scan_options.get("engines"),
             path_excludes=scan_options.get("path_excludes"),
@@ -1012,7 +999,78 @@ def update_project(
             scan_scope=scan_options.get("scan_scope"),
         )
 
+    config_touched = any(
+        x is not None
+        for x in (
+            name,
+            description,
+            security_level,
+            base_url,
+            criticality,
+            notify_email_default,
+            notify_in_app_default,
+            sla_critical_days,
+            sla_high_days,
+            sla_medium_days,
+            sla_low_days,
+            require_suppression_approval,
+            allow_developer_scans,
+            scan_options,
+        )
+    )
+    if config_touched:
+        updated_cfg = append_project_config(
+            db,
+            project.id,
+            actor_user_id=user.id,
+            name=name.strip() if name is not None else None,
+            description=description.strip() if description is not None else None,
+            security_level=security_level,
+            criticality=criticality,
+            base_url=cleaned_base_url,
+            clear_base_url=clear_base,
+            notify_email_default=notify_email_default,
+            notify_in_app_default=notify_in_app_default,
+            sla_critical_days=max(1, int(sla_critical_days)) if sla_critical_days is not None else None,
+            sla_high_days=max(1, int(sla_high_days)) if sla_high_days is not None else None,
+            sla_medium_days=max(1, int(sla_medium_days)) if sla_medium_days is not None else None,
+            sla_low_days=max(1, int(sla_low_days)) if sla_low_days is not None else None,
+            require_suppression_approval=require_suppression_approval,
+            allow_developer_scans=allow_developer_scans,
+            scan_mode=new_scan_opts.get("scan_mode") if new_scan_opts else None,
+            scan_scope=new_scan_opts.get("scan_scope") if new_scan_opts else None,
+            fail_severity=new_scan_opts.get("fail_severity") if new_scan_opts else None,
+            engines=new_scan_opts.get("engines") if new_scan_opts else None,
+            path_excludes=new_scan_opts.get("path_excludes") if new_scan_opts else None,
+            commit=False,
+        )
+        if updated_cfg is not None:
+            project = updated_cfg
+
     repo_changed = False
+    next_gh_id: int | None = None
+    next_gh_full: str | None = None
+    next_gh_def: str | None = None
+    next_gh_url: str | None = None
+    next_auto_push = project.auto_scan_on_push if auto_scan_on_push is None else bool(auto_scan_on_push)
+    next_auto_branch = auto_scan_branch.strip() or None if auto_scan_branch is not None else project.auto_scan_branch
+    next_branches: list[str] | None = None
+    clear_hook = False
+    is_unlinked = False
+
+    if monitored_branches is not None:
+        next_branches = _normalize_branches(
+            monitored_branches,
+            fallback=next_auto_branch or project.github_default_branch,
+        )
+        if next_branches and auto_scan_branch is None:
+            next_auto_branch = next_branches[0]
+    elif auto_scan_branch is not None:
+        existing_branches = project_monitored_branches(project)
+        clean_b = auto_scan_branch.strip()
+        if clean_b and clean_b not in existing_branches:
+            next_branches = _normalize_branches([clean_b, *existing_branches])
+
     if clear_github:
         if project.owner_user_id != user.id:
             raise HTTPException(
@@ -1024,15 +1082,12 @@ def update_project(
                 github_svc.delete_repo_webhook(
                     db, user, full_name=project.github_repo_full_name, hook_id=int(project.github_webhook_id)
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug("GitHub webhook cleanup on unlink skipped: %s", exc)
-        project.github_repo_id = None
-        project.github_repo_full_name = None
-        project.github_default_branch = None
-        project.github_html_url = None
-        project.auto_scan_branch = None
-        _clear_webhook_fields(project)
-        project.auto_scan_on_push = False
+        is_unlinked = True
+        next_auto_push = False
+        next_auto_branch = None
+        clear_hook = True
         repo_changed = True
     elif github_repo_id is not None:
         if project.owner_user_id != user.id:
@@ -1040,89 +1095,157 @@ def update_project(
                 status_code=403,
                 detail="Only the project owner can link or change the project's GitHub repository.",
             )
-        # Tear down old hook before switching repos
         if project.github_webhook_id and project.github_repo_full_name:
             try:
                 github_svc.delete_repo_webhook(
                     db, user, full_name=project.github_repo_full_name, hook_id=int(project.github_webhook_id)
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug("Old GitHub webhook teardown skipped: %s", exc)
-            _clear_webhook_fields(project)
+            clear_hook = True
         repo = github_svc.verify_owned_repo(db, user, github_repo_id)
-        project.github_repo_id = int(repo["id"])
-        project.github_repo_full_name = repo["full_name"]
-        project.github_default_branch = repo.get("default_branch")
-        project.github_html_url = repo.get("html_url")
-        if not project.auto_scan_branch:
-            project.auto_scan_branch = project.github_default_branch
+        next_gh_id = int(repo["id"])
+        next_gh_full = repo["full_name"]
+        next_gh_def = repo.get("default_branch")
+        next_gh_url = repo.get("html_url")
+        if not next_auto_branch:
+            next_auto_branch = next_gh_def
         repo_changed = True
 
-    if not project.auto_scan_branch and project.github_default_branch:
-        project.auto_scan_branch = project.github_default_branch
-
-    if project.auto_scan_on_push and not project.github_repo_full_name:
+    effective_full_name = None if is_unlinked else (next_gh_full or project.github_repo_full_name)
+    effective_def_branch = None if is_unlinked else (next_gh_def or project.github_default_branch)
+    if not next_auto_branch and effective_def_branch:
+        next_auto_branch = effective_def_branch
+    if next_auto_push and not effective_full_name:
         raise HTTPException(status_code=400, detail="Auto-scan on push requires a linked GitHub repository.")
 
-    if auto_scan_on_push is not None or auto_scan_branch is not None or repo_changed:
-        sync_project_webhook(db, github_svc.resolve_repo_owner_user(db, user, project), project)
+    repo_touched = (
+        repo_changed
+        or auto_scan_on_push is not None
+        or auto_scan_branch is not None
+        or monitored_branches is not None
+    )
+    if repo_touched:
+        project = append_project_repo_link(
+            db,
+            project.id,
+            actor_user_id=user.id,
+            github_repo_id=next_gh_id,
+            github_repo_full_name=next_gh_full,
+            github_default_branch=next_gh_def,
+            github_html_url=next_gh_url,
+            auto_scan_on_push=next_auto_push,
+            auto_scan_branch=next_auto_branch,
+            monitored_branches=next_branches,
+            clear_webhook=clear_hook,
+            is_unlinked=is_unlinked,
+            commit=False,
+        )
+        if auto_scan_on_push is not None or auto_scan_branch is not None or repo_changed:
+            hook_id, hook_sec, should_clear = sync_project_webhook(
+                db, github_svc.resolve_repo_owner_user(db, user, project), project
+            )
+            project = append_project_repo_link(
+                db,
+                project.id,
+                actor_user_id=user.id,
+                github_webhook_id=hook_id,
+                github_webhook_secret=hook_sec,
+                clear_webhook=should_clear,
+                reason="project_webhook_synced",
+                commit=False,
+            )
 
-    project.updated_at = utcnow()
-    db.add(project)
     db.commit()
-    db.refresh(project)
-    return project
+    return get_project(db, project.id) or project
 
 
-def delete_project(db: Session, user: User, project_id: str) -> None:
+def delete_project(db: Session, user: Any, project_id: str) -> None:
+    """Append tombstone versions instead of SQL DELETE."""
     project = get_owned_project(db, user, project_id, allowed_roles={"owner"}, require_write=True)
     if project.github_webhook_id and project.github_repo_full_name:
         try:
             github_svc.delete_repo_webhook(
                 db, user, full_name=project.github_repo_full_name, hook_id=int(project.github_webhook_id)
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("GitHub webhook teardown on delete skipped: %s", exc)
-    for row in db.scalars(select(ProjectMember).where(ProjectMember.project_id == project.id)):
-        db.delete(row)
-    scans = list(db.scalars(select(Scan).where(Scan.project_id == project.id)))
-    for scan in scans:
-        for finding in db.scalars(select(Finding).where(Finding.scan_id == scan.id)):
-            db.delete(finding)
-        db.delete(scan)
-    for row in db.scalars(select(ScanSbomArtifact).where(ScanSbomArtifact.project_id == project.id)):
-        db.delete(row)
-    for row in db.scalars(select(FindingSuppression).where(FindingSuppression.project_id == project.id)):
-        db.delete(row)
-    db.delete(project)
-    db.commit()
+    for m in list_project_members_v2(db, project.id):
+        upsert_project_membership(
+            db,
+            project_id=project.id,
+            user_id=m.user_id,
+            role=m.role,
+            invite_status="declined",
+            actor_user_id=user.id,
+            is_removed=True,
+            reason="project_deleted",
+            commit=False,
+        )
+    for s in list_suppressions(db, project.id):
+        upsert_suppression(
+            db,
+            project_id=project.id,
+            fingerprint=s.fingerprint,
+            reason=s.reason,
+            created_by_user_id=s.created_by_user_id,
+            status="deleted",
+            suppression_type=s.suppression_type,
+            justification=s.justification,
+            is_tombstone=True,
+            actor_user_id=user.id,
+            suppression_id=s.id,
+            commit=False,
+        )
+    for sc in list_scans_v2(db, project_id=project.id, limit=500):
+        append_scan_state(
+            db,
+            sc.id,
+            status="deleted",
+            actor_user_id=user.id,
+            reason="project_deleted",
+            commit=False,
+        )
+    append_project_config(
+        db,
+        project.id,
+        actor_user_id=user.id,
+        is_tombstone=True,
+        reason="project_deleted",
+        commit=True,
+    )
 
 
 def list_scans(
     db: Session,
-    user: User,
+    user: Any,
     *,
     project_id: str | None = None,
     branch: str | None = None,
     limit: int = 50,
-) -> list[tuple[Scan, str]]:
-    query = (
-        select(Scan, Project.name)
-        .join(Project, Scan.project_id == Project.id)
-        .where(_accessible_project_filter(db, user))
-    )
+) -> list[tuple[ScanView, str]]:
+    accessible_ids = _accessible_project_ids(db, user)
     if project_id:
-        query = query.where(Scan.project_id == project_id)
-    if branch and branch.strip() and branch.strip().lower() != "all":
-        query = query.where(Scan.ref == branch.strip())
-    rows = db.execute(query.order_by(Scan.created_at.desc()).limit(min(max(limit, 1), 100))).all()
-    return [(scan, name) for scan, name in rows]
-
+        if project_id not in accessible_ids:
+            return []
+        target_ids = [project_id]
+    else:
+        target_ids = accessible_ids
+    if not target_ids:
+        return []
+    proj_map = {p.id: p.name for p in list_projects_v2(db, ids=target_ids)}
+    scans = list_scans_v2(
+        db,
+        project_ids=target_ids,
+        branch=branch.strip() if (branch and branch.strip().lower() != "all") else None,
+        limit=min(max(limit, 1), 100),
+    )
+    return [(s, proj_map.get(s.project_id, "Project")) for s in scans if s.status != "deleted"]
 
 
 def list_findings(
     db: Session,
-    user: User,
+    user: Any,
     scan_id: str,
     *,
     is_kev: bool | None = None,
@@ -1130,75 +1253,34 @@ def list_findings(
     min_engines: int | None = None,
     category: str | None = None,
     sort_by: str = "priority",
-) -> list[Finding]:
-    scan, project = get_owned_scan(db, user, scan_id)
+) -> list[FindingView]:
+    _scan, project = get_owned_scan(db, user, scan_id)
     expire_stale_suppressions(db, project.id)
-    query = select(Finding).where(Finding.scan_id == scan_id)
-
-
-    if is_kev is not None:
-        query = query.where(Finding.is_kev.is_(is_kev))
-    if min_epss is not None:
-        query = query.where(Finding.epss_score.isnot(None), Finding.epss_score >= float(min_epss))
-    if min_engines is not None:
-        query = query.where(Finding.engine_count >= int(min_engines))
-    if category:
-        cat = category.strip().lower()
-        query = query.where(Finding.vuln_family == cat)
-
-    sev_rank = case(
-        (Finding.severity == "critical", 5),
-        (Finding.severity == "high", 4),
-        (Finding.severity == "medium", 3),
-        (Finding.severity == "low", 2),
-        else_=1,
+    return list_scan_findings(
+        db,
+        scan_id,
+        is_kev=is_kev,
+        min_epss=min_epss,
+        min_engines=min_engines,
+        category=category,
+        sort_by=sort_by,
     )
 
-    if sort_by == "severity":
-        query = query.order_by(desc(sev_rank), desc(Finding.effective_priority_score), desc(Finding.risk_score))
-    elif sort_by == "epss":
-        query = query.order_by(
-            desc(case((Finding.epss_score.is_(None), -1.0), else_=Finding.epss_score)),
-            desc(Finding.effective_priority_score),
-            desc(Finding.risk_score),
-        )
-    else:
-        query = query.order_by(
-            desc(Finding.effective_priority_score),
-            desc(Finding.is_kev),
-            desc(Finding.risk_score),
-        )
 
-    return list(db.scalars(query))
-
-
-def get_scan_sbom(db: Session, user: User, project_id: str, scan_id: str) -> ScanSbomArtifact:
+def get_scan_sbom(db: Session, user: Any, project_id: str, scan_id: str) -> SbomView:
     project = get_owned_project(db, user, project_id)
     scan, scan_proj = get_owned_scan(db, user, scan_id)
     if scan_proj.id != project.id:
         raise HTTPException(status_code=404, detail="Scan not found in this project.")
-    artifact = db.scalar(
-        select(ScanSbomArtifact).where(
-            ScanSbomArtifact.scan_id == scan.id,
-            ScanSbomArtifact.project_id == project.id,
-        )
-    )
-    if not artifact:
+    artifact = get_latest_sbom(db, scan.id)
+    if not artifact or artifact.project_id != project.id:
         raise HTTPException(status_code=404, detail="SBOM artifact not found for this scan.")
     return artifact
 
 
-def public_scan_sbom(artifact: ScanSbomArtifact) -> dict:
-    try:
-        sbom_dict = json.loads(artifact.sbom_json or "{}")
-    except json.JSONDecodeError:
-        sbom_dict = {}
+def public_scan_sbom(artifact: SbomView | Any) -> dict:
+    sbom_dict = artifact.sbom if isinstance(getattr(artifact, "sbom", None), dict) else {}
     analyzed = analyze_cyclonedx_sbom(sbom_dict)
-    try:
-        license_summary = json.loads(artifact.license_summary_json or "{}")
-    except json.JSONDecodeError:
-        license_summary = analyzed.license_summary
-
     return {
         "id": artifact.id,
         "scan_id": artifact.scan_id,
@@ -1206,43 +1288,48 @@ def public_scan_sbom(artifact: ScanSbomArtifact) -> dict:
         "spec_version": artifact.spec_version,
         "component_count": artifact.component_count,
         "policy_violations_count": artifact.policy_violations_count,
-        "license_summary": license_summary,
+        "license_summary": getattr(artifact, "license_summary", None) or analyzed.license_summary,
         "components": analyzed.components,
         "created_at": artifact.created_at,
     }
 
 
-def ensure_share_token(db: Session, user: User, scan_id: str) -> Scan:
-    import secrets
-
+def ensure_share_token(db: Session, user: Any, scan_id: str) -> ScanView:
     scan, _project = get_owned_scan(db, user, scan_id)
     if scan.status not in {"completed", "failed"}:
         raise HTTPException(status_code=400, detail="Share is available after the scan finishes.")
     if not scan.share_token:
-        scan.share_token = secrets.token_urlsafe(24)
-        db.add(scan)
-        db.commit()
-        db.refresh(scan)
+        updated = append_scan_share(
+            db,
+            scan.id,
+            share_token=secrets.token_urlsafe(24),
+            is_revoked=False,
+            actor_user_id=user.id,
+            commit=True,
+        )
+        return updated or scan
     return scan
 
 
-def revoke_share_token(db: Session, user: User, scan_id: str) -> Scan:
+def revoke_share_token(db: Session, user: Any, scan_id: str) -> ScanView:
     scan, _project = get_owned_scan(db, user, scan_id)
-    scan.share_token = None
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
-    return scan
+    updated = append_scan_share(
+        db,
+        scan.id,
+        share_token=None,
+        is_revoked=True,
+        actor_user_id=user.id,
+        commit=True,
+    )
+    return updated or scan
 
 
 def get_shared_report(db: Session, token: str) -> dict:
-    scan = db.scalar(select(Scan).where(Scan.share_token == token))
-    if not scan:
+    scan = get_scan_by_share_token(db, token)
+    if not scan or scan.status == "deleted":
         raise HTTPException(status_code=404, detail="Shared report not found.")
-    project = db.get(Project, scan.project_id)
-    findings = list(
-        db.scalars(select(Finding).where(Finding.scan_id == scan.id).order_by(Finding.risk_score.desc()))
-    )
+    project = get_project(db, scan.project_id)
+    findings = list_scan_findings(db, scan.id, sort_by="priority")
     return {
         "scan": public_scan(scan, project.name if project else None),
         "project": {
@@ -1257,7 +1344,7 @@ def get_shared_report(db: Session, token: str) -> dict:
 
 def create_scan(
     db: Session,
-    user: User,
+    user: Any,
     project_id: str,
     *,
     target: str | None = None,
@@ -1275,7 +1362,7 @@ def create_scan(
     path_excludes: list[str] | None = None,
     fail_severity: str | None = None,
     enforce_quota: bool = True,
-) -> Scan:
+) -> ScanView:
     project, actor_role = get_project_with_role(db, user, project_id, require_write=True)
     if actor_role == "developer" and not bool(getattr(project, "allow_developer_scans", False)):
         raise HTTPException(
@@ -1311,7 +1398,6 @@ def create_scan(
     if not resolved_target:
         raise HTTPException(status_code=400, detail="Scan target is required when the project has no linked repository.")
 
-    # Pre-flight owner GitHub authorization & ownership check before queuing Scan.
     if resolved_source in {"github_repo", "github_push"} and project.github_repo_id is not None:
         repo_owner = github_svc.resolve_repo_owner_user(db, user, project)
         is_shared_member = repo_owner.id != user.id
@@ -1345,17 +1431,15 @@ def create_scan(
                     ) from exc
                 raise
 
-    # Quotas: per-user AND per-project concurrency + hourly rate (skip in test for deterministic suites).
     if enforce_quota and APP_ENV != "test":
-        active = (
-            db.scalar(
-                select(func.count())
-                .select_from(Scan)
-                .where(
-                    Scan.created_by_user_id == user.id,
-                    Scan.status.in_(("queued", "running")),
-                )
-            )
+        active = int(
+            db.execute(
+                text(
+                    "SELECT COUNT(*) FROM v_scans_current "
+                    "WHERE created_by_user_id = :uid AND status IN ('queued', 'running')"
+                ),
+                {"uid": user.id},
+            ).scalar()
             or 0
         )
         if active >= SCAN_CONCURRENT_LIMIT:
@@ -1363,15 +1447,14 @@ def create_scan(
                 status_code=429,
                 detail=f"Too many scans in progress (limit {SCAN_CONCURRENT_LIMIT}). Wait for one to finish.",
             )
-        project_active = (
-            db.scalar(
-                select(func.count())
-                .select_from(Scan)
-                .where(
-                    Scan.project_id == project.id,
-                    Scan.status.in_(("queued", "running")),
-                )
-            )
+        project_active = int(
+            db.execute(
+                text(
+                    "SELECT COUNT(*) FROM v_scans_current "
+                    "WHERE project_id = :pid AND status IN ('queued', 'running')"
+                ),
+                {"pid": project.id},
+            ).scalar()
             or 0
         )
         project_cap = max(SCAN_CONCURRENT_LIMIT * 2, 4)
@@ -1389,38 +1472,36 @@ def create_scan(
                 detail=f"Scan rate limit reached ({SCAN_RATE_LIMIT} per hour). Try again later.",
             ) from None
 
-    # Prevent duplicate simultaneous active scans on the same branch.
     active_ref_target = clean_ref_arg or project.github_default_branch
     if resolved_source != "github_push":
-        dup_query = select(Scan.id).where(
-            Scan.project_id == project.id,
-            Scan.status.in_(("queued", "running")),
-        )
         if active_ref_target:
-            dup_query = dup_query.where(Scan.ref == active_ref_target)
+            dup = db.execute(
+                text(
+                    "SELECT id FROM v_scans_current "
+                    "WHERE project_id = :pid AND status IN ('queued', 'running') AND ref = :ref LIMIT 1"
+                ),
+                {"pid": project.id, "ref": active_ref_target},
+            ).scalar()
         else:
-            dup_query = dup_query.where(Scan.ref.is_(None))
-        if db.scalar(dup_query.limit(1)):
+            dup = db.execute(
+                text(
+                    "SELECT id FROM v_scans_current "
+                    "WHERE project_id = :pid AND status IN ('queued', 'running') AND ref IS NULL LIMIT 1"
+                ),
+                {"pid": project.id},
+            ).scalar()
+        if dup:
             label = active_ref_target or "default branch"
-            raise HTTPException(
-                status_code=409,
-                detail=f"A scan for '{label}' is already in progress.",
-            )
+            raise HTTPException(status_code=409, detail=f"A scan for '{label}' is already in progress.")
 
     level = security_level or project.security_level or "strict"
     if level not in {"basic", "standard", "strict"}:
         raise HTTPException(status_code=400, detail="Invalid security_level.")
     saved = project_scan_options(project)
-    if scan_mode is not None:
-        mode = scan_mode
-    else:
-        mode = saved.get("scan_mode") or "rules_plus_ai"
+    mode = scan_mode if scan_mode is not None else (saved.get("scan_mode") or "rules_plus_ai")
     if mode not in {"rules_only", "rules_plus_ai"}:
         raise HTTPException(status_code=400, detail="Invalid scan_mode.")
-    if scan_scope is not None:
-        scope = (scan_scope or "full").strip().lower()
-    else:
-        scope = (saved.get("scan_scope") or "full").strip().lower()
+    scope = (scan_scope if scan_scope is not None else (saved.get("scan_scope") or "full")).strip().lower()
     if scope not in {"full", "changed"}:
         raise HTTPException(status_code=400, detail="Invalid scan_scope.")
     if scope == "changed" and resolved_source not in {"github_repo", "github_push"}:
@@ -1432,10 +1513,7 @@ def create_scan(
     else:
         chosen = [e for e in engines if e in allowed_engines]
         if not chosen:
-            raise HTTPException(
-                status_code=400,
-                detail="Select at least one scan engine.",
-            )
+            raise HTTPException(status_code=400, detail="Select at least one scan engine.")
     excludes = []
     exclude_src = path_excludes if path_excludes is not None else saved.get("path_excludes") or []
     for item in exclude_src:
@@ -1448,12 +1526,6 @@ def create_scan(
     if fail not in {"off", "critical", "high", "medium"}:
         raise HTTPException(status_code=400, detail="Invalid fail_severity.")
 
-    options = {
-        "engines": chosen,
-        "path_excludes": excludes,
-        "fail_severity": fail,
-    }
-
     sha = (commit_sha or "").strip() or None
     short = sha[:7] if sha else None
 
@@ -1463,47 +1535,46 @@ def create_scan(
         has_github=bool(project.github_repo_full_name),
         engines=chosen,
     )
-    scan = Scan(
+    init_progress = {
+        "phase": "queued",
+        "label": "Getting ready…",
+        "percent": 0,
+        "eta_remaining_seconds": eta,
+        "eta_initial_seconds": eta,
+        "logs": [{"t": utcnow().isoformat(), "msg": "Scan queued…"}],
+        "findings_so_far": 0,
+    }
+    scan = create_scan_v2(
+        db,
         project_id=project.id,
         created_by_user_id=user.id,
         target=resolved_target[:512],
         source=resolved_source[:32],
-        status="queued",
         security_level=level,
         scan_mode=mode,
         scan_scope=scope,
         ref=clean_ref_arg,
+        fail_severity=fail,
+        notify_email=project.notify_email_default if notify_email is None else bool(notify_email),
+        notify_in_app=project.notify_in_app_default if notify_in_app is None else bool(notify_in_app),
+        eta_seconds=eta,
+        engines=chosen,
+        path_excludes=excludes,
+        status="queued",
+        progress=init_progress,
         commit_sha=sha,
         commit_short=short,
         commit_message=(commit_message or "").strip()[:512] or None,
         commit_author=(commit_author or "").strip()[:256] or None,
-        eta_seconds=eta,
-        cancel_requested=False,
-        options_json=json.dumps(options),
-        progress_json=json.dumps(
-            {
-                "phase": "queued",
-                "label": "Getting ready…",
-                "percent": 0,
-                "eta_remaining_seconds": eta,
-                "eta_initial_seconds": eta,
-                "logs": [{"t": utcnow().isoformat(), "msg": "Scan queued…"}],
-                "findings_so_far": 0,
-            }
-        ),
-        notify_email=project.notify_email_default if notify_email is None else notify_email,
-        notify_in_app=project.notify_in_app_default if notify_in_app is None else notify_in_app,
+        commit=True,
     )
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
     try:
         notif_svc.notify_scan_started(db, scan, project, user)
     except Exception as exc:
         logger.debug("Scan started notification skipped: %s", exc)
     if APP_ENV == "test":
         run_scan_job(scan.id)
-        db.refresh(scan)
+        scan = get_scan(db, scan.id) or scan
     else:
         enqueue_scan(scan.id)
     return scan
@@ -1511,7 +1582,7 @@ def create_scan(
 
 def create_multi_branch_scans(
     db: Session,
-    user: User,
+    user: Any,
     project_id: str,
     *,
     refs: list[str],
@@ -1524,12 +1595,12 @@ def create_multi_branch_scans(
     engines: list[str] | None = None,
     path_excludes: list[str] | None = None,
     fail_severity: str | None = None,
-) -> list[Scan]:
+) -> list[ScanView]:
     clean_refs = _normalize_branches(refs)
     if not clean_refs:
         raise HTTPException(status_code=400, detail="Select at least one branch to scan.")
     clean_refs = clean_refs[:8]
-    scans: list[Scan] = []
+    scans: list[ScanView] = []
     for ref in clean_refs:
         s = create_scan(
             db,
@@ -1551,8 +1622,10 @@ def create_multi_branch_scans(
     return scans
 
 
-def handle_github_push_event(db: Session, *, payload: dict, project: Project | None = None) -> dict:
+def handle_github_push_event(db: Session, *, payload: dict, project: ProjectView | None = None) -> dict:
     """Create a scan for push to any of the project's watched branches."""
+    from app.services.store_projects import find_projects_for_webhook_repo
+
     repo = payload.get("repository") or {}
     repo_id = repo.get("id")
     if repo_id is None:
@@ -1564,12 +1637,8 @@ def handle_github_push_event(db: Session, *, payload: dict, project: Project | N
     branch = ref.removeprefix("refs/heads/")
 
     if project is None:
-        project = db.scalar(
-            select(Project).where(
-                Project.github_repo_id == int(repo_id),
-                Project.auto_scan_on_push.is_(True),
-            )
-        )
+        candidates = find_projects_for_webhook_repo(db, int(repo_id))
+        project = candidates[0] if candidates else None
     if not project:
         return {"ok": True, "skipped": "no_project"}
 
@@ -1589,17 +1658,18 @@ def handle_github_push_event(db: Session, *, payload: dict, project: Project | N
     if not head or head == "0000000000000000000000000000000000000000":
         return {"ok": True, "skipped": "no_commit"}
 
-    existing = db.scalar(
-        select(Scan).where(
-            Scan.project_id == project.id,
-            Scan.commit_sha == head,
-            Scan.status.notin_(("failed", "cancelled")),
-        ).limit(1)
-    )
-    if existing:
-        return {"ok": True, "skipped": "duplicate", "scan_id": existing.id}
+    existing_id = db.execute(
+        text(
+            "SELECT id FROM v_scans_current "
+            "WHERE project_id = :pid AND commit_sha = :sha "
+            "AND status NOT IN ('failed', 'cancelled', 'deleted') LIMIT 1"
+        ),
+        {"pid": project.id, "sha": head},
+    ).scalar()
+    if existing_id:
+        return {"ok": True, "skipped": "duplicate", "scan_id": existing_id}
 
-    owner = db.get(User, project.owner_user_id)
+    owner = get_user_by_id(db, project.owner_user_id)
     if not owner:
         return {"ok": False, "error": "owner_missing"}
 
@@ -1625,7 +1695,7 @@ def handle_github_push_event(db: Session, *, payload: dict, project: Project | N
     return {"ok": True, "scan_id": scan.id, "status": scan.status}
 
 
-def cancel_scan(db: Session, user: User, scan_id: str) -> Scan:
+def cancel_scan(db: Session, user: Any, scan_id: str) -> ScanView:
     scan, project = get_owned_scan(db, user, scan_id, require_write=True)
     actor_role = get_project_role(db, user, project) or "developer"
     if actor_role == "developer" and not bool(getattr(project, "allow_developer_scans", False)):
@@ -1635,24 +1705,41 @@ def cancel_scan(db: Session, user: User, scan_id: str) -> Scan:
         )
     if scan.status not in {"queued", "running"}:
         raise HTTPException(status_code=400, detail="Only queued or running scans can be cancelled.")
-    scan.cancel_requested = True
+
     if scan.status == "queued":
-        scan.status = "cancelled"
-        scan.finished_at = utcnow()
-        scan.progress_json = json.dumps(
-            {"phase": "cancelled", "label": "Cancelled", "percent": 100, "eta_remaining_seconds": 0}
+        updated = append_scan_state(
+            db,
+            scan.id,
+            status="cancelled",
+            cancel_requested=True,
+            error_message="Scan cancelled by user.",
+            finished_at=utcnow(),
+            eta_seconds=0,
+            actor_user_id=user.id,
+            reason="scan_cancelled",
+            commit=False,
         )
-        scan.eta_seconds = 0
-        scan.error_message = "Scan cancelled by user."
-    db.add(scan)
-    db.commit()
-    db.refresh(scan)
-    return scan
+        upsert_scan_progress(
+            db,
+            scan.id,
+            {"phase": "cancelled", "label": "Cancelled", "percent": 100, "eta_remaining_seconds": 0},
+            commit=True,
+        )
+    else:
+        updated = append_scan_state(
+            db,
+            scan.id,
+            cancel_requested=True,
+            actor_user_id=user.id,
+            reason="cancel_requested",
+            commit=True,
+        )
+    return updated or scan
 
 
 def update_finding_status(
     db: Session,
-    user: User,
+    user: Any,
     finding_id: str,
     *,
     status: str,
@@ -1662,25 +1749,24 @@ def update_finding_status(
     justification: str | None = None,
     expires_in_days: int | None = None,
     request_approval: bool = False,
-) -> Finding:
+) -> FindingView:
     status = (status or "").strip().lower()
     if status not in VALID_FINDING_STATUS:
         raise HTTPException(status_code=400, detail="Invalid finding status.")
-    finding = db.scalar(select(Finding).where(Finding.id == finding_id))
+    finding = get_finding(db, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
 
-    scan, project = get_owned_scan(db, user, finding.scan_id, require_write=True)
+    _scan, project = get_owned_scan(db, user, finding.scan_id, require_write=True)
     role = get_project_role(db, user, project) or "developer"
 
-    if not finding.fingerprint:
-        finding.fingerprint = finding_fingerprint(
-            engine=finding.engine,
-            rule_id=finding.rule_id,
-            file_path=finding.file_path,
-            line_start=finding.line_start,
-            title=finding.title,
-        )
+    fp = finding.fingerprint or finding_fingerprint(
+        engine=finding.engine,
+        rule_id=finding.rule_id,
+        file_path=finding.file_path,
+        line_start=finding.line_start,
+        title=finding.title,
+    )
 
     wants_suppression = suppress or status == "false_positive"
     needs_two_person_review = wants_suppression and (
@@ -1693,78 +1779,61 @@ def update_finding_status(
     if expires_in_days is not None and int(expires_in_days) > 0:
         expires_at = utcnow() + timedelta(days=int(expires_in_days))
 
-    if wants_suppression and finding.fingerprint:
-        existing = db.scalar(
-            select(FindingSuppression).where(
-                FindingSuppression.project_id == project.id,
-                FindingSuppression.fingerprint == finding.fingerprint,
-            )
-        )
+    next_finding_status = status
+    if wants_suppression and fp:
         effective_reason = (justification or reason or "")[:512] or None
         effective_just = justification or reason or None
-
+        now = utcnow()
         if needs_two_person_review:
-            if existing is None:
-                supp_row = FindingSuppression(
-                    project_id=project.id,
-                    fingerprint=finding.fingerprint,
-                    reason=effective_reason,
-                    created_by_user_id=user.id,
-                    status="pending_approval",
-                    suppression_type=suppression_type or "risk_accepted",
-                    justification=effective_just,
-                    requested_by_user_id=user.id,
-                    expires_at=expires_at,
-                )
-                db.add(supp_row)
-            else:
-                existing.status = "pending_approval"
-                existing.suppression_type = suppression_type or existing.suppression_type
-                existing.reason = effective_reason
-                existing.justification = effective_just
-                existing.requested_by_user_id = user.id
-                existing.expires_at = expires_at
-                db.add(existing)
-            # Finding remains open/triage until approved by security_lead or owner
+            upsert_suppression(
+                db,
+                project_id=project.id,
+                fingerprint=fp,
+                reason=effective_reason,
+                created_by_user_id=user.id,
+                status="pending_approval",
+                suppression_type=suppression_type or "risk_accepted",
+                justification=effective_just,
+                requested_by_user_id=user.id,
+                expires_at=expires_at,
+                actor_user_id=user.id,
+                commit=False,
+            )
             if finding.status == "false_positive":
-                finding.status = "open"
-        else:
-            now = utcnow()
-            if existing is None:
-                supp_row = FindingSuppression(
-                    project_id=project.id,
-                    fingerprint=finding.fingerprint,
-                    reason=effective_reason,
-                    created_by_user_id=user.id,
-                    status="approved",
-                    suppression_type=suppression_type or "false_positive",
-                    justification=effective_just,
-                    requested_by_user_id=user.id,
-                    reviewed_by_user_id=user.id,
-                    reviewed_at=now,
-                    expires_at=expires_at,
-                )
-                db.add(supp_row)
+                next_finding_status = "open"
             else:
-                existing.status = "approved"
-                existing.suppression_type = suppression_type or existing.suppression_type
-                existing.reason = effective_reason
-                existing.justification = effective_just
-                existing.reviewed_by_user_id = user.id
-                existing.reviewed_at = now
-                existing.expires_at = expires_at
-                db.add(existing)
-            finding.status = status
-    else:
-        finding.status = status
+                next_finding_status = finding.status
+        else:
+            upsert_suppression(
+                db,
+                project_id=project.id,
+                fingerprint=fp,
+                reason=effective_reason,
+                created_by_user_id=user.id,
+                status="approved",
+                suppression_type=suppression_type or "false_positive",
+                justification=effective_just,
+                requested_by_user_id=user.id,
+                reviewed_by_user_id=user.id,
+                reviewed_at=now,
+                expires_at=expires_at,
+                actor_user_id=user.id,
+                commit=False,
+            )
+            next_finding_status = status
 
-    db.add(finding)
-    db.commit()
-    db.refresh(finding)
-    return finding
+    updated = append_finding_workflow(
+        db,
+        finding.id,
+        status=next_finding_status,
+        actor_user_id=user.id,
+        reason=(justification or reason or "finding_status_updated"),
+        commit=True,
+    )
+    return updated or finding
 
 
-def suppress_finding(db: Session, user: User, finding_id: str, *, reason: str | None = None) -> Finding:
+def suppress_finding(db: Session, user: Any, finding_id: str, *, reason: str | None = None) -> FindingView:
     return update_finding_status(
         db,
         user,
@@ -1776,8 +1845,7 @@ def suppress_finding(db: Session, user: User, finding_id: str, *, reason: str | 
     )
 
 
-
-def compare_scans(db: Session, user: User, project_id: str, *, scan_a: str, scan_b: str) -> dict:
+def compare_scans(db: Session, user: Any, project_id: str, *, scan_a: str, scan_b: str) -> dict:
     project = get_owned_project(db, user, project_id)
     a, pa = get_owned_scan(db, user, scan_a)
     b, pb = get_owned_scan(db, user, scan_b)
@@ -1790,9 +1858,9 @@ def compare_scans(db: Session, user: User, project_id: str, *, scan_a: str, scan
             detail="Compare requires two finished scans (completed or policy-failed).",
         )
 
-    def _map(scan: Scan) -> dict[str, Finding]:
-        out: dict[str, Finding] = {}
-        for f in db.scalars(select(Finding).where(Finding.scan_id == scan.id)):
+    def _map(scan: ScanView) -> dict[str, FindingView]:
+        out: dict[str, FindingView] = {}
+        for f in list_scan_findings(db, scan.id):
             fp = f.fingerprint or finding_fingerprint(
                 engine=f.engine,
                 rule_id=f.rule_id,
@@ -1822,7 +1890,7 @@ def compare_scans(db: Session, user: User, project_id: str, *, scan_a: str, scan
     }
 
 
-def list_project_git_refs(db: Session, user: User, project_id: str) -> dict:
+def list_project_git_refs(db: Session, user: Any, project_id: str) -> dict:
     project = get_owned_project(db, user, project_id)
     if not project.github_repo_full_name:
         raise HTTPException(status_code=400, detail="Project has no linked GitHub repository.")
@@ -1830,7 +1898,7 @@ def list_project_git_refs(db: Session, user: User, project_id: str) -> dict:
     return github_svc.list_repo_refs(db, repo_owner, project.github_repo_full_name)
 
 
-def list_project_branches(db: Session, user: User, project_id: str) -> dict:
+def list_project_branches(db: Session, user: Any, project_id: str) -> dict:
     """Return project branches merged from GitHub refs, monitored branches, and scan history."""
     project = get_owned_project(db, user, project_id)
     default_branch = project.github_default_branch or project.auto_scan_branch or "main"
@@ -1845,15 +1913,8 @@ def list_project_branches(db: Session, user: User, project_id: str) -> dict:
         except Exception as exc:
             logger.debug("Remote branch lookup skipped for project %s: %s", project.id, str(exc)[:160])
 
-    scans = list(
-        db.scalars(
-            select(Scan)
-            .where(Scan.project_id == project.id)
-            .order_by(Scan.created_at.desc())
-            .limit(200)
-        ).all()
-    )
-    latest_by_branch: dict[str, Scan] = {}
+    scans = [s for s in list_scans_v2(db, project_id=project.id, limit=200) if s.status != "deleted"]
+    latest_by_branch: dict[str, ScanView] = {}
     scanned_branches: list[str] = []
     for s in scans:
         b = (s.ref or default_branch).strip()
@@ -1867,12 +1928,7 @@ def list_project_branches(db: Session, user: User, project_id: str) -> dict:
         latest = latest_by_branch.get(name)
         findings_count: int | None = None
         if latest:
-            summary_raw = None
-            if latest.summary_json:
-                try:
-                    summary_raw = json.loads(latest.summary_json)
-                except Exception:
-                    summary_raw = None
+            summary_raw = latest.summary if isinstance(latest.summary, dict) else None
             if isinstance(summary_raw, dict) and summary_raw.get("findings_count") is not None:
                 findings_count = int(summary_raw["findings_count"])
             elif latest.correlated_findings_count is not None:
@@ -1898,48 +1954,50 @@ def list_project_branches(db: Session, user: User, project_id: str) -> dict:
     }
 
 
-def workspace_dashboard(db: Session, user: User) -> dict:
+def workspace_dashboard(db: Session, user: Any) -> dict:
     projects_with_roles = list_projects_with_roles(db, user)
-    projects = [p for p, _role, _st in projects_with_roles]
-    access_filter = _accessible_project_filter(db, user)
+    proj_ids = [p.id for p, _r, _st in projects_with_roles]
     week_ago = utcnow() - timedelta(days=7)
-    scans_week = (
-        db.scalar(
-            select(func.count())
-            .select_from(Scan)
-            .join(Project, Scan.project_id == Project.id)
-            .where(access_filter, Scan.created_at >= week_ago)
+
+    scans_week = 0
+    findings_open = 0
+    if proj_ids:
+        v_scans = table("v_scans_current", column("id"), column("project_id"), column("created_at"), column("status"))
+        v_find = table("v_findings_current", column("scan_id"), column("status"))
+        scans_week = int(
+            db.scalar(
+                select(func.count())
+                .select_from(v_scans)
+                .where(
+                    v_scans.c.project_id.in_(proj_ids),
+                    v_scans.c.created_at >= week_ago,
+                    v_scans.c.status != "deleted",
+                )
+            )
+            or 0
         )
-        or 0
-    )
-    findings_open = (
-        db.scalar(
-            select(func.count())
-            .select_from(Finding)
-            .join(Scan, Finding.scan_id == Scan.id)
-            .join(Project, Scan.project_id == Project.id)
-            .where(access_filter, Finding.status == "open")
+        findings_open = int(
+            db.scalar(
+                select(func.count())
+                .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
+                .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
+            )
+            or 0
         )
-        or 0
-    )
+
     recent = list_scans(db, user, limit=15)
     github = github_svc.connection_status(db, user)
     return {
         "totals": {
-            "projects": len(projects),
+            "projects": len(projects_with_roles),
             "scans_this_week": scans_week,
             "open_findings": findings_open,
         },
         "github": github,
         "recent_scans": [public_scan(scan, name) for scan, name in recent],
-        "projects": [public_project(p, my_role=r, my_invite_status=st) for p, r, st in projects_with_roles[:6]],
+        "projects": [public_project(p, my_role=r, my_invite_status=st, db=db) for p, r, st in projects_with_roles[:6]],
         "charts": _dashboard_charts(db, user),
     }
-
-
-# ============================================================================
-# Phase 6B / Extended: GitHub-Style Directory Search, Invites, Live Status, RBAC
-# ============================================================================
 
 
 def _mask_email_hint(email: str) -> str:
@@ -1952,7 +2010,7 @@ def _mask_email_hint(email: str) -> str:
 
 def search_workspace_users(
     db: Session,
-    actor: User,
+    actor: Any,
     *,
     query: str,
     project_id: str | None = None,
@@ -1962,31 +2020,19 @@ def search_workspace_users(
     if len(clean_q) < 2:
         return []
     limit = min(max(limit, 1), 20)
-    pattern = f"%{clean_q}%"
-    candidates = list(
-        db.scalars(
-            select(User)
-            .where(
-                User.status == "active",
-                User.role != "admin",
-                User.id != actor.id,
-                or_(
-                    User.username.ilike(pattern),
-                    User.display_name.ilike(pattern),
-                    User.email.ilike(pattern),
-                ),
-            )
-            .order_by(User.display_name.asc())
-            .limit(limit * 2)
-        ).all()
-    )
+    candidates = [
+        u
+        for u in list_users_v2(db, status="active", query=clean_q)
+        if u.role != "admin" and u.id != actor.id
+    ]
+    candidates.sort(key=lambda u: (u.display_name or "").lower())
 
-    member_map: dict[str, ProjectMember] = {}
+    member_map: dict[str, MemberView] = {}
     owner_id: str | None = None
     if project_id:
         proj = get_owned_project(db, actor, project_id)
         owner_id = proj.owner_user_id
-        for m in db.scalars(select(ProjectMember).where(ProjectMember.project_id == proj.id)).all():
+        for m in list_project_members_v2(db, proj.id):
             member_map[m.user_id] = m
 
     out: list[dict] = []
@@ -2004,7 +2050,7 @@ def search_workspace_users(
                 "avatar": getattr(u, "avatar", "slate") or "slate",
                 "email_hint": u.email if exact_email else _mask_email_hint(u.email),
                 "existing_role": existing.role if existing else None,
-                "existing_invite_status": getattr(existing, "invite_status", None) if existing else None,
+                "existing_invite_status": existing.invite_status if existing else None,
             }
         )
         if len(out) >= limit:
@@ -2012,7 +2058,7 @@ def search_workspace_users(
     return out
 
 
-def _serialize_project_member(project_id: str, member: ProjectMember, user_row: User) -> dict:
+def _serialize_project_member(project_id: str, member: MemberView, user_row: Any) -> dict:
     return {
         "id": member.id,
         "project_id": project_id,
@@ -2032,9 +2078,9 @@ def _serialize_project_member(project_id: str, member: ProjectMember, user_row: 
     }
 
 
-def list_project_members(db: Session, user: User, project_id: str) -> list[dict]:
+def list_project_members(db: Session, user: Any, project_id: str) -> list[dict]:
     project = get_owned_project(db, user, project_id)
-    owner_user = db.scalar(select(User).where(User.id == project.owner_user_id))
+    owner_user = get_user_by_id(db, project.owner_user_id)
     items: list[dict] = []
     if owner_user:
         items.append(
@@ -2055,15 +2101,8 @@ def list_project_members(db: Session, user: User, project_id: str) -> list[dict]
             }
         )
 
-    members = list(
-        db.scalars(
-            select(ProjectMember)
-            .where(ProjectMember.project_id == project.id)
-            .order_by(ProjectMember.created_at.asc())
-        ).all()
-    )
-    for m in members:
-        u = db.scalar(select(User).where(User.id == m.user_id))
+    for m in list_project_members_v2(db, project.id):
+        u = get_user_by_id(db, m.user_id)
         if not u or u.id == project.owner_user_id:
             continue
         items.append(_serialize_project_member(project.id, m, u))
@@ -2072,7 +2111,7 @@ def list_project_members(db: Session, user: User, project_id: str) -> list[dict]
 
 def add_or_update_project_member(
     db: Session,
-    actor: User,
+    actor: Any,
     project_id: str,
     *,
     email: str | None = None,
@@ -2100,15 +2139,15 @@ def add_or_update_project_member(
             detail="Only the project owner can assign the Security Lead role.",
         )
 
-    target_user: User | None = None
+    target_user = None
     if user_id:
-        target_user = db.scalar(select(User).where(User.id == user_id.strip()))
+        target_user = get_user_by_id(db, user_id.strip())
     elif email and "@" in email.strip() and not email.strip().startswith("@"):
-        target_user = db.scalar(select(User).where(func.lower(User.email) == email.strip().lower()))
+        target_user = get_user_by_email(db, email.strip().lower())
     elif username or (email and email.strip().startswith("@")):
         handle = (username or email or "").strip().lstrip("@").lower()
         if handle:
-            target_user = db.scalar(select(User).where(func.lower(User.username) == handle))
+            target_user = get_user_by_username(db, handle)
 
     if not target_user:
         raise HTTPException(status_code=404, detail="Target user not found. Pick an active verified user.")
@@ -2118,40 +2157,29 @@ def add_or_update_project_member(
         raise HTTPException(status_code=400, detail="User is already the project owner.")
 
     now = utcnow()
-    existing = db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == target_user.id,
-        )
-    )
-    prev_status = getattr(existing, "invite_status", "accepted") if existing is not None else None
+    existing = get_project_member(db, project.id, target_user.id)
+    prev_status = existing.invite_status if existing is not None else None
     is_new_or_reinvite = existing is None or prev_status == "declined"
     next_status = (
         "pending"
         if (require_acceptance and is_new_or_reinvite)
-        else (getattr(existing, "invite_status", "accepted") if existing and require_acceptance else "accepted")
+        else (existing.invite_status if existing and require_acceptance else "accepted")
     )
     should_send_invite_email = is_new_or_reinvite or prev_status == "pending" or next_status == "pending"
 
-    if existing is None:
-        existing = ProjectMember(
-            project_id=project.id,
-            user_id=target_user.id,
-            role=norm_role,
-            invite_status=next_status,
-            added_by_user_id=actor.id,
-            invited_at=now,
-            responded_at=None if next_status == "pending" else now,
-        )
-        db.add(existing)
-    else:
-        existing.role = norm_role
-        existing.invite_status = next_status
-        existing.added_by_user_id = actor.id
-        if next_status == "pending":
-            existing.invited_at = now
-            existing.responded_at = None
-        db.add(existing)
+    member_view = upsert_project_membership(
+        db,
+        project_id=project.id,
+        user_id=target_user.id,
+        role=norm_role,
+        invite_status=next_status,
+        actor_user_id=actor.id,
+        invited_at=now if (existing is None or next_status == "pending") else existing.invited_at,
+        responded_at=None if next_status == "pending" else (existing.responded_at if existing else now),
+        reason="project_member_invited" if next_status == "pending" else "project_member_added",
+        commit=False,
+    )
+    assert member_view is not None
 
     actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
     role_label = norm_role.replace("_", " ").title()
@@ -2182,7 +2210,6 @@ def add_or_update_project_member(
         },
     )
     db.commit()
-    db.refresh(existing)
 
     notif_svc.create_notification(
         db,
@@ -2202,7 +2229,7 @@ def add_or_update_project_member(
         metadata={
             "project_id": project.id,
             "project_name": project.name,
-            "project_member_id": existing.id,
+            "project_member_id": member_view.id,
             "role": norm_role,
             "invite_status": next_status,
         },
@@ -2211,12 +2238,12 @@ def add_or_update_project_member(
         db, project.id, extra_user_ids={target_user.id, actor.id}
     )
 
-    return _serialize_project_member(project.id, existing, target_user)
+    return _serialize_project_member(project.id, member_view, target_user)
 
 
 def update_project_member_role(
     db: Session,
-    actor: User,
+    actor: Any,
     project_id: str,
     member_user_id: str,
     *,
@@ -2233,12 +2260,7 @@ def update_project_member_role(
     norm_role = (role or "").strip().lower()
     if norm_role not in VALID_MEMBER_ROLES:
         raise HTTPException(status_code=400, detail="Invalid role.")
-    member = db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == member_user_id,
-        )
-    )
+    member = get_project_member(db, project.id, member_user_id)
     if not member:
         raise HTTPException(status_code=404, detail="Project member not found.")
     if (norm_role == "security_lead" or member.role == "security_lead") and actor_role != "owner":
@@ -2246,21 +2268,32 @@ def update_project_member_role(
     if member.user_id == actor.id:
         raise HTTPException(status_code=403, detail="You cannot modify your own project role.")
 
-    target_user = db.get(User, member_user_id)
+    target_user = get_user_by_id(db, member_user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    member.role = norm_role
-    if resend_invite and getattr(member, "invite_status", "accepted") in {"declined", "pending"}:
-        member.invite_status = "pending"
-        member.invited_at = utcnow()
-        member.responded_at = None
-        member.added_by_user_id = actor.id
-    db.add(member)
+    reinvite = resend_invite and member.invite_status in {"declined", "pending"}
+    next_status = "pending" if reinvite else member.invite_status
+    next_invited_at = utcnow() if reinvite else member.invited_at
+    next_responded_at = None if reinvite else member.responded_at
+
+    updated_member = upsert_project_membership(
+        db,
+        project_id=project.id,
+        user_id=member_user_id,
+        role=norm_role,
+        invite_status=next_status,
+        actor_user_id=actor.id,
+        invited_at=next_invited_at,
+        responded_at=next_responded_at,
+        reason="project_member_updated",
+        commit=False,
+    )
+    assert updated_member is not None
 
     actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
     role_label = norm_role.replace("_", " ").title()
-    if resend_invite and getattr(member, "invite_status", "accepted") == "pending":
+    if resend_invite and updated_member.invite_status == "pending":
         rate_limiter.check(f"team_invite:{actor.id}:{target_user.id}", 3, 600)
         rate_limiter.check(f"team_invite_proj:{project.id}", 20, 600)
         email_svc.send_project_invite(
@@ -2281,12 +2314,11 @@ def update_project_member_role(
         metadata={
             "project_id": project.id,
             "role": norm_role,
-            "invite_status": member.invite_status,
+            "invite_status": updated_member.invite_status,
             "resend_invite": resend_invite,
         },
     )
     db.commit()
-    db.refresh(member)
 
     notif_svc.create_notification(
         db,
@@ -2299,73 +2331,62 @@ def update_project_member_role(
         body=f"{actor_handle} set your role on {project.name} to {role_label}.",
         action_url=(
             f"/user/projects/{project.id}"
-            if member.invite_status == "accepted"
+            if updated_member.invite_status == "accepted"
             else f"/user/invites/{project.id}"
         ),
-        action_label="Open project" if member.invite_status == "accepted" else "Review invite",
+        action_label="Open project" if updated_member.invite_status == "accepted" else "Review invite",
         metadata={
             "project_id": project.id,
             "project_name": project.name,
-            "project_member_id": member.id,
+            "project_member_id": updated_member.id,
             "role": norm_role,
-            "invite_status": member.invite_status,
+            "invite_status": updated_member.invite_status,
         },
     )
     workspace_broadcaster.broadcast_project_members_updated(
         db, project.id, extra_user_ids={target_user.id, actor.id}
     )
-    return _serialize_project_member(project.id, member, target_user)
+    return _serialize_project_member(project.id, updated_member, target_user)
 
 
 def respond_to_project_invite(
     db: Session,
-    user: User,
+    user: Any,
     project_id: str,
     *,
     decision: str,
 ) -> dict:
+    from app.services.store_projects import list_user_notifications_rows, transition_notification_state
+
     norm = (decision or "").strip().lower()
     if norm not in {"accepted", "declined"}:
         raise HTTPException(status_code=400, detail="Decision must be 'accepted' or 'declined'.")
-    project = db.scalar(select(Project).where(Project.id == project_id))
+    project = get_project(db, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project invitation not found.")
-    member = db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == user.id,
-        )
-    )
+    member = get_project_member(db, project.id, user.id)
     if not member:
         raise HTTPException(status_code=404, detail="Project invitation not found.")
 
     now = utcnow()
-    member.invite_status = norm
-    member.responded_at = now
-    db.add(member)
-
-    # Mark matching invite notifications read and stamp invite_status so UI updates immediately.
-    invite_notifs = list(
-        db.scalars(
-            select(AppNotification).where(
-                AppNotification.user_id == user.id,
-                AppNotification.project_id == project.id,
-                AppNotification.category == "team_invite",
-            )
-        ).all()
+    updated_member = upsert_project_membership(
+        db,
+        project_id=project.id,
+        user_id=user.id,
+        role=member.role,
+        invite_status=norm,
+        actor_user_id=user.id,
+        invited_at=member.invited_at,
+        responded_at=now,
+        reason=f"project_invite_{norm}",
+        commit=False,
     )
-    for n in invite_notifs:
-        if n.read_at is None:
-            n.read_at = now
-        try:
-            meta = json.loads(n.metadata_json or "{}") if n.metadata_json else {}
-            if not isinstance(meta, dict):
-                meta = {}
-        except Exception:
-            meta = {}
-        meta["invite_status"] = norm
-        n.metadata_json = json.dumps(meta)
-        db.add(n)
+    assert updated_member is not None
+
+    invite_views, _, _ = list_user_notifications_rows(db, user.id, category="team_invite", limit=200)
+    for nv in invite_views:
+        if nv.project_id == project.id and nv.read_at is None:
+            transition_notification_state(db, nv.id, user.id, next_state="read", commit=False)
 
     record_audit_event(
         db,
@@ -2375,11 +2396,10 @@ def respond_to_project_invite(
         metadata={"project_id": project.id, "role": member.role, "invite_status": norm},
     )
     db.commit()
-    db.refresh(member)
 
     user_handle = f"@{user.username}" if getattr(user, "username", None) else user.display_name
     inviter_id = member.added_by_user_id or project.owner_user_id
-    role_label = (member.role or "developer").replace("_", " ").title()
+    role_label = (updated_member.role or "developer").replace("_", " ").title()
     notif_svc.create_notification(
         db,
         user_id=inviter_id,
@@ -2396,7 +2416,7 @@ def respond_to_project_invite(
             "project_id": project.id,
             "project_name": project.name,
             "member_user_id": user.id,
-            "role": member.role,
+            "role": updated_member.role,
             "invite_status": norm,
         },
     )
@@ -2418,27 +2438,24 @@ def respond_to_project_invite(
     workspace_broadcaster.broadcast_project_members_updated(
         db, project.id, extra_user_ids={user.id, inviter_id, project.owner_user_id}
     )
-    return _serialize_project_member(project.id, member, user)
+    return _serialize_project_member(project.id, updated_member, user)
 
 
-def list_pending_invites_for_user(db: Session, user: User) -> list[dict]:
-    rows = db.execute(
-        select(ProjectMember, Project)
-        .join(Project, ProjectMember.project_id == Project.id)
-        .where(
-            ProjectMember.user_id == user.id,
-            ProjectMember.invite_status == "pending",
-        )
-        .order_by(ProjectMember.invited_at.desc())
-    ).all()
-    inviter_ids = {m.added_by_user_id or p.owner_user_id for m, p in rows}
-    inviters = (
-        {u.id: u for u in db.scalars(select(User).where(User.id.in_(inviter_ids))).all()}
-        if inviter_ids
-        else {}
-    )
+def list_pending_invites_for_user(db: Session, user: Any) -> list[dict]:
+    pending = list_user_pending_memberships(db, user.id)
+    if not pending:
+        return []
+    proj_map = {p.id: p for p in list_projects_v2(db, ids=[m.project_id for m in pending])}
+    inviter_ids = {
+        m.added_by_user_id or (proj_map[m.project_id].owner_user_id if m.project_id in proj_map else None)
+        for m in pending
+    }
+    inviters = {uid: get_user_by_id(db, uid) for uid in inviter_ids if uid}
     out: list[dict] = []
-    for m, p in rows:
+    for m in pending:
+        p = proj_map.get(m.project_id)
+        if not p:
+            continue
         inviter = inviters.get(m.added_by_user_id or p.owner_user_id)
         out.append(
             {
@@ -2448,7 +2465,7 @@ def list_pending_invites_for_user(db: Session, user: User) -> list[dict]:
                 "github_repo_full_name": p.github_repo_full_name,
                 "role": m.role,
                 "invite_status": m.invite_status,
-                "invited_at": to_iso_utc(getattr(m, "invited_at", None) or m.created_at),
+                "invited_at": to_iso_utc(m.invited_at or m.created_at),
                 "inviter": {
                     "id": inviter.id,
                     "display_name": inviter.display_name,
@@ -2462,19 +2479,14 @@ def list_pending_invites_for_user(db: Session, user: User) -> list[dict]:
     return out
 
 
-def get_project_invite_detail(db: Session, user: User, project_id: str) -> dict:
-    project = db.scalar(select(Project).where(Project.id == project_id))
+def get_project_invite_detail(db: Session, user: Any, project_id: str) -> dict:
+    project = get_project(db, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project invitation not found.")
-    member = db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == user.id,
-        )
-    )
+    member = get_project_member(db, project.id, user.id)
     if not member:
         raise HTTPException(status_code=404, detail="Project invitation not found.")
-    inviter = db.get(User, member.added_by_user_id or project.owner_user_id)
+    inviter = get_user_by_id(db, member.added_by_user_id or project.owner_user_id)
     return {
         "id": member.id,
         "project_id": project.id,
@@ -2482,11 +2494,9 @@ def get_project_invite_detail(db: Session, user: User, project_id: str) -> dict:
         "project_description": project.description or "",
         "github_repo_full_name": project.github_repo_full_name,
         "role": member.role,
-        "invite_status": getattr(member, "invite_status", "accepted") or "accepted",
-        "invited_at": to_iso_utc(getattr(member, "invited_at", None) or member.created_at),
-        "responded_at": to_iso_utc(getattr(member, "responded_at", None))
-        if getattr(member, "responded_at", None)
-        else None,
+        "invite_status": member.invite_status,
+        "invited_at": to_iso_utc(member.invited_at or member.created_at),
+        "responded_at": to_iso_utc(member.responded_at) if member.responded_at else None,
         "inviter": {
             "id": inviter.id,
             "display_name": inviter.display_name,
@@ -2500,21 +2510,26 @@ def get_project_invite_detail(db: Session, user: User, project_id: str) -> dict:
 
 def remove_project_member(
     db: Session,
-    actor: User,
+    actor: Any,
     project_id: str,
     member_user_id: str,
 ) -> None:
     project = get_owned_project(db, actor, project_id, allowed_roles={"owner"}, require_write=True)
-    member = db.scalar(
-        select(ProjectMember).where(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == member_user_id,
-        )
-    )
+    member = get_project_member(db, project.id, member_user_id)
     if not member:
         raise HTTPException(status_code=404, detail="Project member not found.")
 
-    db.delete(member)
+    upsert_project_membership(
+        db,
+        project_id=project.id,
+        user_id=member_user_id,
+        role=member.role,
+        invite_status=member.invite_status,
+        actor_user_id=actor.id,
+        is_removed=True,
+        reason="project_member_removed",
+        commit=False,
+    )
     record_audit_event(
         db,
         action="project.member.removed",
@@ -2528,7 +2543,7 @@ def remove_project_member(
     )
 
 
-def public_suppression(row: FindingSuppression) -> dict:
+def public_suppression(row: SuppressionView | Any) -> dict:
     return {
         "id": row.id,
         "project_id": row.project_id,
@@ -2546,22 +2561,16 @@ def public_suppression(row: FindingSuppression) -> dict:
     }
 
 
-def list_project_suppressions(db: Session, user: User, project_id: str) -> list[dict]:
+def list_project_suppressions(db: Session, user: Any, project_id: str) -> list[dict]:
     project = get_owned_project(db, user, project_id)
     expire_stale_suppressions(db, project.id)
-    rows = list(
-        db.scalars(
-            select(FindingSuppression)
-            .where(FindingSuppression.project_id == project.id)
-            .order_by(FindingSuppression.created_at.desc())
-        ).all()
-    )
+    rows = list_suppressions(db, project.id)
     return [public_suppression(r) for r in rows]
 
 
 def review_finding_suppression(
     db: Session,
-    reviewer: User,
+    reviewer: Any,
     project_id: str,
     suppression_id: str,
     *,
@@ -2580,43 +2589,59 @@ def review_finding_suppression(
     if norm_decision not in {"approved", "rejected"}:
         raise HTTPException(status_code=400, detail="Decision must be 'approved' or 'rejected'.")
 
-    supp = db.scalar(
-        select(FindingSuppression).where(
-            FindingSuppression.id == suppression_id,
-            FindingSuppression.project_id == project.id,
-        )
-    )
+    supp = get_suppression(db, project.id, suppression_id=suppression_id)
     if not supp:
         raise HTTPException(status_code=404, detail="Suppression record not found.")
 
     now = utcnow()
-    supp.status = norm_decision
-    supp.reviewed_by_user_id = reviewer.id
-    supp.reviewed_at = now
-    if review_note:
-        supp.reason = review_note[:512]
-    if expires_in_days is not None and int(expires_in_days) > 0:
-        supp.expires_at = now + timedelta(days=int(expires_in_days))
+    next_expires = (
+        now + timedelta(days=int(expires_in_days))
+        if (expires_in_days is not None and int(expires_in_days) > 0)
+        else supp.expires_at
+    )
+    updated_supp = upsert_suppression(
+        db,
+        project_id=project.id,
+        fingerprint=supp.fingerprint,
+        reason=review_note[:512] if review_note else supp.reason,
+        created_by_user_id=supp.created_by_user_id,
+        status=norm_decision,
+        suppression_type=supp.suppression_type,
+        justification=supp.justification,
+        requested_by_user_id=supp.requested_by_user_id,
+        reviewed_by_user_id=reviewer.id,
+        reviewed_at=now,
+        expires_at=next_expires,
+        actor_user_id=reviewer.id,
+        suppression_id=supp.id,
+        commit=False,
+    )
+    assert updated_supp is not None
 
-    db.add(supp)
-
-    # Apply decision across project scans matching this fingerprint
-    scan_ids = list(db.scalars(select(Scan.id).where(Scan.project_id == project.id)).all())
-    if scan_ids and supp.fingerprint:
-        matching_findings = list(
-            db.scalars(
-                select(Finding).where(
-                    Finding.scan_id.in_(scan_ids),
-                    Finding.fingerprint == supp.fingerprint,
-                )
-            ).all()
-        )
-        for f in matching_findings:
-            if norm_decision == "approved":
-                f.status = "false_positive"
-            elif norm_decision == "rejected" and f.status == "false_positive":
-                f.status = "open"
-            db.add(f)
+    scans = list_scans_v2(db, project_id=project.id, limit=500)
+    if supp.fingerprint:
+        for s in scans:
+            for f in list_scan_findings(db, s.id):
+                if f.fingerprint != supp.fingerprint:
+                    continue
+                if norm_decision == "approved" and f.status != "false_positive":
+                    append_finding_workflow(
+                        db,
+                        f.id,
+                        status="false_positive",
+                        actor_user_id=reviewer.id,
+                        reason="suppression_approved",
+                        commit=False,
+                    )
+                elif norm_decision == "rejected" and f.status == "false_positive":
+                    append_finding_workflow(
+                        db,
+                        f.id,
+                        status="open",
+                        actor_user_id=reviewer.id,
+                        reason="suppression_rejected",
+                        commit=False,
+                    )
 
     record_audit_event(
         db,
@@ -2625,300 +2650,10 @@ def review_finding_suppression(
         target_user_id=supp.requested_by_user_id or supp.created_by_user_id,
         metadata={
             "project_id": project.id,
-            "suppression_id": supp.id,
-            "fingerprint": supp.fingerprint,
+            "suppression_id": updated_supp.id,
+            "fingerprint": updated_supp.fingerprint,
             "decision": norm_decision,
         },
     )
     db.commit()
-    db.refresh(supp)
-    return public_suppression(supp)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    return public_suppression(updated_supp)

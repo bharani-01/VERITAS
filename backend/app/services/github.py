@@ -9,7 +9,6 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import (
@@ -20,7 +19,13 @@ from app.core.config import (
 )
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.time import ensure_utc, utcnow
-from app.models import GitHubConnection, User
+from app.services.store_common import GitHubConnView
+from app.services.store_identity import (
+    get_active_github_connection,
+    get_user_by_id,
+    mark_github_connection_flags,
+    upsert_github_connection,
+)
 
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -55,27 +60,21 @@ def require_github_configured() -> None:
         raise HTTPException(status_code=503, detail="GitHub integration is not configured on this server.")
 
 
-def active_connection(db: Session, user: User) -> GitHubConnection | None:
-    conn = db.scalar(
-        select(GitHubConnection).where(
-            GitHubConnection.user_id == user.id,
-            GitHubConnection.revoked_at.is_(None),
-        )
-    )
-    return conn
+def active_connection(db: Session, user: Any) -> GitHubConnView | None:
+    return get_active_github_connection(db, user.id)
 
 
-def resolve_repo_owner_user(db: Session, actor: User, project: Any) -> User:
+def resolve_repo_owner_user(db: Session, actor: Any, project: Any) -> Any:
     """Resolve the GitHub credential holder for a linked project (project owner first)."""
     owner_id = getattr(project, "owner_user_id", None)
     if owner_id and owner_id != getattr(actor, "id", None):
-        owner = db.get(User, owner_id)
+        owner = get_user_by_id(db, owner_id)
         if owner is not None:
             return owner
     return actor
 
 
-def _try_refresh_token(db: Session, conn: GitHubConnection) -> str | None:
+def _try_refresh_token(db: Session, conn: GitHubConnView) -> str | None:
     """Automatically exchange a GitHub App refresh_token for a fresh access_token."""
     if not conn.refresh_token_encrypted:
         return None
@@ -101,44 +100,52 @@ def _try_refresh_token(db: Session, conn: GitHubConnection) -> str | None:
         new_access = data.get("access_token")
         if not new_access:
             return None
-        conn.token_encrypted = encrypt_secret(new_access)
-        if data.get("refresh_token"):
-            conn.refresh_token_encrypted = encrypt_secret(data["refresh_token"])
         expires_in = data.get("expires_in")
-        if isinstance(expires_in, (int, float)) and expires_in > 0:
-            conn.token_expires_at = utcnow() + timedelta(seconds=int(expires_in))
-        conn.needs_reauth = False
-        db.add(conn)
-        db.commit()
-        db.refresh(conn)
+        next_exp = (
+            utcnow() + timedelta(seconds=int(expires_in))
+            if isinstance(expires_in, (int, float)) and expires_in > 0
+            else None
+        )
+        mark_github_connection_flags(
+            db,
+            conn.user_id,
+            token_encrypted=encrypt_secret(new_access),
+            refresh_token_encrypted=encrypt_secret(data["refresh_token"]) if data.get("refresh_token") else None,
+            token_expires_at=next_exp,
+            needs_reauth=False,
+            reason="github_token_refreshed",
+            commit=True,
+        )
         return new_access
     except Exception:
         return None
 
 
-def _is_token_expiring(conn: GitHubConnection, margin_seconds: int = 120) -> bool:
+def _is_token_expiring(conn: GitHubConnView, margin_seconds: int = 120) -> bool:
     if not conn.token_expires_at:
         return False
     return ensure_utc(conn.token_expires_at) <= utcnow() + timedelta(seconds=margin_seconds)
 
 
-def connection_status(db: Session, user: User) -> dict:
+def connection_status(db: Session, user: Any) -> dict:
     report = github_config_report()
     conn = active_connection(db, user)
     if conn and _is_token_expiring(conn, margin_seconds=300):
         _try_refresh_token(db, conn)
+        conn = active_connection(db, user)
     # Self-heal stale needs_reauth (false positives or recovered tokens).
     if conn and conn.needs_reauth:
-        if not _try_refresh_token(db, conn):
+        if _try_refresh_token(db, conn):
+            conn = active_connection(db, user)
+        else:
             try:
                 token = decrypt_secret(conn.token_encrypted)
                 with httpx.Client(timeout=10.0) as client:
                     resp = client.get(f"{GITHUB_API}/user", headers=_github_headers(token))
                 if resp.status_code == 200:
-                    conn.needs_reauth = False
-                    db.add(conn)
-                    db.commit()
-                    db.refresh(conn)
+                    conn = mark_github_connection_flags(
+                        db, conn.user_id, needs_reauth=False, reason="github_reauth_healed", commit=True
+                    )
             except ValueError:
                 logging.getLogger(__name__).debug("GitHub token decrypt skipped during self-heal")
             except Exception as exc:
@@ -156,15 +163,13 @@ def connection_status(db: Session, user: User) -> dict:
     }
 
 
-def mark_needs_reauth(db: Session, conn: GitHubConnection | None) -> None:
+def mark_needs_reauth(db: Session, conn: GitHubConnView | None) -> None:
     if not conn:
         return
-    conn.needs_reauth = True
-    db.add(conn)
-    db.commit()
+    mark_github_connection_flags(db, conn.user_id, needs_reauth=True, reason="github_needs_reauth", commit=True)
 
 
-def begin_oauth(user: User) -> str:
+def begin_oauth(user: Any) -> str:
     require_github_configured()
     state = secrets.token_urlsafe(32)
     _oauth_states[state] = user.id
@@ -195,7 +200,7 @@ def _github_headers(token: str) -> dict[str, str]:
     }
 
 
-def complete_oauth(db: Session, *, code: str, state: str) -> GitHubConnection:
+def complete_oauth(db: Session, *, code: str, state: str) -> GitHubConnView:
     require_github_configured()
     user_id = _consume_state(state)
     with httpx.Client(timeout=20.0) as client:
@@ -226,48 +231,40 @@ def complete_oauth(db: Session, *, code: str, state: str) -> GitHubConnection:
         user_resp.raise_for_status()
         gh_user = user_resp.json()
 
-    existing = db.scalar(select(GitHubConnection).where(GitHubConnection.user_id == user_id))
-    if existing:
-        existing.github_user_id = int(gh_user["id"])
-        existing.github_login = gh_user["login"]
-        existing.avatar_url = gh_user.get("avatar_url")
-        existing.token_encrypted = encrypt_secret(access_token)
-        existing.refresh_token_encrypted = encrypt_secret(refresh_token) if refresh_token else None
-        existing.token_expires_at = expires_at
-        existing.scopes = scopes
-        existing.connected_at = utcnow()
-        existing.revoked_at = None
-        existing.needs_reauth = False
-        conn = existing
-    else:
-        conn = GitHubConnection(
-            user_id=user_id,
-            github_user_id=int(gh_user["id"]),
-            github_login=gh_user["login"],
-            avatar_url=gh_user.get("avatar_url"),
-            token_encrypted=encrypt_secret(access_token),
-            refresh_token_encrypted=encrypt_secret(refresh_token) if refresh_token else None,
-            token_expires_at=expires_at,
-            scopes=scopes,
-            needs_reauth=False,
-        )
-        db.add(conn)
-    db.commit()
-    db.refresh(conn)
+    conn = upsert_github_connection(
+        db,
+        user_id,
+        github_user_id=int(gh_user["id"]),
+        github_login=gh_user["login"],
+        avatar_url=gh_user.get("avatar_url"),
+        token_encrypted=encrypt_secret(access_token),
+        refresh_token_encrypted=encrypt_secret(refresh_token) if refresh_token else None,
+        token_expires_at=expires_at,
+        scopes=scopes,
+        needs_reauth=False,
+        is_revoked=False,
+        reason="github_connected",
+        commit=True,
+    )
+    assert conn is not None
     return conn
 
 
-def disconnect(db: Session, user: User) -> None:
+def disconnect(db: Session, user: Any) -> None:
     conn = active_connection(db, user)
     if not conn:
         return
-    conn.revoked_at = utcnow()
-    conn.token_encrypted = encrypt_secret(secrets.token_urlsafe(16))
-    db.add(conn)
-    db.commit()
+    mark_github_connection_flags(
+        db,
+        user.id,
+        token_encrypted=encrypt_secret(secrets.token_urlsafe(16)),
+        is_revoked=True,
+        reason="github_disconnected",
+        commit=True,
+    )
 
 
-def _raise_github_auth(db: Session, conn: GitHubConnection) -> None:
+def _raise_github_auth(db: Session, conn: GitHubConnView) -> None:
     mark_needs_reauth(db, conn)
     raise HTTPException(status_code=400, detail="GitHub authorization expired. Reconnect GitHub.")
 
@@ -280,21 +277,21 @@ def _raise_github_forbidden() -> None:
     )
 
 
-def _note_github_ok(db: Session, conn: GitHubConnection) -> None:
+def _note_github_ok(db: Session, conn: GitHubConnView) -> None:
     if conn.needs_reauth:
-        conn.needs_reauth = False
-        db.add(conn)
-        db.commit()
+        mark_github_connection_flags(
+            db, conn.user_id, needs_reauth=False, reason="github_api_recovered", commit=True
+        )
 
 
-def _handle_github_http(db: Session, conn: GitHubConnection, resp: httpx.Response) -> None:
+def _handle_github_http(db: Session, conn: GitHubConnView, resp: httpx.Response) -> None:
     if resp.status_code == 401:
         _raise_github_auth(db, conn)
     if resp.status_code == 403:
         _raise_github_forbidden()
 
 
-def _access_token(db: Session, user: User) -> tuple[GitHubConnection, str]:
+def _access_token(db: Session, user: Any) -> tuple[GitHubConnView, str]:
     conn = active_connection(db, user)
     if not conn:
         raise HTTPException(status_code=400, detail="Connect GitHub before listing repositories.")
@@ -312,7 +309,7 @@ def _access_token(db: Session, user: User) -> tuple[GitHubConnection, str]:
     return conn, token
 
 
-def list_owned_repos(db: Session, user: User, *, page: int = 1, per_page: int = 30) -> list[dict[str, Any]]:
+def list_owned_repos(db: Session, user: Any, *, page: int = 1, per_page: int = 30) -> list[dict[str, Any]]:
     conn, token = _access_token(db, user)
     page = max(page, 1)
     per_page = min(max(per_page, 1), 100)
@@ -358,7 +355,7 @@ def list_owned_repos(db: Session, user: User, *, page: int = 1, per_page: int = 
     return owned
 
 
-def verify_owned_repo(db: Session, user: User, github_repo_id: int) -> dict[str, Any]:
+def verify_owned_repo(db: Session, user: Any, github_repo_id: int) -> dict[str, Any]:
     """Server-side re-check: fetch repo by id and require owner == connected GitHub user."""
     conn, token = _access_token(db, user)
     with httpx.Client(timeout=20.0) as client:
@@ -392,7 +389,7 @@ def verify_owned_repo(db: Session, user: User, github_repo_id: int) -> dict[str,
     }
 
 
-def list_repo_refs(db: Session, user: User, full_name: str) -> dict[str, Any]:
+def list_repo_refs(db: Session, user: Any, full_name: str) -> dict[str, Any]:
     """List branches and tags for owner/repo (capped)."""
     conn, token = _access_token(db, user)
     owner_repo = (full_name or "").strip()
@@ -432,7 +429,7 @@ def list_repo_refs(db: Session, user: User, full_name: str) -> dict[str, Any]:
 
 def create_repo_push_webhook(
     db: Session,
-    user: User,
+    user: Any,
     *,
     full_name: str,
     secret: str,
@@ -493,7 +490,7 @@ def create_repo_push_webhook(
 
 def delete_repo_webhook(
     db: Session,
-    user: User,
+    user: Any,
     *,
     full_name: str,
     hook_id: int,
@@ -540,7 +537,7 @@ def _parse_owner_repo(full_name: str) -> tuple[str, str, str]:
 
 def get_repo_file_content(
     db: Session,
-    user: User,
+    user: Any,
     *,
     full_name: str,
     path: str,
@@ -590,7 +587,7 @@ def get_repo_file_content(
 def _verify_pr_repo_access(
     client: httpx.Client,
     db: Session,
-    conn: GitHubConnection,
+    conn: GitHubConnView,
     token: str,
     *,
     owner_repo: str,
@@ -628,7 +625,7 @@ def _verify_pr_repo_access(
 
 def create_remediation_pr(
     db: Session,
-    user: User,
+    user: Any,
     *,
     full_name: str,
     base_branch: str | None = None,

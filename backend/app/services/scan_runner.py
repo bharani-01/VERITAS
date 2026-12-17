@@ -10,17 +10,28 @@ from queue import Empty, Queue
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import select
+from typing import Any
 
 from app.core import database as db
 from app.core.logging import log_action
 from app.core.time import ensure_utc, utcnow
-from app.models import AppNotification, Finding, FindingSuppression, Project, Scan, User
 from app.services.ai_report import generate_final_report
 from app.services.compliance import compute_finding_sla
 from app.services.correlator import correlate_findings
 from app.services.engines.dast_probe import run_dast_probe
 from app.services.engines.trivy_sbom import run_trivy_sbom
+from app.services.store_identity import get_user_by_id
+from app.services.store_projects import get_project
+from app.services.store_scans import (
+    append_scan_commit_context,
+    append_scan_state,
+    create_finding_occurrence,
+    get_scan,
+    list_scans,
+    list_suppressions,
+    supersede_scan_findings,
+    upsert_scan_progress,
+)
 from app.services.threat_intel import enrich_findings_with_intel
 from app.services.ws_hub import workspace_broadcaster
 
@@ -99,7 +110,7 @@ def estimate_eta_seconds(
     return max(25, int(total * 0.1 + parallel_engines * level + ai))
 
 
-def _initial_eta(scan: Scan) -> int:
+def _initial_eta(scan: Any) -> int:
     prev = _read_progress(scan)
     raw = prev.get("eta_initial_seconds")
     try:
@@ -113,7 +124,7 @@ def _initial_eta(scan: Scan) -> int:
         return 180
 
 
-def _remaining_eta(scan: Scan, percent: int) -> int:
+def _remaining_eta(scan: Any, percent: int) -> int:
     """
     Live ETA from elapsed wall time + percent complete.
     Avoids the old bug of repeatedly dividing a shrinking eta_seconds into ~5–9s.
@@ -169,7 +180,7 @@ PHASE_LABELS = {
 _SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
 
 
-def _parse_options(scan: Scan) -> dict:
+def _parse_options(scan: Any) -> dict:
     raw = getattr(scan, "options_json", None)
     default = {
         "engines": list(DEFAULT_ENGINES),
@@ -210,7 +221,9 @@ class ScanCancelled(Exception):
     pass
 
 
-def _read_progress(scan: Scan) -> dict:
+def _read_progress(scan: Any) -> dict:
+    if isinstance(getattr(scan, "progress", None), dict):
+        return dict(scan.progress)
     if not scan.progress_json:
         return {}
     try:
@@ -222,7 +235,7 @@ def _read_progress(scan: Scan) -> dict:
 
 def _set_progress(
     session,
-    scan: Scan,
+    scan: Any,
     *,
     phase: str,
     percent: int,
@@ -234,7 +247,6 @@ def _set_progress(
     logs = [] if clear_logs else list(prev.get("logs") or [])
     if log:
         logs.append({"t": utcnow().isoformat(), "msg": log[:240]})
-    # Cap so progress_json stays small
     logs = logs[-100:]
     pct = max(0, min(100, int(percent)))
     initial = prev.get("eta_initial_seconds")
@@ -247,40 +259,37 @@ def _set_progress(
         eta_remaining = _remaining_eta(scan, pct)
     if pct >= 100:
         eta_remaining = 0
-    scan.progress_json = json.dumps(
-        {
-            "phase": phase,
-            "label": PHASE_LABELS.get(phase, "Working…"),
-            "percent": pct,
-            "eta_remaining_seconds": eta_remaining,
-            "eta_initial_seconds": int(initial),
-            "logs": logs,
-            "findings_so_far": int(prev.get("findings_so_far") or 0),
-        }
-    )
+    progress_dict = {
+        "phase": phase,
+        "label": PHASE_LABELS.get(phase, "Working…"),
+        "percent": pct,
+        "eta_remaining_seconds": eta_remaining,
+        "eta_initial_seconds": int(initial),
+        "logs": logs,
+        "findings_so_far": int(prev.get("findings_so_far") or 0),
+    }
+    upsert_scan_progress(session, scan.id, progress_dict, commit=True)
+    scan.progress = progress_dict
     if eta_remaining is not None:
         scan.eta_seconds = eta_remaining
-    session.add(scan)
-    session.commit()
     workspace_broadcaster.broadcast_scan(session, scan)
 
 
-def _bump_findings_so_far(session, scan: Scan, count: int) -> None:
+def _bump_findings_so_far(session, scan: Any, count: int) -> None:
     prev = _read_progress(scan)
     total = int(prev.get("findings_so_far") or 0) + max(0, count)
     prev["findings_so_far"] = total
     prev["logs"] = list(prev.get("logs") or [])
     if "eta_initial_seconds" not in prev:
         prev["eta_initial_seconds"] = _initial_eta(scan)
-    scan.progress_json = json.dumps(prev)
-    session.add(scan)
-    session.commit()
+    upsert_scan_progress(session, scan.id, prev, commit=True)
+    scan.progress = prev
     workspace_broadcaster.broadcast_scan(session, scan)
 
 
 def _log_engine_results(
     session,
-    scan: Scan,
+    scan: Any,
     *,
     phase: str,
     percent: int,
@@ -322,9 +331,9 @@ def _log_engine_results(
         )
 
 
-def _check_cancel(session, scan: Scan) -> None:
-    session.refresh(scan)
-    if scan.cancel_requested:
+def _check_cancel(session, scan: Any) -> None:
+    fresh = get_scan(session, scan.id)
+    if fresh and fresh.cancel_requested:
         raise ScanCancelled()
 
 
@@ -341,7 +350,7 @@ def _playbook_for(family: str, severity: str) -> list[dict]:
     return [{"title": "Recommended countermeasure", "steps": tips.get(family, tips["other"]), "severity": severity}]
 
 
-def _notify(session, scan: Scan, project: Project, user: User, summary: dict) -> None:
+def _notify(session, scan: Any, project: Any, user: Any, summary: dict) -> None:
     try:
         from app.services.notifications import notify_scan_finished_all
 
@@ -480,24 +489,37 @@ def run_scan_job(scan_id: str) -> None:
     workdir: Path | None = None
     try:
         with db.SessionLocal() as session:
-            scan = session.get(Scan, scan_id)
+            scan = get_scan(session, scan_id)
             if not scan:
                 return
-            project = session.get(Project, scan.project_id)
-            user = session.get(User, scan.created_by_user_id)
+            project = get_project(session, scan.project_id)
+            user = get_user_by_id(session, scan.created_by_user_id)
             if not project or not user:
-                scan.status = "failed"
-                scan.error_message = "Missing project or user."
-                scan.finished_at = utcnow()
-                session.add(scan)
-                session.commit()
+                append_scan_state(
+                    session,
+                    scan.id,
+                    status="failed",
+                    error_message="Missing project or user.",
+                    finished_at=utcnow(),
+                    eta_seconds=0,
+                    reason="missing_project_or_user",
+                    commit=True,
+                )
                 return
 
             if scan.cancel_requested:
-                scan.status = "cancelled"
-                scan.finished_at = utcnow()
-                session.add(scan)
-                session.commit()
+                scan = (
+                    append_scan_state(
+                        session,
+                        scan.id,
+                        status="cancelled",
+                        finished_at=utcnow(),
+                        eta_seconds=0,
+                        reason="cancelled_before_start",
+                        commit=True,
+                    )
+                    or scan
+                )
                 _set_progress(
                     session,
                     scan,
@@ -508,11 +530,18 @@ def run_scan_job(scan_id: str) -> None:
                 )
                 return
 
-            scan.status = "running"
-            scan.started_at = utcnow()
-            scan.error_message = None
-            session.add(scan)
-            session.commit()
+            scan = (
+                append_scan_state(
+                    session,
+                    scan.id,
+                    status="running",
+                    started_at=utcnow(),
+                    clear_error=True,
+                    reason="scan_running",
+                    commit=True,
+                )
+                or scan
+            )
             log_action(
                 "SCAN",
                 "scan_started",
@@ -548,18 +577,22 @@ def run_scan_job(scan_id: str) -> None:
                         session, user, project, workdir, ref=scan.ref, commit_sha=scan.commit_sha
                     )
                     repo_path = Path(repo_dir)
-                    scan.commit_sha = git_meta.get("commit_sha") or scan.commit_sha
-                    scan.commit_short = (
-                        git_meta.get("commit_short")
-                        or (scan.commit_sha[:7] if scan.commit_sha else None)
-                        or scan.commit_short
+                    c_sha = git_meta.get("commit_sha") or scan.commit_sha
+                    c_short = git_meta.get("commit_short") or (c_sha[:7] if c_sha else None) or scan.commit_short
+                    c_msg = git_meta.get("commit_message") or scan.commit_message
+                    c_auth = git_meta.get("commit_author") or scan.commit_author
+                    c_hist = git_meta.get("history") if git_meta.get("history") else None
+                    append_scan_commit_context(
+                        session,
+                        scan.id,
+                        commit_sha=c_sha,
+                        commit_short=c_short,
+                        commit_message=c_msg,
+                        commit_author=c_auth,
+                        history=c_hist,
+                        commit=True,
                     )
-                    scan.commit_message = git_meta.get("commit_message") or scan.commit_message
-                    scan.commit_author = git_meta.get("commit_author") or scan.commit_author
-                    if git_meta.get("history"):
-                        scan.git_history_json = json.dumps(git_meta.get("history") or [])
-                    session.add(scan)
-                    session.commit()
+                    scan = get_scan(session, scan.id) or scan
                     short = scan.commit_short or (scan.commit_sha or "")[:7]
                     _set_progress(
                         session,
@@ -914,14 +947,9 @@ def run_scan_job(scan_id: str) -> None:
 
                 expire_stale_suppressions(session, project.id)
                 suppressed = {
-                    row.fingerprint
-                    for row in session.scalars(
-                        select(FindingSuppression).where(
-                            FindingSuppression.project_id == project.id,
-                            FindingSuppression.status == "approved",
-                        )
-                    ).all()
-                    if row.fingerprint
+                    s.fingerprint
+                    for s in list_suppressions(session, project.id, status_filter="approved")
+                    if s.fingerprint
                 }
 
 
@@ -1031,8 +1059,7 @@ def run_scan_job(scan_id: str) -> None:
                     percent=95,
                     log=f"Saving {len(findings_out)} finding(s)…",
                 )
-                for old in session.scalars(select(Finding).where(Finding.scan_id == scan.id)):
-                    session.delete(old)
+                supersede_scan_findings(session, scan.id, actor_user_id=user.id)
                 session.commit()
 
                 severity_counts: Counter[str] = Counter()
@@ -1061,50 +1088,46 @@ def run_scan_job(scan_id: str) -> None:
                         raw_meta.get("effective_priority_score")
                         or nf.risk_score(criticality=project.criticality)
                     )
-                    sla_due_at, sla_breached = compute_finding_sla(
+                    sla_due_at, _ = compute_finding_sla(
                         project,
                         severity=nf.severity,
                         is_kev=is_kev,
                     )
-                    if status in ("false_positive", "fixed"):
-                        sla_breached = False
 
-                    session.add(
-                        Finding(
-                            scan_id=scan.id,
-                            engine=nf.engine,
-                            rule_id=nf.rule_id,
-                            vuln_family=nf.vuln_family,
-                            cwe=nf.cwe,
-                            owasp_category=nf.owasp_category,
-                            severity=nf.severity,
-                            title=nf.title[:512],
-                            message=nf.message,
-                            file_path=nf.file_path,
-                            line_start=nf.line_start,
-                            line_end=nf.line_end,
-                            snippet=nf.snippet,
-                            risk_score=nf.risk_score(criticality=project.criticality),
-                            status=status,
-                            fingerprint=fp,
-                            ai_verdict=ai_verdict,
-                            ai_rationale=ai_rationale,
-                            countermeasures_json=json.dumps(
-                                _countermeasures_for(nf, nf.vuln_family, nf.severity)
-                            ),
-                            raw_json=json.dumps(nf.raw)[:20000] if nf.raw else None,
-                            cve_id=cve_id,
-                            matched_engines_json=json.dumps(matched_engines),
-                            engine_count=engine_count,
-                            confidence_level=confidence_level,
-                            epss_score=epss_score,
-                            epss_percentile=epss_percentile,
-                            is_kev=is_kev,
-                            kev_due_date=kev_due_date,
-                            effective_priority_score=priority_score,
-                            sla_due_at=sla_due_at,
-                            sla_breached=sla_breached,
-                        )
+                    create_finding_occurrence(
+                        session,
+                        scan_id=scan.id,
+                        engine=nf.engine,
+                        rule_id=nf.rule_id,
+                        vuln_family=nf.vuln_family,
+                        cwe=nf.cwe,
+                        owasp_category=nf.owasp_category,
+                        cve_id=cve_id,
+                        matched_engines=matched_engines,
+                        engine_count=engine_count,
+                        confidence_level=confidence_level,
+                        epss_score=epss_score,
+                        epss_percentile=epss_percentile,
+                        is_kev=is_kev,
+                        kev_due_date=kev_due_date,
+                        effective_priority_score=priority_score,
+                        sla_due_at=sla_due_at,
+                        severity=nf.severity,
+                        title=nf.title[:512],
+                        message=nf.message,
+                        file_path=nf.file_path,
+                        line_start=nf.line_start,
+                        line_end=nf.line_end,
+                        snippet=nf.snippet,
+                        risk_score=nf.risk_score(criticality=project.criticality),
+                        status=status,
+                        fingerprint=fp,
+                        ai_verdict=ai_verdict,
+                        ai_rationale=ai_rationale,
+                        countermeasures=_countermeasures_for(nf, nf.vuln_family, nf.severity),
+                        raw_payload=nf.raw,
+                        actor_user_id=user.id,
+                        commit=False,
                     )
 
 
@@ -1161,24 +1184,33 @@ def run_scan_job(scan_id: str) -> None:
                     "policy_failed": policy_failed,
                     "fail_severity": fail_at,
                 }
-                scan.raw_findings_count = raw_findings_count
-                scan.correlated_findings_count = len(findings_out)
-                scan.kev_findings_count = kev_count
-                scan.summary_json = json.dumps(summary)
-                scan.risk_summary_json = json.dumps(
-                    {"max_risk": max_risk, "open_findings": open_count, "by_severity": dict(severity_counts)}
+                err_msg = (
+                    f"Severity policy failed: open finding at or above '{fail_at}'."[:1000]
+                    if policy_failed
+                    else None
                 )
-                if policy_failed:
-                    scan.status = "failed"
-                    scan.error_message = (
-                        f"Severity policy failed: open finding at or above '{fail_at}'."
-                    )[:1000]
-                else:
-                    scan.status = "completed"
-                    scan.error_message = None
-                scan.finished_at = utcnow()
-                session.add(scan)
-                session.commit()
+                scan = (
+                    append_scan_state(
+                        session,
+                        scan.id,
+                        status="failed" if policy_failed else "completed",
+                        error_message=err_msg,
+                        clear_error=(not policy_failed),
+                        raw_findings_count=raw_findings_count,
+                        correlated_findings_count=len(findings_out),
+                        kev_findings_count=kev_count,
+                        findings_count=len(findings_out),
+                        max_risk=max_risk,
+                        summary=summary,
+                        risk_summary={"max_risk": max_risk, "open_findings": open_count, "by_severity": dict(severity_counts)},
+                        finished_at=utcnow(),
+                        eta_seconds=0,
+                        actor_user_id=user.id,
+                        reason="policy_failed" if policy_failed else "scan_completed",
+                        commit=True,
+                    )
+                    or scan
+                )
                 _set_progress(
                     session,
                     scan,
@@ -1191,9 +1223,6 @@ def run_scan_job(scan_id: str) -> None:
                         else f"Scan complete — {len(findings_out)} finding(s)"
                     ),
                 )
-                scan.eta_seconds = 0
-                session.add(scan)
-                session.commit()
                 _notify(session, scan, project, user, summary)
                 _alert_ops(session, scan, project, user, engine_meta)
                 _log_scan_outcome(
@@ -1205,11 +1234,20 @@ def run_scan_job(scan_id: str) -> None:
                     max_risk=max_risk,
                 )
             except ScanCancelled:
-                scan.status = "cancelled"
-                scan.error_message = "Scan cancelled by user."
-                scan.finished_at = utcnow()
-                session.add(scan)
-                session.commit()
+                scan = (
+                    append_scan_state(
+                        session,
+                        scan.id,
+                        status="cancelled",
+                        error_message="Scan cancelled by user.",
+                        finished_at=utcnow(),
+                        eta_seconds=0,
+                        actor_user_id=user.id,
+                        reason="scan_cancelled",
+                        commit=True,
+                    )
+                    or scan
+                )
                 _set_progress(
                     session,
                     scan,
@@ -1218,17 +1256,23 @@ def run_scan_job(scan_id: str) -> None:
                     eta_remaining=0,
                     log="Scan cancelled",
                 )
-                scan.eta_seconds = 0
-                session.add(scan)
-                session.commit()
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _log_scan_outcome(scan, project, user)
             except CloneError as exc:
-                scan.status = "failed"
-                scan.error_message = str(exc)[:1000]
-                scan.finished_at = utcnow()
-                session.add(scan)
-                session.commit()
+                scan = (
+                    append_scan_state(
+                        session,
+                        scan.id,
+                        status="failed",
+                        error_message=str(exc)[:1000],
+                        finished_at=utcnow(),
+                        eta_seconds=0,
+                        actor_user_id=user.id,
+                        reason="clone_failed",
+                        commit=True,
+                    )
+                    or scan
+                )
                 _set_progress(
                     session,
                     scan,
@@ -1237,18 +1281,25 @@ def run_scan_job(scan_id: str) -> None:
                     eta_remaining=0,
                     log=f"Clone failed: {str(exc)[:160]}",
                 )
-                session.add(scan)
-                session.commit()
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _alert_ops(session, scan, project, user, engine_meta)
                 _log_scan_outcome(scan, project, user)
             except Exception as exc:
                 logger.exception("Scan %s failed", scan.id)
-                scan.status = "failed"
-                scan.error_message = str(exc)[:1000]
-                scan.finished_at = utcnow()
-                session.add(scan)
-                session.commit()
+                scan = (
+                    append_scan_state(
+                        session,
+                        scan.id,
+                        status="failed",
+                        error_message=str(exc)[:1000],
+                        finished_at=utcnow(),
+                        eta_seconds=0,
+                        actor_user_id=user.id,
+                        reason="scan_failed",
+                        commit=True,
+                    )
+                    or scan
+                )
                 _set_progress(
                     session,
                     scan,
@@ -1257,8 +1308,6 @@ def run_scan_job(scan_id: str) -> None:
                     eta_remaining=0,
                     log=f"Scan failed: {str(exc)[:160]}",
                 )
-                session.add(scan)
-                session.commit()
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _alert_ops(session, scan, project, user, engine_meta)
                 _log_scan_outcome(scan, project, user)
@@ -1284,39 +1333,55 @@ def _recover_orphaned_scans() -> None:
     try:
         purge_all_scan_workdirs()
         with db.SessionLocal() as session:
-            rows = session.scalars(
-                select(Scan).where(Scan.status.in_(("queued", "running"))).order_by(Scan.created_at.asc())
-            ).all()
+            rows = list_scans(session, status_in=["queued", "running"], limit=200)
+            requeue_ids: list[str] = []
             for scan in rows:
                 if scan.cancel_requested:
-                    scan.status = "cancelled"
-                    scan.finished_at = utcnow()
-                    scan.progress_json = json.dumps(
+                    append_scan_state(
+                        session,
+                        scan.id,
+                        status="cancelled",
+                        finished_at=utcnow(),
+                        eta_seconds=0,
+                        reason="orphan_cancelled",
+                        commit=False,
+                    )
+                    upsert_scan_progress(
+                        session,
+                        scan.id,
                         {
                             "phase": "cancelled",
                             "label": PHASE_LABELS["cancelled"],
                             "percent": 100,
                             "eta_remaining_seconds": 0,
-                        }
+                        },
+                        commit=False,
                     )
-                    session.add(scan)
                     continue
-                scan.status = "queued"
-                scan.error_message = None
-                scan.finished_at = None
-                scan.progress_json = json.dumps(
+                append_scan_state(
+                    session,
+                    scan.id,
+                    status="queued",
+                    clear_error=True,
+                    clear_finished_at=True,
+                    reason="orphan_requeued",
+                    commit=False,
+                )
+                upsert_scan_progress(
+                    session,
+                    scan.id,
                     {
                         "phase": "queued",
                         "label": PHASE_LABELS["queued"],
                         "percent": 0,
                         "eta_remaining_seconds": scan.eta_seconds,
-                    }
+                    },
+                    commit=False,
                 )
-                session.add(scan)
+                requeue_ids.append(scan.id)
             session.commit()
-            for scan in rows:
-                if scan.status == "queued":
-                    _queue.put(scan.id)
+            for sid in requeue_ids:
+                _queue.put(sid)
     except Exception as exc:
         logger.debug("Orphaned scan recovery skipped: %s", exc)
 

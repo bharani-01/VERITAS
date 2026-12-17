@@ -17,7 +17,19 @@ from app import main
 from app.core import database as db
 from app.core.crypto import encrypt_secret
 from app.core.rate_limit import rate_limiter
-from app.models import AuditEvent, GitHubConnection, User
+from app.models import AuditEvent
+from app.services.store_identity import (
+    get_active_github_connection,
+    get_user_by_email,
+    upsert_github_connection,
+)
+from app.services.store_projects import append_project_repo_link
+from app.services.store_scans import (
+    append_scan_state,
+    create_finding_occurrence,
+    get_scan,
+    list_suppressions,
+)
 from app.services.tokens import issue_token
 
 
@@ -45,7 +57,7 @@ def _activate_student(client: TestClient) -> str:
     )
     assert signup.status_code == 202
     with db.SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == "student@example.com"))
+        user = get_user_by_email(session, "student@example.com")
         assert user is not None
         verification = issue_token(session, user, "verification")
         user_id = user.id
@@ -112,7 +124,7 @@ def test_project_ownership_isolation():
             json={"display_name": "Other", "email": "other@example.com", "password": "a-secure-password-123"},
         )
         with db.SessionLocal() as session:
-            other = session.scalar(select(User).where(User.email == "other@example.com"))
+            other = get_user_by_email(session, "other@example.com")
             token = issue_token(session, other, "verification")
             other_id = other.id
             session.commit()
@@ -133,17 +145,16 @@ def test_github_foreign_repo_rejected():
     with fresh_client() as client:
         user_id = _activate_student(client)
         with db.SessionLocal() as session:
-            session.add(
-                GitHubConnection(
-                    user_id=user_id,
-                    github_user_id=1001,
-                    github_login="studentgh",
-                    avatar_url=None,
-                    token_encrypted=encrypt_secret("fake-token"),
-                    scopes="repo",
-                )
+            upsert_github_connection(
+                session,
+                user_id,
+                github_user_id=1001,
+                github_login="studentgh",
+                avatar_url=None,
+                token_encrypted=encrypt_secret("fake-token"),
+                scopes="repo",
+                commit=True,
             )
-            session.commit()
 
         foreign = {
             "id": 999,
@@ -180,17 +191,16 @@ def test_github_owned_repo_accepted():
     with fresh_client() as client:
         user_id = _activate_student(client)
         with db.SessionLocal() as session:
-            session.add(
-                GitHubConnection(
-                    user_id=user_id,
-                    github_user_id=1001,
-                    github_login="studentgh",
-                    avatar_url=None,
-                    token_encrypted=encrypt_secret("fake-token"),
-                    scopes="repo",
-                )
+            upsert_github_connection(
+                session,
+                user_id,
+                github_user_id=1001,
+                github_login="studentgh",
+                avatar_url=None,
+                token_encrypted=encrypt_secret("fake-token"),
+                scopes="repo",
+                commit=True,
             )
-            session.commit()
 
         owned = {
             "id": 55,
@@ -224,17 +234,16 @@ def test_github_disconnect_clears_active_connection():
     with fresh_client() as client:
         user_id = _activate_student(client)
         with db.SessionLocal() as session:
-            session.add(
-                GitHubConnection(
-                    user_id=user_id,
-                    github_user_id=1001,
-                    github_login="studentgh",
-                    avatar_url=None,
-                    token_encrypted=encrypt_secret("fake-token"),
-                    scopes="repo",
-                )
+            upsert_github_connection(
+                session,
+                user_id,
+                github_user_id=1001,
+                github_login="studentgh",
+                avatar_url=None,
+                token_encrypted=encrypt_secret("fake-token"),
+                scopes="repo",
+                commit=True,
             )
-            session.commit()
         status = client.get("/workspace/github/status")
         assert status.json()["connected"] is True
         assert client.post("/workspace/github/disconnect").status_code == 200
@@ -257,7 +266,6 @@ def test_finding_status_patch_authz_and_suppress():
         assert scan.status_code == 201
         scan_id = scan.json()["scan"]["id"]
 
-        from app.models import Finding
         from app.services.engines.normalize import finding_fingerprint
 
         fp = finding_fingerprint(
@@ -268,7 +276,8 @@ def test_finding_status_patch_authz_and_suppress():
             title="Test finding",
         )
         with db.SessionLocal() as session:
-            finding = Finding(
+            finding = create_finding_occurrence(
+                session,
                 scan_id=scan_id,
                 engine="semgrep",
                 rule_id="test.rule",
@@ -280,9 +289,8 @@ def test_finding_status_patch_authz_and_suppress():
                 risk_score=8.0,
                 status="open",
                 fingerprint=fp,
+                commit=True,
             )
-            session.add(finding)
-            session.commit()
             finding_id = finding.id
 
         patched = client.patch(f"/workspace/findings/{finding_id}", json={"status": "triage"})
@@ -303,18 +311,11 @@ def test_finding_status_patch_authz_and_suppress():
         with patch("app.services.projects.run_scan_job") as mock_run:
             def _fake_job(sid: str):
                 with db.SessionLocal() as session:
-                    from app.models import Finding as F
-                    from app.models import FindingSuppression, Scan
-
-                    scan_row = session.get(Scan, sid)
+                    scan_row = get_scan(session, sid)
                     assert scan_row is not None
-                    suppressed_fps = {
-                        row.fingerprint
-                        for row in session.scalars(
-                            select(FindingSuppression).where(FindingSuppression.project_id == project_id)
-                        )
-                    }
-                    f2 = F(
+                    suppressed_fps = {row.fingerprint for row in list_suppressions(session, project_id)}
+                    create_finding_occurrence(
+                        session,
                         scan_id=sid,
                         engine="semgrep",
                         rule_id="test.rule",
@@ -324,15 +325,11 @@ def test_finding_status_patch_authz_and_suppress():
                         file_path="app.py",
                         line_start=10,
                         risk_score=8.0,
-                        status="open",
+                        status="false_positive" if fp in suppressed_fps else "open",
                         fingerprint=fp,
+                        commit=False,
                     )
-                    if fp in suppressed_fps:
-                        f2.status = "false_positive"
-                    scan_row.status = "completed"
-                    session.add(f2)
-                    session.add(scan_row)
-                    session.commit()
+                    append_scan_state(session, sid, status="completed", commit=True)
 
             mock_run.side_effect = _fake_job
             scan2 = client.post(
@@ -366,13 +363,9 @@ def test_cancel_queued_scan():
             assert scan.status_code == 201
             scan_id = scan.json()["scan"]["id"]
             with db.SessionLocal() as session:
-                from app.models import Scan
-
-                row = session.get(Scan, scan_id)
+                row = get_scan(session, scan_id)
                 assert row is not None
-                row.status = "queued"
-                session.add(row)
-                session.commit()
+                append_scan_state(session, scan_id, status="queued", commit=True)
 
             cancelled = client.post(f"/workspace/scans/{scan_id}/cancel")
             assert cancelled.status_code == 200
@@ -400,7 +393,6 @@ def test_compare_scans_and_fingerprint():
             json={"target": "example.test", "scan_mode": "rules_only"},
         ).json()["scan"]["id"]
 
-        from app.models import Finding
         from app.services.engines.normalize import finding_fingerprint
 
         with db.SessionLocal() as session:
@@ -410,45 +402,47 @@ def test_compare_scans_and_fingerprint():
             fp_only_b = finding_fingerprint(
                 engine="osv", rule_id="CVE-1", file_path="req.txt", line_start=2, title="CVE"
             )
-            session.add_all(
-                [
-                    Finding(
-                        scan_id=a,
-                        engine="gitleaks",
-                        rule_id="aws",
-                        vuln_family="secrets",
-                        severity="critical",
-                        title="AWS key",
-                        file_path="x.env",
-                        line_start=1,
-                        risk_score=9.5,
-                        fingerprint=fp_shared,
-                    ),
-                    Finding(
-                        scan_id=b,
-                        engine="gitleaks",
-                        rule_id="aws",
-                        vuln_family="secrets",
-                        severity="critical",
-                        title="AWS key",
-                        file_path="x.env",
-                        line_start=1,
-                        risk_score=9.5,
-                        fingerprint=fp_shared,
-                    ),
-                    Finding(
-                        scan_id=b,
-                        engine="osv",
-                        rule_id="CVE-1",
-                        vuln_family="sca",
-                        severity="high",
-                        title="CVE",
-                        file_path="req.txt",
-                        line_start=2,
-                        risk_score=8.0,
-                        fingerprint=fp_only_b,
-                    ),
-                ]
+            create_finding_occurrence(
+                session,
+                scan_id=a,
+                engine="gitleaks",
+                rule_id="aws",
+                vuln_family="secrets",
+                severity="critical",
+                title="AWS key",
+                file_path="x.env",
+                line_start=1,
+                risk_score=9.5,
+                fingerprint=fp_shared,
+                commit=False,
+            )
+            create_finding_occurrence(
+                session,
+                scan_id=b,
+                engine="gitleaks",
+                rule_id="aws",
+                vuln_family="secrets",
+                severity="critical",
+                title="AWS key",
+                file_path="x.env",
+                line_start=1,
+                risk_score=9.5,
+                fingerprint=fp_shared,
+                commit=False,
+            )
+            create_finding_occurrence(
+                session,
+                scan_id=b,
+                engine="osv",
+                rule_id="CVE-1",
+                vuln_family="sca",
+                severity="high",
+                title="CVE",
+                file_path="req.txt",
+                line_start=2,
+                risk_score=8.0,
+                fingerprint=fp_only_b,
+                commit=False,
             )
             session.commit()
 
@@ -475,12 +469,7 @@ def test_scan_rate_limit_enforced_outside_test_env():
                         )
                         assert first.status_code == 201
                         with db.SessionLocal() as session:
-                            from app.models import Scan
-
-                            row = session.get(Scan, first.json()["scan"]["id"])
-                            row.status = "running"
-                            session.add(row)
-                            session.commit()
+                            append_scan_state(session, first.json()["scan"]["id"], status="running", commit=True)
                         second = client.post(
                             f"/workspace/projects/{project_id}/scans",
                             json={"target": "example.test", "scan_mode": "rules_only"},
@@ -509,23 +498,24 @@ def test_git_refs_403_does_not_mark_needs_reauth():
         created = client.post("/workspace/projects", json={"name": "Refs", "description": ""})
         project_id = created.json()["project"]["id"]
         with db.SessionLocal() as session:
-            from app.models import GitHubConnection, Project
-
-            session.add(
-                GitHubConnection(
-                    user_id=user_id,
-                    github_user_id=1,
-                    github_login="tester",
-                    token_encrypted=encrypt_secret("tok"),
-                    scopes="repo",
-                    needs_reauth=False,
-                )
+            upsert_github_connection(
+                session,
+                user_id,
+                github_user_id=1,
+                github_login="tester",
+                token_encrypted=encrypt_secret("tok"),
+                scopes="repo",
+                needs_reauth=False,
+                commit=False,
             )
-            project = session.get(Project, project_id)
-            project.github_repo_full_name = "tester/demo"
-            project.github_repo_id = 99
-            session.add(project)
-            session.commit()
+            append_project_repo_link(
+                session,
+                project_id,
+                actor_user_id=user_id,
+                github_repo_full_name="tester/demo",
+                github_repo_id=99,
+                commit=True,
+            )
 
         mock_resp = MagicMock()
         mock_resp.status_code = 403
@@ -536,9 +526,7 @@ def test_git_refs_403_does_not_mark_needs_reauth():
             assert res.status_code == 429
 
         with db.SessionLocal() as session:
-            from app.models import GitHubConnection
-
-            conn = session.scalar(select(GitHubConnection).where(GitHubConnection.user_id == user_id))
+            conn = get_active_github_connection(session, user_id)
             assert conn is not None
             assert conn.needs_reauth is False
 
@@ -560,17 +548,18 @@ def test_github_webhook_signature_and_push_scan(tmp_path):
         secret = "webhook-test-secret"
 
         with db.SessionLocal() as session:
-            from app.models import Project
-
-            project = session.get(Project, project_id)
-            project.github_repo_id = 4242
-            project.github_repo_full_name = "tester/hook"
-            project.github_default_branch = "main"
-            project.auto_scan_on_push = True
-            project.github_webhook_secret = encrypt_secret(secret)
-            project.github_webhook_id = 1
-            session.add(project)
-            session.commit()
+            append_project_repo_link(
+                session,
+                project_id,
+                actor_user_id=user_id,
+                github_repo_id=4242,
+                github_repo_full_name="tester/hook",
+                github_default_branch="main",
+                auto_scan_on_push=True,
+                github_webhook_secret=encrypt_secret(secret),
+                github_webhook_id=1,
+                commit=True,
+            )
 
         payload = {
             "ref": "refs/heads/main",
@@ -603,8 +592,7 @@ def test_github_webhook_signature_and_push_scan(tmp_path):
         assert scan_id
 
         with db.SessionLocal() as session:
-            from app.models import Scan
-            scan = session.get(Scan, scan_id)
+            scan = get_scan(session, scan_id)
             assert scan is not None
             assert scan.source == "github_push"
             assert scan.target == "tester/hook"
@@ -626,9 +614,10 @@ def test_github_webhook_signature_and_push_scan(tmp_path):
             run_scan_job(scan_id)
             assert mock_clone.called
             with db.SessionLocal() as session:
-                scan = session.get(Scan, scan_id)
+                scan = get_scan(session, scan_id)
+                assert scan is not None
                 assert scan.status in ("completed", "failed")
-                summary = json.loads(scan.summary_json or "{}")
+                summary = scan.summary or json.loads(scan.summary_json or "{}")
                 assert not any(e.get("engine") == "clone" and "manual target" in e.get("skipped", "") for e in summary.get("engines", []))
 
         # Other branch ignored
@@ -1035,9 +1024,6 @@ def test_ai_report_uses_groq_primary_and_openrouter_fallback():
 
 
 def test_generate_scan_ai_summary_endpoint():
-    import json as pyjson
-    from app.models import Finding, Scan
-
     with fresh_client() as client:
         _activate_student(client)
         created = client.post("/workspace/projects", json={"name": "ReportAI", "description": ""})
@@ -1051,24 +1037,26 @@ def test_generate_scan_ai_summary_endpoint():
         scan_id = sc.json()["scan"]["id"]
 
         with db.SessionLocal() as session:
-            scan_row = session.get(Scan, scan_id)
-            assert scan_row is not None
-            scan_row.status = "completed"
-            scan_row.summary_json = pyjson.dumps({"findings_count": 1, "ai_status": "skipped", "ai_report": None})
-            session.add(scan_row)
-            session.add(
-                Finding(
-                    scan_id=scan_id,
-                    engine="semgrep",
-                    rule_id="sqli",
-                    vuln_family="sqli",
-                    severity="high",
-                    title="SQL injection risk",
-                    message="Parameterized query required",
-                    file_path="api.py",
-                    line_start=20,
-                    risk_score=8.0,
-                )
+            append_scan_state(
+                session,
+                scan_id,
+                status="completed",
+                summary={"findings_count": 1, "ai_status": "skipped", "ai_report": None},
+                commit=False,
+            )
+            create_finding_occurrence(
+                session,
+                scan_id=scan_id,
+                engine="semgrep",
+                rule_id="sqli",
+                vuln_family="sqli",
+                severity="high",
+                title="SQL injection risk",
+                message="Parameterized query required",
+                file_path="api.py",
+                line_start=20,
+                risk_score=8.0,
+                commit=False,
             )
             session.commit()
 

@@ -22,22 +22,38 @@ from app.core import database as db  # noqa: E402
 from app.core.rate_limit import rate_limiter
 from app.core.time import ensure_utc, utcnow  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import (  # noqa: E402
-    AuditEvent,
-    Finding,
-    FindingSuppression,
-    Project,
-    Scan,
-    ScanSbomArtifact,
-    User,
-)
+from app.models import AuditEvent, EmailDelivery  # noqa: E402
 from app.services.auth import bootstrap_admin_account, ensure_schema, hash_password  # noqa: E402
 from app.services.compliance import compute_finding_sla  # noqa: E402
+from app.services.store_identity import (  # noqa: E402
+    UserView,
+    append_user_identity,
+    create_user,
+    get_active_github_connection,
+    get_user_by_id,
+    mark_github_connection_flags,
+    upsert_github_connection,
+)
+from app.services.store_projects import (  # noqa: E402
+    append_project_config,
+    append_project_repo_link,
+    create_project,
+    get_project,
+    upsert_project_membership,
+)
+from app.services.store_scans import (  # noqa: E402
+    create_finding_occurrence,
+    create_sbom_version,
+    create_scan,
+    get_finding,
+    upsert_suppression,
+)
 
 
 def _make_active_user(email: str, password: str = "UserPass!123456") -> str:
     with db.SessionLocal() as session:
-        user = User(
+        user = create_user(
+            session,
             email=email,
             password_hash=hash_password(password),
             role="user",
@@ -45,8 +61,6 @@ def _make_active_user(email: str, password: str = "UserPass!123456") -> str:
             email_verified_at=utcnow(),
             approved_at=utcnow(),
         )
-        session.add(user)
-        session.commit()
         return user.id
 
 
@@ -79,22 +93,18 @@ def test_project_member_rbac_roles_and_auditor_readonly(client: TestClient):
     _make_active_user("rbac_outsider@example.com")
 
     with db.SessionLocal() as session:
-        proj = Project(owner_user_id=owner_id, name="RBAC Enterprise Project")
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
+        proj = create_project(session, owner_user_id=owner_id, name="RBAC Enterprise Project")
 
-        scan = Scan(
+        scan = create_scan(
+            session,
             project_id=proj.id,
             created_by_user_id=owner_id,
             target="https://github.com/example/rbac-repo",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
 
-        finding = Finding(
+        finding = create_finding_occurrence(
+            session,
             scan_id=scan.id,
             engine="semgrep",
             rule_id="python.sqli",
@@ -108,18 +118,18 @@ def test_project_member_rbac_roles_and_auditor_readonly(client: TestClient):
             risk_score=8.0,
             effective_priority_score=8.0,
             fingerprint="fp-rbac-sqli-1",
+            commit=False,
         )
-        session.add(finding)
-        session.add(
-            ScanSbomArtifact(
-                scan_id=scan.id,
-                project_id=proj.id,
-                spec_version="CycloneDX-1.5",
-                component_count=1,
-                license_summary_json=json.dumps({"permissive": 1, "weak_copyleft": 0, "restricted_copyleft": 0, "unknown": 0}),
-                policy_violations_count=0,
-                sbom_json=json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [{"name": "fastapi", "version": "0.115.0", "purl": "pkg:pypi/fastapi@0.115.0", "licenses": [{"license": {"id": "MIT"}}]}]}),
-            )
+        create_sbom_version(
+            session,
+            scan_id=scan.id,
+            project_id=proj.id,
+            spec_version="CycloneDX-1.5",
+            component_count=1,
+            license_summary={"permissive": 1, "weak_copyleft": 0, "restricted_copyleft": 0, "unknown": 0},
+            policy_violations_count=0,
+            sbom_data={"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [{"name": "fastapi", "version": "0.115.0", "purl": "pkg:pypi/fastapi@0.115.0", "licenses": [{"license": {"id": "MIT"}}]}]},
+            commit=False,
         )
         session.commit()
         project_id = proj.id
@@ -178,26 +188,23 @@ def test_two_person_suppression_request_and_lead_approval(client: TestClient):
     _make_active_user("gov_lead@example.com")
 
     with db.SessionLocal() as session:
-        proj = Project(
+        proj = create_project(
+            session,
             owner_user_id=owner_id,
             name="Two-Person Governance App",
             require_suppression_approval=True,
         )
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
 
-        scan = Scan(
+        scan = create_scan(
+            session,
             project_id=proj.id,
             created_by_user_id=owner_id,
             target="https://github.com/example/gov-app",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
 
-        finding = Finding(
+        finding = create_finding_occurrence(
+            session,
             scan_id=scan.id,
             engine="gitleaks",
             rule_id="generic-api-key",
@@ -209,9 +216,8 @@ def test_two_person_suppression_request_and_lead_approval(client: TestClient):
             line_start=12,
             status="open",
             fingerprint="fp-gov-secret-12",
+            commit=True,
         )
-        session.add(finding)
-        session.commit()
         project_id = proj.id
         finding_id = finding.id
 
@@ -271,7 +277,7 @@ def test_two_person_suppression_request_and_lead_approval(client: TestClient):
     assert review_resp.json()["suppression"]["status"] == "approved"
 
     with db.SessionLocal() as session:
-        refreshed_finding = session.scalar(select(Finding).where(Finding.id == finding_id))
+        refreshed_finding = get_finding(session, finding_id)
         assert refreshed_finding is not None
         assert refreshed_finding.status == "false_positive"
 
@@ -290,45 +296,42 @@ def test_expired_suppression_auto_reopens_and_sla_calculation(client: TestClient
     owner_id = _make_active_user("sla_owner@example.com")
 
     with db.SessionLocal() as session:
-        proj = Project(
+        proj = create_project(
+            session,
             owner_user_id=owner_id,
             name="SLA & Expiry App",
             sla_critical_days=5,
             sla_high_days=10,
         )
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
 
         due_crit, breached_crit = compute_finding_sla(proj, severity="critical", is_kev=True)
         expected_due = utcnow() + timedelta(days=5)
         assert abs((ensure_utc(due_crit) - expected_due).total_seconds()) < 10
         assert breached_crit is False
 
-        scan = Scan(
+        scan = create_scan(
+            session,
             project_id=proj.id,
             created_by_user_id=owner_id,
             target="https://github.com/example/sla-app",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
 
         # Create a suppression whose expires_at is already in the past
         past_expiry = utcnow() - timedelta(days=2)
-        session.add(
-            FindingSuppression(
-                project_id=proj.id,
-                fingerprint="fp-expired-vuln-1",
-                reason="Temporary 30d exception",
-                created_by_user_id=owner_id,
-                status="approved",
-                suppression_type="risk_accepted",
-                expires_at=past_expiry,
-            )
+        upsert_suppression(
+            session,
+            project_id=proj.id,
+            fingerprint="fp-expired-vuln-1",
+            reason="Temporary 30d exception",
+            created_by_user_id=owner_id,
+            status="approved",
+            suppression_type="risk_accepted",
+            expires_at=past_expiry,
+            commit=False,
         )
-        finding = Finding(
+        create_finding_occurrence(
+            session,
             scan_id=scan.id,
             engine="semgrep",
             rule_id="xss-rule",
@@ -341,9 +344,8 @@ def test_expired_suppression_auto_reopens_and_sla_calculation(client: TestClient
             status="false_positive",
             fingerprint="fp-expired-vuln-1",
             sla_due_at=utcnow() - timedelta(days=1),
-            sla_breached=True,
+            commit=False,
         )
-        session.add(finding)
         session.commit()
         project_id = proj.id
         scan_id = scan.id
@@ -372,82 +374,77 @@ def test_compliance_posture_mapping_and_certificate_export(client: TestClient):
     owner_id = _make_active_user("comp_owner@example.com")
 
     with db.SessionLocal() as session:
-        proj = Project(owner_user_id=owner_id, name="Compliance Scorecard Service")
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
+        proj = create_project(session, owner_user_id=owner_id, name="Compliance Scorecard Service")
 
-        scan = Scan(
+        scan = create_scan(
+            session,
             project_id=proj.id,
             created_by_user_id=owner_id,
             target="https://github.com/example/compliance-service",
             commit_sha="a1b2c3d4e5f60718293a",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
 
         # 1. SQL Injection -> OWASP A03:2021, SOC 2 CC7.1, ISO 27001 A.8.28
-        session.add(
-            Finding(
-                scan_id=scan.id,
-                engine="semgrep",
-                rule_id="sqli",
-                vuln_family="sqli",
-                cwe="CWE-89",
-                owasp_category="A03:2021-Injection",
-                severity="critical",
-                title="SQL Injection in raw query",
-                file_path="app/repo.py",
-                line_start=55,
-                status="open",
-                fingerprint="fp-comp-1",
-            )
+        create_finding_occurrence(
+            session,
+            scan_id=scan.id,
+            engine="semgrep",
+            rule_id="sqli",
+            vuln_family="sqli",
+            cwe="CWE-89",
+            owasp_category="A03:2021-Injection",
+            severity="critical",
+            title="SQL Injection in raw query",
+            file_path="app/repo.py",
+            line_start=55,
+            status="open",
+            fingerprint="fp-comp-1",
+            commit=False,
         )
         # 2. Hardcoded Secret -> OWASP A07:2021, SOC 2 CC6.1, ISO 27001 A.8.25
-        session.add(
-            Finding(
-                scan_id=scan.id,
-                engine="gitleaks",
-                rule_id="aws-access-key",
-                vuln_family="secret",
-                cwe="CWE-798",
-                severity="high",
-                title="AWS Secret Key leaked",
-                file_path="app/config.py",
-                line_start=10,
-                status="open",
-                fingerprint="fp-comp-2",
-            )
+        create_finding_occurrence(
+            session,
+            scan_id=scan.id,
+            engine="gitleaks",
+            rule_id="aws-access-key",
+            vuln_family="secret",
+            cwe="CWE-798",
+            severity="high",
+            title="AWS Secret Key leaked",
+            file_path="app/config.py",
+            line_start=10,
+            status="open",
+            fingerprint="fp-comp-2",
+            commit=False,
         )
         # 3. Restricted Copyleft License -> OWASP A06:2021, SOC 2 CC6.8, ISO 27001 A.5.36
-        session.add(
-            Finding(
-                scan_id=scan.id,
-                engine="trivy_license",
-                rule_id="LICENSE-AGPL-3.0",
-                vuln_family="license",
-                cwe="CWE-1104",
-                owasp_category="A06:2021-Vulnerable and Outdated Components",
-                severity="high",
-                title="Restricted Copyleft License Detected: pdf-lib@1.0.0 (AGPL-3.0)",
-                file_path="package.json",
-                line_start=1,
-                status="open",
-                fingerprint="fp-comp-3",
-            )
+        create_finding_occurrence(
+            session,
+            scan_id=scan.id,
+            engine="trivy_license",
+            rule_id="LICENSE-AGPL-3.0",
+            vuln_family="license",
+            cwe="CWE-1104",
+            owasp_category="A06:2021-Vulnerable and Outdated Components",
+            severity="high",
+            title="Restricted Copyleft License Detected: pdf-lib@1.0.0 (AGPL-3.0)",
+            file_path="package.json",
+            line_start=1,
+            status="open",
+            fingerprint="fp-comp-3",
+            commit=False,
         )
-        session.add(
-            ScanSbomArtifact(
-                scan_id=scan.id,
-                project_id=proj.id,
-                spec_version="CycloneDX-1.5",
-                component_count=12,
-                license_summary_json=json.dumps({"permissive": 11, "weak_copyleft": 0, "restricted_copyleft": 1, "unknown": 0}),
-                policy_violations_count=1,
-                sbom_json=json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []}),
-            )
+        create_sbom_version(
+            session,
+            scan_id=scan.id,
+            project_id=proj.id,
+            spec_version="CycloneDX-1.5",
+            component_count=12,
+            license_summary={"permissive": 11, "weak_copyleft": 0, "restricted_copyleft": 1, "unknown": 0},
+            policy_violations_count=1,
+            sbom_data={"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []},
+            commit=False,
         )
         session.commit()
         project_id = proj.id
@@ -497,27 +494,32 @@ def test_workspace_user_search_and_invite_lifecycle(client: TestClient):
     dev_id = _make_active_user("team_dev_alice@example.com")
     other_id = _make_active_user("team_other_bob@example.com")
     with db.SessionLocal() as session:
-        dev_u = session.get(User, dev_id)
-        assert dev_u is not None
-        dev_u.username = "alice_sec"
-        dev_u.display_name = "Alice Researcher"
-        other_u = session.get(User, other_id)
-        assert other_u is not None
-        other_u.username = "bob_decliner"
-        other_u.display_name = "Bob Decliner"
+        append_user_identity(
+            session,
+            dev_id,
+            username="alice_sec",
+            display_name="Alice Researcher",
+            commit=False,
+        )
+        append_user_identity(
+            session,
+            other_id,
+            username="bob_decliner",
+            display_name="Bob Decliner",
+            commit=False,
+        )
         # Create a pending (unapproved) user that search must NOT surface
-        pending_u = User(
+        create_user(
+            session,
             email="unapproved_carol@example.com",
             username="carol_pending",
             display_name="Carol Pending",
             password_hash=hash_password("UserPass!123456"),
             role="user",
             status="pending",
+            commit=False,
         )
-        session.add_all([dev_u, other_u, pending_u])
-        proj = Project(owner_user_id=owner_id, name="Invite Governance App")
-        session.add(proj)
-        session.commit()
+        proj = create_project(session, owner_user_id=owner_id, name="Invite Governance App")
         project_id = proj.id
 
     _login(client, "team_owner@example.com")
@@ -633,7 +635,6 @@ def test_workspace_user_search_and_invite_lifecycle(client: TestClient):
     assert resend_bob.status_code == 200, resend_bob.text
     assert resend_bob.json()["member"]["invite_status"] == "pending"
 
-    from app.models import EmailDelivery
     from app.services import email_templates
 
     with db.SessionLocal() as session:
@@ -794,7 +795,7 @@ def test_multi_branch_scans_and_branch_filter(client: TestClient, monkeypatch: p
     monkeypatch.setattr("app.services.projects.enqueue_scan", lambda _scan_id: None)
     monkeypatch.setattr("app.services.scan_runner.enqueue_scan", lambda _scan_id: None)
     monkeypatch.setattr("app.services.projects.run_scan_job", lambda *_a, **_kw: None)
-    _make_active_user("branch_owner@example.com")
+    branch_owner_id = _make_active_user("branch_owner@example.com")
     _login(client, "branch_owner@example.com")
 
     create_resp = client.post(
@@ -841,14 +842,16 @@ def test_multi_branch_scans_and_branch_filter(client: TestClient, monkeypatch: p
 
     # Webhook push event on secondary watched branch ("develop") triggers auto-scan
     with db.SessionLocal() as session:
-        proj_row = session.get(Project, project_id)
+        proj_row = append_project_repo_link(
+            session,
+            project_id,
+            actor_user_id=branch_owner_id,
+            github_repo_id=999111,
+            github_repo_full_name="example/multi-branch",
+            auto_scan_on_push=True,
+            commit=True,
+        )
         assert proj_row is not None
-        proj_row.github_repo_id = 999111
-        proj_row.github_repo_full_name = "example/multi-branch"
-        proj_row.auto_scan_on_push = True
-        session.add(proj_row)
-        session.commit()
-        session.refresh(proj_row)
 
         push_res = project_svc.handle_github_push_event(
             session,
@@ -882,7 +885,6 @@ def test_multi_branch_scans_and_branch_filter(client: TestClient, monkeypatch: p
 def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     import subprocess
     from app.core.crypto import encrypt_secret
-    from app.models import GitHubConnection, ProjectMember
     from app.services import github as github_svc
     from app.services import scan_clone
 
@@ -890,16 +892,17 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
     collab_id = _make_active_user("gh_collab_dev@example.com")
 
     with db.SessionLocal() as session:
-        session.add(
-            GitHubConnection(
-                user_id=owner_id,
-                github_user_id=88001,
-                github_login="owner-org",
-                token_encrypted=encrypt_secret("gho_owner_secret_token"),
-                scopes="read:user repo",
-            )
+        upsert_github_connection(
+            session,
+            owner_id,
+            github_user_id=88001,
+            github_login="owner-org",
+            token_encrypted=encrypt_secret("gho_owner_secret_token"),
+            scopes="read:user repo",
+            commit=False,
         )
-        proj = Project(
+        proj = create_project(
+            session,
             owner_user_id=owner_id,
             name="Shared Linked Repo",
             github_repo_id=777001,
@@ -907,23 +910,20 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
             github_default_branch="main",
             allow_developer_scans=True,
         )
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
-        session.add(
-            ProjectMember(
-                project_id=proj.id,
-                user_id=collab_id,
-                role="developer",
-                invite_status="accepted",
-            )
+        upsert_project_membership(
+            session,
+            project_id=proj.id,
+            user_id=collab_id,
+            actor_user_id=owner_id,
+            role="developer",
+            invite_status="accepted",
+            commit=True,
         )
-        session.commit()
         proj_id = proj.id
 
     verified_for_users: list[str] = []
 
-    def _fake_verify_owned_repo(db_sess, holder: User, repo_id: int):
+    def _fake_verify_owned_repo(db_sess, holder: UserView, repo_id: int):
         verified_for_users.append(holder.id)
         if holder.id != owner_id:
             from fastapi import HTTPException
@@ -950,8 +950,8 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
     monkeypatch.setattr(scan_clone.subprocess, "run", _fake_run)
 
     with tempfile.TemporaryDirectory(prefix="veritas-shared-clone-") as tmp_dir, db.SessionLocal() as session:
-        collab = session.get(User, collab_id)
-        proj = session.get(Project, proj_id)
+        collab = get_user_by_id(session, collab_id)
+        proj = get_project(session, proj_id)
         assert collab is not None and proj is not None
         cloned_path, meta = scan_clone.clone_project_repo(session, collab, proj, Path(tmp_dir), ref="main")
         assert cloned_path and Path(cloned_path).exists()
@@ -959,9 +959,13 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
         assert verified_for_users == [owner_id]
 
         # TOCTOU check: if owner disables developer scans before clone runs, block clone
-        proj.allow_developer_scans = False
-        session.add(proj)
-        session.commit()
+        proj = append_project_config(
+            session,
+            proj.id,
+            actor_user_id=owner_id,
+            allow_developer_scans=False,
+            commit=True,
+        )
         with pytest.raises(scan_clone.CloneError, match="Developer scan permission is disabled"):
             scan_clone.clone_project_repo(session, collab, proj, Path(tmp_dir), ref="main")
 
@@ -973,7 +977,6 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
 
 def test_collaborator_scan_access_controls_and_misuse_guards(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     from app.core.crypto import encrypt_secret
-    from app.models import GitHubConnection, ProjectMember
     from app.services import notifications as notif_svc
     from app.services import scan_clone
 
@@ -985,17 +988,18 @@ def test_collaborator_scan_access_controls_and_misuse_guards(client: TestClient,
     dev_id = _make_active_user("sec_guard_dev@example.com")
 
     with db.SessionLocal() as session:
-        session.add(
-            GitHubConnection(
-                user_id=owner_id,
-                github_user_id=91001,
-                github_login="guard-owner",
-                token_encrypted=encrypt_secret("gho_guard_owner_token"),
-                scopes="read:user repo",
-                needs_reauth=False,
-            )
+        upsert_github_connection(
+            session,
+            owner_id,
+            github_user_id=91001,
+            github_login="guard-owner",
+            token_encrypted=encrypt_secret("gho_guard_owner_token"),
+            scopes="read:user repo",
+            needs_reauth=False,
+            commit=False,
         )
-        proj = Project(
+        proj = create_project(
+            session,
             owner_user_id=owner_id,
             name="Guardrail Repo",
             github_repo_id=91002,
@@ -1003,15 +1007,12 @@ def test_collaborator_scan_access_controls_and_misuse_guards(client: TestClient,
             github_default_branch="main",
             allow_developer_scans=False,
         )
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
         pid = proj.id
-        session.add_all(
-            [
-                ProjectMember(project_id=pid, user_id=lead_id, role="security_lead", invite_status="accepted"),
-                ProjectMember(project_id=pid, user_id=dev_id, role="developer", invite_status="accepted"),
-            ]
+        upsert_project_membership(
+            session, project_id=pid, user_id=lead_id, actor_user_id=owner_id, role="security_lead", invite_status="accepted", commit=False
+        )
+        upsert_project_membership(
+            session, project_id=pid, user_id=dev_id, actor_user_id=owner_id, role="developer", invite_status="accepted", commit=False
         )
         session.commit()
 
@@ -1088,11 +1089,9 @@ def test_collaborator_scan_access_controls_and_misuse_guards(client: TestClient,
     assert dev_allowed.status_code == 201, dev_allowed.text
 
     with db.SessionLocal() as session:
-        conn_row = session.scalar(select(GitHubConnection).where(GitHubConnection.user_id == owner_id))
+        conn_row = get_active_github_connection(session, owner_id)
         assert conn_row is not None
-        conn_row.needs_reauth = True
-        session.add(conn_row)
-        session.commit()
+        mark_github_connection_flags(session, owner_id, needs_reauth=True, commit=True)
 
     # Preflight stops scan synchronously when owner token needs reauth
     reauth_block = client.post(

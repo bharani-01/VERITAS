@@ -30,14 +30,14 @@ Login is blocked unless status is `active`.
 
 ## Audit log
 
-- Server-side `audit_events` table; append-only (no update/delete API)
+- Server-side `audit_events` + unified `entity_state_history` ledger; database triggers forbid `UPDATE` and `DELETE` on all immutable audit/ledger tables (`SELECT, INSERT` only for `veritas_app` on PG 18); `entity_state_history` links transitions via SHA-256 hash chaining (`GET /admin/state-history/verify-chain`).
 - Written after security-relevant actions: auth (login success/fail/block, logout, signup, verify, reset), **admin lifecycle** (approve/reject/deactivate/profile), workspace (project CRUD, scan start, GitHub connect/disconnect/failures, foreign-repo reject)
 - Each event stores a rich `context_json` answering who / what / when / where / how (including HTTP `status_code` such as 200 / 401 / 429)
 - API derives a display `severity` (`info`–`critical`) from action + status for the admin Audit UI
 - Where: IP + multi-provider geolocation consensus (`ip-api`, `ipwho.is`, `ipapi.co`), cached per process; private/localhost IPs skipped
 - Rate-limit blocks (`429`) are audited as `rate_limited`
 - Does **not** log every HTTP request or every SQL query into `audit_events` (noise, PII risk, performance)
-- Admin UI: `/admin/audit` via `GET /admin/audit-events` (filters including severity, infinite scroll, response code column)
+- Admin UI: `/admin/audit` via `GET /admin/audit-events` (filters including severity, infinite scroll, response code column) plus state-history verification/export via `GET /admin/state-history*`
 - Admin Files: `/admin/files` browses real mounted disks (`GET /admin/fs/mounts`, `/admin/fs/list`) and downloads files (`GET /admin/fs/download`); path-safe under selected mount; blocks `/proc` `/sys` `/dev` `/run` and high-risk secrets (`.env`, private keys, `/etc/shadow`); list/download audited as `fs_list` / `fs_download`
 
 ## HTTP telemetry (Security dashboard)

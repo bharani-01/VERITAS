@@ -9,13 +9,13 @@ import subprocess
 from pathlib import Path
 
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_secret
 from app.core.config import scan_workdir_root
-from app.models import GitHubConnection, Project, ProjectMember, User
 from app.services import github as github_svc
+from app.services.store_identity import get_active_github_connection
+from app.services.store_projects import get_project_member
 
 
 class CloneError(RuntimeError):
@@ -173,8 +173,8 @@ def read_git_version(repo_path: Path) -> dict:
 
 def clone_project_repo(
     db: Session,
-    user: User,
-    project: Project,
+    user: Any,
+    project: Any,
     workdir: Path,
     ref: str | None = None,
     commit_sha: str | None = None,
@@ -184,14 +184,8 @@ def clone_project_repo(
 
     # TOCTOU re-check: ensure acting collaborator still holds active scan permission.
     if user.id != project.owner_user_id:
-        member = db.scalar(
-            select(ProjectMember).where(
-                ProjectMember.project_id == project.id,
-                ProjectMember.user_id == user.id,
-                ProjectMember.invite_status == "accepted",
-            )
-        )
-        if not member:
+        member = get_project_member(db, project.id, user.id)
+        if not member or member.invite_status != "accepted":
             raise CloneError("Your access to this project was revoked before the scan started.")
         if member.role == "auditor":
             raise CloneError("Auditor role has read-only access.")
@@ -213,12 +207,7 @@ def clone_project_repo(
                 "Project owner needs to reconnect GitHub before scanning this shared repository."
             ) from exc
         raise CloneError(detail) from exc
-    conn = db.scalar(
-        select(GitHubConnection).where(
-            GitHubConnection.user_id == repo_owner.id,
-            GitHubConnection.revoked_at.is_(None),
-        )
-    )
+    conn = get_active_github_connection(db, repo_owner.id)
     if not conn:
         raise CloneError(
             "Project owner must connect GitHub before scanning a linked repository."

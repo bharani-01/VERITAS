@@ -13,7 +13,8 @@ from sqlalchemy.pool import StaticPool
 from app import main
 from app.core import database as db
 from app.core.rate_limit import rate_limiter
-from app.models import User
+from app.models import EmailDelivery, EmailDeliveryStatusEvent
+from app.services.store_identity import get_user_by_email
 from app.services.tokens import issue_token
 
 
@@ -43,7 +44,8 @@ def test_signup_verify_approve_login_and_deactivate():
         )
         assert signup.status_code == 202
         with db.SessionLocal() as session:
-            user = session.scalar(select(User).where(User.email == "student@example.com"))
+            user = get_user_by_email(session, "student@example.com")
+            assert user is not None
             assert user.status == "pending_verification"
             assert user.password_hash != "a-secure-password-123"
             verification = issue_token(session, user, "verification")
@@ -56,7 +58,7 @@ def test_signup_verify_approve_login_and_deactivate():
         admin = client.post("/auth/login", json={"email": "admin@veritas.example", "password": "bootstrap-password-123"})
         assert admin.status_code == 200
         with db.SessionLocal() as session:
-            user = session.scalar(select(User).where(User.email == "student@example.com"))
+            user = get_user_by_email(session, "student@example.com")
             user_id = user.id
         assert client.post(f"/admin/users/{user_id}/approve").status_code == 200
         dash = client.get("/admin/dashboard")
@@ -124,7 +126,7 @@ def test_admin_audit_events_list_enrichment_and_auth_required():
     with fresh_client() as client:
         client.post("/auth/login", json={"email": "admin@veritas.example", "password": "bootstrap-password-123"})
         with db.SessionLocal() as session:
-            admin = session.scalar(select(User).where(User.email == "admin@veritas.example"))
+            admin = get_user_by_email(session, "admin@veritas.example")
             reset = issue_token(session, admin, "password_reset")
             session.commit()
         assert (
@@ -165,7 +167,6 @@ def test_runtime_action_log_records_events(tmp_path, monkeypatch):
 
 def test_email_delivery_suppressed_in_test_env(monkeypatch):
     from unittest.mock import patch
-    from app.models import EmailDelivery
     from app.services import email as email_service
 
     monkeypatch.setattr(email_service, "RESEND_API_KEY", "re_dummy_key_not_live")
@@ -187,4 +188,10 @@ def test_email_delivery_suppressed_in_test_env(monkeypatch):
         with db.SessionLocal() as session:
             row = session.scalar(select(EmailDelivery).where(EmailDelivery.template == "ops_scan_alert"))
             assert row is not None
-            assert row.delivery_status == "queued"
+            ev = session.scalar(
+                select(EmailDeliveryStatusEvent)
+                .where(EmailDeliveryStatusEvent.delivery_id == row.id)
+                .order_by(EmailDeliveryStatusEvent.version_seq.desc())
+            )
+            assert ev is not None
+            assert ev.delivery_status == "queued"

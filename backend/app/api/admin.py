@@ -6,38 +6,62 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, select
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, column, func, or_, select, table, text, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
 from app.core.database import db_session
 from app.core.security import normalize_email, token_hash
 from app.core.time import ensure_utc, is_expired, utcnow
-from app.models import (
-    AuditEvent,
-    AuthSession,
-    BlockedIp,
-    Finding,
-    GitHubConnection,
-    HttpRequestEvent,
-    Project,
-    ProjectMember,
-    Scan,
-    SystemSetting,
-    User,
-)
+from app.models import AuditEvent, AuthSession, HttpRequestEvent
 from app.schemas import UserPatch
 from app.services.audit import audit, audit_broadcaster, audit_severity, public_user, serialize_audit_event, snapshot
 from app.services.auth import active_admin_count
 from app.services.email import send_account_status, send_token_email
 from app.services.host_fs import list_dir, list_mounts, normalize_root, resolve_download
-from app.services.http_traffic import serialize_http_event
 from app.services.http_classifier import ATTACK_FAMILIES
+from app.services.http_traffic import (
+    block_ip_address,
+    list_blocked_ips,
+    serialize_http_event,
+    unblock_ip_address,
+)
 from app.services.security_ai import analyze_http_security
+from app.services.state_history import (
+    iter_state_history_csv,
+    query_state_history,
+    verify_state_history_chain,
+)
+from app.services.store_common import UserView
+from app.services.store_identity import (
+    append_user_credential,
+    append_user_governance,
+    append_user_identity,
+    get_active_github_connection,
+    get_system_setting,
+    get_user_by_email,
+    get_user_by_id,
+    list_active_blocked_ips,
+    list_users as list_users_v2,
+    mark_github_connection_flags,
+    set_system_setting,
+)
+from app.services.store_projects import list_projects as list_projects_v2
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def _parse_ts(val: datetime | str | None) -> datetime | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return ensure_utc(val)
+    try:
+        return ensure_utc(datetime.fromisoformat(str(val).replace("Z", "+00:00")))
+    except ValueError:
+        return None
 
 
 def _minute_key(dt: datetime) -> str:
@@ -47,20 +71,15 @@ def _minute_key(dt: datetime) -> str:
 
 
 @router.get("/dashboard")
-def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+def admin_dashboard(_: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     """Identity, workspace, and security analytics overview."""
     now = utcnow()
-    status_rows = db.execute(select(User.status, func.count()).group_by(User.status)).all()
-    by_status = {status: count for status, count in status_rows}
+    status_rows = db.execute(
+        text("SELECT status, COUNT(*) FROM v_users_current GROUP BY status")
+    ).all()
+    by_status = {status: int(count) for status, count in status_rows}
     total = sum(by_status.values())
-    pending_approval = list(
-        db.scalars(
-            select(User)
-            .where(User.status == "pending_approval")
-            .order_by(User.created_at.desc())
-            .limit(8)
-        )
-    )
+    pending_approval = list_users_v2(db, status="pending_approval")[:8]
     recent_events = list(
         db.scalars(
             select(AuditEvent)
@@ -77,15 +96,23 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
     signups_by_day = {d: 0 for d in day_keys}
     events_by_day = {d: 0 for d in day_keys}
 
-    for dt in db.scalars(select(Scan.created_at).where(Scan.created_at >= start_day)).all():
+    for raw_dt in db.execute(
+        text("SELECT created_at FROM v_scans_current WHERE created_at >= :start"),
+        {"start": start_day},
+    ).scalars().all():
+        dt = _parse_ts(raw_dt)
         if dt:
-            k = ensure_utc(dt).strftime("%Y-%m-%d")
+            k = dt.strftime("%Y-%m-%d")
             if k in scans_by_day:
                 scans_by_day[k] += 1
 
-    for dt in db.scalars(select(User.created_at).where(User.created_at >= start_day)).all():
+    for raw_dt in db.execute(
+        text("SELECT created_at FROM v_users_current WHERE created_at >= :start"),
+        {"start": start_day},
+    ).scalars().all():
+        dt = _parse_ts(raw_dt)
         if dt:
-            k = ensure_utc(dt).strftime("%Y-%m-%d")
+            k = dt.strftime("%Y-%m-%d")
             if k in signups_by_day:
                 signups_by_day[k] += 1
 
@@ -97,10 +124,14 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
             if k in events_by_day:
                 events_by_day[k] += 1
 
-    sev_rows = db.execute(select(Finding.severity, func.count()).group_by(Finding.severity)).all()
+    sev_rows = db.execute(
+        text("SELECT severity, COUNT(*) FROM v_findings_current GROUP BY severity")
+    ).all()
     by_sev = {(s or "info").lower(): int(c) for s, c in sev_rows}
 
-    scan_rows = db.execute(select(Scan.status, func.count()).group_by(Scan.status)).all()
+    scan_rows = db.execute(
+        text("SELECT status, COUNT(*) FROM v_scans_current GROUP BY status")
+    ).all()
     by_scan_status = {(s or "unknown").lower(): int(c) for s, c in scan_rows}
 
     active_sessions = (
@@ -111,14 +142,14 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
         )
         or 0
     )
-    blocked_ips = (
-        db.scalar(
-            select(func.count())
-            .select_from(BlockedIp)
-            .where(or_(BlockedIp.expires_at.is_(None), BlockedIp.expires_at > now))
-        )
-        or 0
+    blocked_ips = len(list_active_blocked_ips(db, include_expired=False))
+    admins_count = int(
+        db.execute(text("SELECT COUNT(*) FROM v_users_current WHERE role = 'admin'")).scalar() or 0
     )
+    projects_count = int(db.execute(text("SELECT COUNT(*) FROM v_projects_current")).scalar() or 0)
+    scans_count = int(db.execute(text("SELECT COUNT(*) FROM v_scans_current")).scalar() or 0)
+    findings_count = int(db.execute(text("SELECT COUNT(*) FROM v_findings_current")).scalar() or 0)
+    gh_count = int(db.execute(text("SELECT COUNT(*) FROM v_github_connections_current")).scalar() or 0)
 
     return {
         "totals": {
@@ -129,16 +160,13 @@ def admin_dashboard(_: User = Depends(require_admin), db: Session = Depends(db_s
             "deactivated": by_status.get("deactivated", 0),
             "suspended": by_status.get("suspended", 0),
             "rejected": by_status.get("rejected", 0),
-            "admins": db.scalar(select(func.count()).select_from(User).where(User.role == "admin")) or 0,
-            "projects": db.scalar(select(func.count()).select_from(Project)) or 0,
-            "scans": db.scalar(select(func.count()).select_from(Scan)) or 0,
-            "findings": db.scalar(select(func.count()).select_from(Finding)) or 0,
+            "admins": admins_count,
+            "projects": projects_count,
+            "scans": scans_count,
+            "findings": findings_count,
             "active_sessions": int(active_sessions),
             "blocked_ips": int(blocked_ips),
-            "github_connections": db.scalar(
-                select(func.count()).select_from(GitHubConnection).where(GitHubConnection.revoked_at.is_(None))
-            )
-            or 0,
+            "github_connections": gh_count,
         },
         "analytics": {
             "activity_7d": [
@@ -182,12 +210,12 @@ class SuspendUserBody(BaseModel):
 
 
 def _get_auto_approve_setting(db: Session) -> bool:
-    row = db.get(SystemSetting, "auto_approve_on_signup")
+    row = get_system_setting(db, "auto_approve_on_signup")
     return bool(row and row.value.strip().lower() == "true")
 
 
 @router.get("/settings")
-def get_admin_settings(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+def get_admin_settings(_: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     return {"auto_approve_on_signup": _get_auto_approve_setting(db)}
 
 
@@ -195,18 +223,19 @@ def get_admin_settings(_: User = Depends(require_admin), db: Session = Depends(d
 def update_admin_settings(
     body: AdminSettingsPatch,
     request: Request,
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     before = {"auto_approve_on_signup": _get_auto_approve_setting(db)}
-    row = db.get(SystemSetting, "auto_approve_on_signup")
     new_val = "true" if body.auto_approve_on_signup else "false"
-    if row is None:
-        row = SystemSetting(key="auto_approve_on_signup", value=new_val, updated_by_user_id=actor.id)
-        db.add(row)
-    else:
-        row.value = new_val
-        row.updated_by_user_id = actor.id
+    set_system_setting(
+        db,
+        key="auto_approve_on_signup",
+        value=new_val,
+        actor_user_id=actor.id,
+        reason="admin_settings_updated",
+        commit=False,
+    )
     after = {"auto_approve_on_signup": body.auto_approve_on_signup}
     audit(db, request, "admin_settings_updated", actor=actor, before=before, after=after, status_code=200)
     db.commit()
@@ -220,52 +249,49 @@ def list_users(
     account_status: str | None = None,
     page: int = 1,
     page_size: int = 25,
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 100)
-    query = select(User)
-    if q:
-        pattern = f"%{q.strip()}%"
-        query = query.where(
-            (User.email.ilike(pattern)) | (User.display_name.ilike(pattern)) | (User.username.ilike(pattern))
-        )
-    if role:
-        query = query.where(User.role == role)
-    if account_status:
-        query = query.where(User.status == account_status)
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    items = list(db.scalars(query.order_by(User.created_at.desc()).offset((page - 1) * page_size).limit(page_size)))
+    all_items = list_users_v2(db, role=role, status=account_status, query=q)
+    total = len(all_items)
+    start = (page - 1) * page_size
+    items = all_items[start : start + page_size]
     return {"items": [public_user(user) for user in items], "total": total, "page": page, "page_size": page_size}
 
 
 @router.get("/users/{user_id}")
-def get_user(user_id: str, _: User = Depends(require_admin), db: Session = Depends(db_session)):
-    user = db.get(User, user_id)
+def get_user(user_id: str, _: UserView = Depends(require_admin), db: Session = Depends(db_session)):
+    user = get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    owned_projects = list(
-        db.scalars(select(Project).where(Project.owner_user_id == user_id).order_by(Project.created_at.desc()))
-    )
-    member_rows = list(
-        db.execute(
-            select(Project, ProjectMember.role)
-            .join(ProjectMember, ProjectMember.project_id == Project.id)
-            .where(ProjectMember.user_id == user_id, Project.owner_user_id != user_id)
-            .order_by(Project.created_at.desc())
-        ).all()
-    )
+    owned_projects = list_projects_v2(db, owner_user_id=user_id)
+    owned_ids = {p.id for p in owned_projects}
+    mem_rows = db.execute(
+        text(
+            "SELECT project_id, role FROM v_project_members_current "
+            "WHERE user_id = :uid AND invite_status = 'accepted'"
+        ),
+        {"uid": user_id},
+    ).all()
+    member_role_map = {pid: mrole for pid, mrole in mem_rows if pid not in owned_ids}
+    member_projects = list_projects_v2(db, ids=list(member_role_map.keys())) if member_role_map else []
 
-    project_entries: list[tuple[Project, str]] = [(p, "owner") for p in owned_projects]
-    project_entries.extend(member_rows)
+    project_entries = [(p, "owner") for p in owned_projects] + [
+        (p, member_role_map.get(p.id, "viewer")) for p in member_projects
+    ]
     project_ids = [p.id for p, _ in project_entries]
 
     scan_counts: dict[str, int] = {}
     if project_ids:
+        v_scans = table("v_scans_current", column("project_id"))
         for pid, cnt in db.execute(
-            select(Scan.project_id, func.count()).where(Scan.project_id.in_(project_ids)).group_by(Scan.project_id)
+            select(column("project_id"), func.count())
+            .select_from(v_scans)
+            .where(column("project_id").in_(project_ids))
+            .group_by(column("project_id"))
         ).all():
             scan_counts[pid] = int(cnt)
 
@@ -284,7 +310,13 @@ def get_user(user_id: str, _: User = Depends(require_admin), db: Session = Depen
         for p, member_role in project_entries
     ]
 
-    user_scans_count = db.scalar(select(func.count()).select_from(Scan).where(Scan.created_by_user_id == user_id)) or 0
+    user_scans_count = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM v_scans_current WHERE created_by_user_id = :uid"),
+            {"uid": user_id},
+        ).scalar()
+        or 0
+    )
     active_sessions_count = (
         db.scalar(
             select(func.count())
@@ -298,9 +330,7 @@ def get_user(user_id: str, _: User = Depends(require_admin), db: Session = Depen
     events = list(
         db.scalars(select(AuditEvent).where(activity_filter).order_by(AuditEvent.created_at.desc()).limit(25))
     )
-    gh = db.scalar(
-        select(GitHubConnection).where(GitHubConnection.user_id == user_id, GitHubConnection.revoked_at.is_(None))
-    )
+    gh = get_active_github_connection(db, user_id)
     return {
         "user": public_user(user),
         "projects": projects_payload,
@@ -340,10 +370,10 @@ def get_user_activities(
     page: int = 1,
     page_size: int = 20,
     action: str | None = None,
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
-    user = db.get(User, user_id)
+    user = get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
     page = max(page, 1)
@@ -370,32 +400,63 @@ def patch_user(
     user_id: str,
     body: UserPatch,
     request: Request,
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     if body.role and target.id == actor.id:
         raise HTTPException(status_code=400, detail="Administrators cannot change their own role.")
     before = snapshot(target)
-    if body.display_name is not None:
-        target.display_name = body.display_name.strip()
+    client_ip = request.client.host if request.client else None
+
+    new_name = body.display_name.strip() if body.display_name is not None else None
+    new_email: str | None = None
+    if body.email is not None and normalize_email(str(body.email)) != target.email:
+        email = normalize_email(str(body.email))
+        conflict = get_user_by_email(db, email)
+        if conflict and conflict.id != target.id:
+            raise HTTPException(status_code=409, detail="Email address is already in use.")
+        new_email = email
+
+    new_role: str | None = None
     if body.role is not None:
         if target.role == "admin" and body.role != "admin" and target.status == "active" and active_admin_count(db) <= 1:
             raise HTTPException(status_code=400, detail="The final active administrator cannot be demoted.")
-        target.role = body.role
-    if body.email is not None and normalize_email(str(body.email)) != target.email:
-        email = normalize_email(str(body.email))
-        if db.scalar(select(User).where(User.email == email, User.id != target.id)):
-            raise HTTPException(status_code=409, detail="Email address is already in use.")
-        target.email = email
-        target.email_verified_at = None
-        target.status = "pending_verification"
-        db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
-            {"revoked_at": utcnow()}
+        new_role = body.role
+
+    if new_name is not None or new_email is not None:
+        target = append_user_identity(
+            db,
+            target.id,
+            display_name=new_name,
+            email=new_email,
+            actor_user_id=actor.id,
+            reason="admin_user_profile_updated",
+            commit=False,
+        )
+    if new_role is not None or new_email is not None:
+        target = append_user_governance(
+            db,
+            target.id,
+            role=new_role,
+            status="pending_verification" if new_email is not None else None,
+            clear_email_verified_at=new_email is not None,
+            actor_user_id=actor.id,
+            actor_role=actor.role,
+            reason="admin_user_updated",
+            ip_address=client_ip,
+            commit=False,
+        )
+    if new_email is not None:
+        db.execute(
+            update(AuthSession)
+            .where(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
+            .values(revoked_at=utcnow())
         )
         send_token_email(db, target, "verification")
+
     audit(db, request, "user_profile_updated", actor=actor, target=target, before=before, after=snapshot(target), status_code=200)
     db.commit()
     return {"user": public_user(target)}
@@ -407,46 +468,60 @@ def transition_user(
     action: str,
     template: str,
     subject: str,
-    actor: User,
+    actor: UserView,
     request: Request,
     db: Session,
 ) -> dict:
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     before = snapshot(target)
+    now = utcnow()
+    client_ip = request.client.host if request.client else None
+
     if new_status == "active":
         if not target.email_verified_at:
             raise HTTPException(status_code=400, detail="Only verified accounts can be approved.")
-        target.approved_at = utcnow()
-        target.approved_by_user_id = actor.id
-        target.deactivated_at = None
     if new_status in ("deactivated", "suspended"):
         if target.id == actor.id:
             raise HTTPException(status_code=400, detail=f"Administrators cannot {new_status.rstrip('ed')}e their own account.")
         if target.role == "admin" and target.status == "active" and active_admin_count(db) <= 1:
             raise HTTPException(status_code=400, detail=f"The final active administrator cannot be {new_status}.")
-        if new_status == "deactivated":
-            target.deactivated_at = utcnow()
-        db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
-            {"revoked_at": utcnow()}
+        db.execute(
+            update(AuthSession)
+            .where(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
+            .values(revoked_at=now)
         )
-    target.status = new_status
-    audit(db, request, action, actor=actor, target=target, before=before, after=snapshot(target), status_code=200)
-    send_account_status(db, target, new_status)
+
+    updated = append_user_governance(
+        db,
+        target.id,
+        status=new_status,
+        approved_at=now if new_status == "active" else None,
+        approved_by_user_id=actor.id if new_status == "active" else None,
+        deactivated_at=now if new_status == "deactivated" else None,
+        clear_deactivated_at=(new_status == "active"),
+        actor_user_id=actor.id,
+        actor_role=actor.role,
+        reason=action,
+        ip_address=client_ip,
+        commit=False,
+    )
+    audit(db, request, action, actor=actor, target=updated, before=before, after=snapshot(updated), status_code=200)
+    send_account_status(db, updated, new_status)
     db.commit()
-    return {"user": public_user(target)}
+    return {"user": public_user(updated)}
 
 
 @router.post("/users/{user_id}/approve")
-def approve_user(user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)):
+def approve_user(user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     return transition_user(
         user_id, "active", "user_approved", "account_approved", "Your VERITAS account is approved", actor, request, db
     )
 
 
 @router.post("/users/{user_id}/reject")
-def reject_user(user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)):
+def reject_user(user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     return transition_user(
         user_id, "rejected", "user_rejected", "account_rejected", "VERITAS account update", actor, request, db
     )
@@ -454,7 +529,7 @@ def reject_user(user_id: str, request: Request, actor: User = Depends(require_ad
 
 @router.post("/users/{user_id}/deactivate")
 def deactivate_user(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
     return transition_user(
         user_id,
@@ -470,9 +545,9 @@ def deactivate_user(
 
 @router.post("/users/{user_id}/reactivate")
 def reactivate_user(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target or not target.email_verified_at:
         raise HTTPException(status_code=400, detail="Only previously verified users can be reactivated.")
     return transition_user(
@@ -492,10 +567,10 @@ def suspend_user(
     user_id: str,
     request: Request,
     body: SuspendUserBody | None = Body(default=None),
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     if target.id == actor.id:
@@ -503,32 +578,44 @@ def suspend_user(
     if target.role == "admin" and target.status == "active" and active_admin_count(db) <= 1:
         raise HTTPException(status_code=400, detail="The final active administrator cannot be suspended.")
     before = snapshot(target)
-    target.status = "suspended"
-    db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
-        {"revoked_at": utcnow()}
-    )
+    now = utcnow()
     reason = (body.reason or "").strip() if body else ""
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    updated = append_user_governance(
+        db,
+        target.id,
+        status="suspended",
+        actor_user_id=actor.id,
+        actor_role=actor.role,
+        reason=reason or "user_suspended",
+        ip_address=request.client.host if request.client else None,
+        commit=False,
+    )
     audit(
         db,
         request,
         "user_suspended",
         actor=actor,
-        target=target,
+        target=updated,
         before=before,
-        after=snapshot(target),
-        context={"reason": reason} if reason else None,
+        after=snapshot(updated),
+        payload={"reason": reason} if reason else None,
         status_code=200,
     )
-    send_account_status(db, target, "suspended")
+    send_account_status(db, updated, "suspended")
     db.commit()
-    return {"user": public_user(target)}
+    return {"user": public_user(updated)}
 
 
 @router.post("/users/{user_id}/unsuspend")
 def unsuspend_user(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     if not target.email_verified_at:
@@ -547,62 +634,71 @@ def unsuspend_user(
 
 @router.post("/users/{user_id}/revoke-sessions")
 def revoke_user_sessions(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
-    revoked_count = (
-        db.query(AuthSession)
-        .filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
-        .update({"revoked_at": utcnow()})
+    res = db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
     )
+    revoked_count = int(res.rowcount or 0)
     audit(
         db,
         request,
         "user_sessions_revoked",
         actor=actor,
         target=target,
-        context={"revoked_count": int(revoked_count)},
+        payload={"revoked_count": revoked_count},
         status_code=200,
     )
     db.commit()
-    return {"revoked_count": int(revoked_count), "user": public_user(target)}
+    return {"revoked_count": revoked_count, "user": public_user(target)}
 
 
 @router.post("/users/{user_id}/force-password-reset")
 def force_user_password_reset(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     before = snapshot(target)
-    target.force_password_reset = True
-    db.query(AuthSession).filter(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None)).update(
-        {"revoked_at": utcnow()}
+    updated = append_user_credential(
+        db,
+        target.id,
+        force_password_reset=True,
+        actor_user_id=actor.id,
+        reason="admin_force_password_reset",
+        commit=False,
     )
-    send_token_email(db, target, "password_reset")
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == target.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    send_token_email(db, updated, "password_reset")
     audit(
         db,
         request,
         "user_force_password_reset",
         actor=actor,
-        target=target,
+        target=updated,
         before=before,
-        after=snapshot(target),
+        after=snapshot(updated),
         status_code=200,
     )
     db.commit()
-    return {"user": public_user(target), "message": "Password reset email sent and active sessions revoked."}
+    return {"user": public_user(updated), "message": "Password reset email sent and active sessions revoked."}
 
 
 @router.get("/users/{user_id}/sessions")
-def list_user_sessions(user_id: str, _: User = Depends(require_admin), db: Session = Depends(db_session)):
-    user = db.get(User, user_id)
+def list_user_sessions(user_id: str, _: UserView = Depends(require_admin), db: Session = Depends(db_session)):
+    user = get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    now = utcnow()
     rows = list(
         db.scalars(
             select(AuthSession)
@@ -633,10 +729,10 @@ def revoke_single_user_session(
     user_id: str,
     session_id: str,
     request: Request,
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     sess = db.get(AuthSession, session_id)
@@ -650,7 +746,7 @@ def revoke_single_user_session(
         "user_session_revoked",
         actor=actor,
         target=target,
-        context={"session_id": session_id, "ip_address": sess.ip_address},
+        payload={"session_id": session_id, "ip_address": sess.ip_address},
         status_code=200,
     )
     db.commit()
@@ -659,40 +755,56 @@ def revoke_single_user_session(
 
 @router.post("/users/{user_id}/verify-email")
 def admin_verify_user_email(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     before = snapshot(target)
-    if not target.email_verified_at:
-        target.email_verified_at = utcnow()
+    now = utcnow()
+    next_verified = target.email_verified_at or now
+    next_status: str | None = None
+    approved_at = None
+    approved_by = None
     if target.status == "pending_verification":
         if _get_auto_approve_setting(db):
-            target.status = "active"
-            target.approved_at = utcnow()
-            target.approved_by_user_id = actor.id
+            next_status = "active"
+            approved_at = now
+            approved_by = actor.id
         else:
-            target.status = "pending_approval"
+            next_status = "pending_approval"
+    updated = append_user_governance(
+        db,
+        target.id,
+        status=next_status,
+        email_verified_at=next_verified,
+        approved_at=approved_at,
+        approved_by_user_id=approved_by,
+        actor_user_id=actor.id,
+        actor_role=actor.role,
+        reason="user_email_verified_by_admin",
+        ip_address=request.client.host if request.client else None,
+        commit=False,
+    )
     audit(
         db,
         request,
         "user_email_verified_by_admin",
         actor=actor,
-        target=target,
+        target=updated,
         before=before,
-        after=snapshot(target),
+        after=snapshot(updated),
         status_code=200,
     )
     db.commit()
-    return {"user": public_user(target)}
+    return {"user": public_user(updated)}
 
 
 @router.post("/users/{user_id}/resend-verification")
 def admin_resend_verification(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     if target.status != "pending_verification":
@@ -705,24 +817,28 @@ def admin_resend_verification(
 
 @router.post("/users/{user_id}/revoke-github")
 def admin_revoke_github(
-    user_id: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)
+    user_id: str, request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)
 ):
-    target = db.get(User, user_id)
+    target = get_user_by_id(db, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
-    gh = db.scalar(
-        select(GitHubConnection).where(GitHubConnection.user_id == user_id, GitHubConnection.revoked_at.is_(None))
-    )
+    gh = get_active_github_connection(db, user_id)
     if not gh:
         raise HTTPException(status_code=404, detail="No active GitHub connection found for this user.")
-    gh.revoked_at = utcnow()
+    mark_github_connection_flags(
+        db,
+        user_id,
+        is_revoked=True,
+        reason="user_github_revoked_by_admin",
+        commit=False,
+    )
     audit(
         db,
         request,
         "user_github_revoked_by_admin",
         actor=actor,
         target=target,
-        context={"github_login": gh.github_login},
+        payload={"github_login": gh.github_login},
         status_code=200,
     )
     db.commit()
@@ -749,7 +865,7 @@ async def audit_events_ws(
             )
         )
         if auth_row and not is_expired(auth_row.expires_at):
-            candidate = db.get(User, auth_row.user_id)
+            candidate = get_user_by_id(db, auth_row.user_id)
             if candidate and candidate.status == "active" and candidate.role == "admin":
                 user = candidate
 
@@ -782,7 +898,7 @@ def list_audit_events(
     page: int = 1,
     page_size: int = 50,
     since: str | None = None,
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     """Append-only audit feed for administrators. Supports filters and live polling via `since`."""
@@ -878,9 +994,11 @@ def list_audit_events(
     if severity:
         events_all = list(db.scalars(query.order_by(AuditEvent.created_at.desc()).limit(500)))
         user_ids = {uid for event in events_all for uid in (event.actor_user_id, event.target_user_id) if uid}
-        users: dict[str, User] = {}
-        if user_ids:
-            users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()}
+        users: dict[str, UserView] = {}
+        for uid in user_ids:
+            u = get_user_by_id(db, uid)
+            if u:
+                users[uid] = u
         serialized = [_serialize_audit_event(event, users) for event in events_all]
         filtered = [item for item in serialized if item.get("severity") == severity]
         total = len(filtered)
@@ -898,9 +1016,11 @@ def list_audit_events(
     events = list(db.scalars(query.order_by(AuditEvent.created_at.desc()).offset((page - 1) * limit).limit(limit)))
 
     user_ids = {uid for event in events for uid in (event.actor_user_id, event.target_user_id) if uid}
-    users: dict[str, User] = {}
-    if user_ids:
-        users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()}
+    users = {}
+    for uid in user_ids:
+        u = get_user_by_id(db, uid)
+        if u:
+            users[uid] = u
 
     return {
         "items": [_serialize_audit_event(event, users) for event in events],
@@ -912,7 +1032,7 @@ def list_audit_events(
 
 
 @router.get("/audit-stats")
-def get_audit_stats(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+def get_audit_stats(_: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     """KPI metrics for the audit console across 24h and 7d horizons."""
     now = utcnow()
     cutoff_24h = now - timedelta(hours=24)
@@ -981,7 +1101,7 @@ def list_http_requests(
     page: int = 1,
     page_size: int = 50,
     since: str | None = None,
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     """Live HTTP telemetry feed (metadata only)."""
@@ -1019,7 +1139,7 @@ def list_http_requests(
 
 
 @router.get("/security-overview")
-def security_overview(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+def security_overview(_: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     """Aggregates for the admin Security dashboard (live Safe/Warning/Critical)."""
     now = utcnow()
     window_15 = now - timedelta(minutes=15)
@@ -1102,7 +1222,7 @@ def security_overview(_: User = Depends(require_admin), db: Session = Depends(db
 
     hit_families = [k for k in ATTACK_FAMILIES if by_class.get(k, 0) > 0]
 
-    user_count = db.scalar(select(func.count()).select_from(User)) or 0
+    user_count = int(db.execute(text("SELECT COUNT(*) FROM v_users_current")).scalar() or 0)
     audit_15 = (
         db.scalar(select(func.count()).select_from(AuditEvent).where(AuditEvent.created_at >= window_15)) or 0
     )
@@ -1140,7 +1260,7 @@ def security_overview(_: User = Depends(require_admin), db: Session = Depends(db
 
 
 @router.post("/security-analyze")
-def security_analyze(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+def security_analyze(_: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     """AI agent: analyze recent HTTP telemetry and suggest countermeasures (Groq, fail-open)."""
     now = utcnow()
     window_15 = now - timedelta(minutes=15)
@@ -1191,7 +1311,7 @@ def security_analyze(_: User = Depends(require_admin), db: Session = Depends(db_
 
 
 @router.get("/fs/mounts")
-def fs_mounts(request: Request, actor: User = Depends(require_admin), db: Session = Depends(db_session)):
+def fs_mounts(request: Request, actor: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     """List real mounted disks available for the admin Files browser."""
     mounts = list_mounts()
     audit(
@@ -1213,7 +1333,7 @@ def fs_list(
     path: str = "",
     limit: int = 500,
     offset: int = 0,
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     """List directory entries under an allowed mount root."""
@@ -1254,7 +1374,7 @@ def fs_download(
     request: Request,
     root: str = "/",
     path: str = "",
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     """Download a single file from an allowed mount (secret paths blocked)."""
@@ -1309,7 +1429,7 @@ def fs_preview(
     request: Request,
     root: str = "/",
     path: str = "",
-    actor: User = Depends(require_admin),
+    actor: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     """Return safe live preview metadata and content (text/code/image/pdf) for a host file."""
@@ -1384,7 +1504,7 @@ def fs_preview(
 def fs_raw(
     root: str = "/",
     path: str = "",
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
 ):
     """Serve inline image or PDF bytes for live preview (secret paths blocked)."""
     import mimetypes
@@ -1405,7 +1525,7 @@ def fs_raw(
 
 
 @router.get("/rate-limits")
-def get_rate_limits(_: User = Depends(require_admin)):
+def get_rate_limits(_: UserView = Depends(require_admin)):
     """Returns active rate limiting rules, configurations, and trigger statistics."""
     from app.core.rate_limit import rate_limiter
 
@@ -1420,7 +1540,7 @@ def get_rate_limits(_: User = Depends(require_admin)):
 @router.get("/threat-intel/status")
 def admin_threat_intel_status(
     db: Session = Depends(db_session),
-    _admin: User = Depends(require_admin),
+    _admin: UserView = Depends(require_admin),
 ) -> dict:
     from app.services.threat_intel import get_threat_intel_status
 
@@ -1431,15 +1551,11 @@ def admin_threat_intel_status(
 def admin_threat_intel_sync(
     include_bulk_epss: bool = False,
     db: Session = Depends(db_session),
-    _admin: User = Depends(require_admin),
+    _admin: UserView = Depends(require_admin),
 ) -> dict:
     from app.services.threat_intel import sync_threat_intel_feeds
 
     return sync_threat_intel_feeds(db, include_bulk_epss=include_bulk_epss)
-
-
-from pydantic import BaseModel, Field
-from app.services.http_traffic import block_ip_address, list_blocked_ips, unblock_ip_address
 
 
 class BlockedIpCreateIn(BaseModel):
@@ -1449,7 +1565,7 @@ class BlockedIpCreateIn(BaseModel):
 
 
 @router.get("/security/blocked-ips")
-def get_blocked_ips(_: User = Depends(require_admin), db: Session = Depends(db_session)):
+def get_blocked_ips(_: UserView = Depends(require_admin), db: Session = Depends(db_session)):
     items = list_blocked_ips(db)
     return {"items": items, "blocked_ips": items, "total": len(items)}
 
@@ -1457,7 +1573,7 @@ def get_blocked_ips(_: User = Depends(require_admin), db: Session = Depends(db_s
 @router.post("/security/blocked-ips")
 def add_blocked_ip(
     payload: BlockedIpCreateIn,
-    admin: User = Depends(require_admin),
+    admin: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     row = block_ip_address(
@@ -1484,7 +1600,7 @@ def add_blocked_ip(
 @router.delete("/security/blocked-ips/{ip_address}")
 def remove_blocked_ip(
     ip_address: str,
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     removed = unblock_ip_address(db, ip_address)
@@ -1504,7 +1620,7 @@ from app.services import notifications as notif_svc
 def admin_send_notifications(
     payload: AdminNotificationCreate,
     request: Request,
-    admin: User = Depends(require_admin),
+    admin: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     result = notif_svc.admin_dispatch_notifications(
@@ -1542,9 +1658,69 @@ def admin_send_notifications(
 @router.get("/notifications/history")
 def admin_notifications_history(
     limit: int = 40,
-    _: User = Depends(require_admin),
+    _: UserView = Depends(require_admin),
     db: Session = Depends(db_session),
 ):
     items = notif_svc.list_admin_notification_history(db, limit=min(max(limit, 1), 100))
     return {"items": items, "total": len(items)}
+
+
+# ============================================================================
+# Admin Immutable State History Ledger & Integrity Chain
+# ============================================================================
+
+
+@router.get("/state-history")
+def admin_state_history(
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    actor_user_id: str | None = None,
+    next_status: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+    _: UserView = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    """Query the append-only SHA-256 hash-chained state transition ledger."""
+    return query_state_history(
+        db,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        actor_user_id=actor_user_id,
+        next_status=next_status,
+        page=max(1, page),
+        page_size=min(max(1, page_size), 500),
+    )
+
+
+@router.get("/state-history/export.csv")
+def admin_state_history_export_csv(
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    actor_user_id: str | None = None,
+    limit: int = 5000,
+    _: UserView = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    """Stream immutable state history ledger as CSV."""
+    return StreamingResponse(
+        iter_state_history_csv(
+            db,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            actor_user_id=actor_user_id,
+            limit=min(max(1, limit), 10000),
+        ),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="veritas-state-history.csv"'},
+    )
+
+
+@router.get("/state-history/verify-chain")
+def admin_verify_state_history_chain(
+    _: UserView = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    """Verify full SHA-256 tamper-evidence hash chain across entity_state_history."""
+    return verify_state_history_chain(db)
 

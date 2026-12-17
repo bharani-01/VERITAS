@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session
 from app.core import database as db
 from app.core.security import token_hash
 from app.core.time import ensure_utc, utcnow
-from app.models import AuthSession, BlockedIp, HttpRequestEvent
+from app.models import AuthSession, HttpRequestEvent
+from app.services.store_common import BlockedIpView
+from app.services.store_identity import append_blocked_ip, list_active_blocked_ips
 from app.services.http_classifier import (
     ATTACK_FAMILIES,
     classify_request,
@@ -52,18 +54,15 @@ _CACHE_LAST_SYNC: float = 0.0
 
 
 def refresh_blocked_ip_cache(session: Session | None = None) -> None:
-    """Syncs active `BlockedIp` rows into the in-memory lookup table."""
+    """Syncs active quarantined IPs into the in-memory lookup table."""
     global _CACHE_LAST_SYNC
     own_session = session is None
     sess = session or db.SessionLocal()
     try:
-        now = utcnow()
-        rows = list(sess.scalars(select(BlockedIp)).all())
+        rows = list_active_blocked_ips(sess, include_expired=False)
         new_map: dict[str, tuple[float | None, str]] = {}
         for r in rows:
             exp = ensure_utc(r.expires_at) if r.expires_at else None
-            if exp and exp < now:
-                continue
             exp_ts = exp.timestamp() if exp else None
             new_map[r.ip_address] = (exp_ts, r.reason)
         with _IPS_LOCK:
@@ -105,7 +104,7 @@ def block_ip_address(
     hit_count: int = 1,
     expires_in_minutes: int | None = IPS_QUARANTINE_MINUTES,
     created_by: str = "admin",
-) -> BlockedIp:
+) -> BlockedIpView:
     clean_ip = ip_address.strip()[:64]
     now = utcnow()
     expires_at = (
@@ -113,42 +112,47 @@ def block_ip_address(
         if expires_in_minutes is not None and int(expires_in_minutes) > 0
         else None
     )
-    row = session.scalar(select(BlockedIp).where(BlockedIp.ip_address == clean_ip))
-    if row is None:
-        row = BlockedIp(
-            ip_address=clean_ip,
-            reason=reason[:512],
-            attack_category=attack_category[:64],
-            hit_count=hit_count,
-            blocked_at=now,
-            expires_at=expires_at,
-            created_by=created_by[:64],
-        )
-        session.add(row)
-    else:
-        row.reason = reason[:512]
-        row.attack_category = attack_category[:64]
-        row.hit_count = max(row.hit_count, hit_count)
-        row.blocked_at = now
-        row.expires_at = expires_at
-        row.created_by = created_by[:64]
-        session.add(row)
-
-    session.commit()
-    session.refresh(row)
+    existing = next(
+        (r for r in list_active_blocked_ips(session, include_expired=True) if r.ip_address == clean_ip),
+        None,
+    )
+    eff_hits = max(existing.hit_count, hit_count) if existing else hit_count
+    view = append_blocked_ip(
+        session,
+        ip_address=clean_ip,
+        action="quarantined",
+        reason=reason,
+        attack_category=attack_category,
+        hit_count=eff_hits,
+        expires_at=expires_at,
+        actor=created_by,
+        commit=True,
+    )
     refresh_blocked_ip_cache(session)
-    return row
+    return view
 
 
 def unblock_ip_address(session: Session, ip_address: str) -> bool:
     clean_ip = ip_address.strip()[:64]
-    row = session.scalar(select(BlockedIp).where(BlockedIp.ip_address == clean_ip))
-    if not row:
+    existing = next(
+        (r for r in list_active_blocked_ips(session, include_expired=True) if r.ip_address == clean_ip),
+        None,
+    )
+    if not existing:
         with _IPS_LOCK:
             _BLOCKED_IP_CACHE.pop(clean_ip, None)
         return False
-    session.delete(row)
-    session.commit()
+    append_blocked_ip(
+        session,
+        ip_address=clean_ip,
+        action="unblocked",
+        reason="Manually unblocked by administrator",
+        attack_category="manual",
+        hit_count=0,
+        expires_at=None,
+        actor="admin",
+        commit=True,
+    )
     with _IPS_LOCK:
         _BLOCKED_IP_CACHE.pop(clean_ip, None)
     return True
@@ -156,7 +160,7 @@ def unblock_ip_address(session: Session, ip_address: str) -> bool:
 
 def list_blocked_ips(session: Session) -> list[dict]:
     now = utcnow()
-    rows = list(session.scalars(select(BlockedIp).order_by(BlockedIp.blocked_at.desc())).all())
+    rows = list_active_blocked_ips(session, include_expired=True)
     out: list[dict] = []
     for r in rows:
         exp = ensure_utc(r.expires_at) if r.expires_at else None

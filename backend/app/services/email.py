@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import APP_ENV, OPS_ALERT_EMAIL, PUBLIC_APP_URL, RESEND_API_KEY, RESEND_FROM_EMAIL
-from app.models import EmailDelivery, User
 from app.services import email_templates as templates
+from app.services.store_identity import append_email_delivery_status, create_email_delivery
 from app.services.tokens import issue_token
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
@@ -39,9 +40,13 @@ def send_email_address(
     dest = (to_email or "").strip()
     if not dest:
         return
-    delivery = EmailDelivery(user_id=user_id, template=template, delivery_status="queued")
-    db.add(delivery)
-    db.flush()
+    delivery = create_email_delivery(
+        db,
+        user_id=user_id,
+        recipient_email=dest,
+        template=template,
+        initial_status="queued",
+    )
     if _is_test_or_sink_delivery() or not RESEND_API_KEY:
         return
     payload = {
@@ -62,13 +67,21 @@ def send_email_address(
             )
             response.raise_for_status()
             result = response.json()
-            delivery.delivery_status = "sent"
-            delivery.provider_message_id = result.get("id")
+            append_email_delivery_status(
+                db,
+                delivery.id,
+                delivery_status="sent",
+                provider_message_id=result.get("id"),
+            )
     except (httpx.HTTPError, ValueError, TypeError):
-        delivery.delivery_status = "failed"
+        append_email_delivery_status(
+            db,
+            delivery.id,
+            delivery_status="failed",
+        )
 
 
-def send_email(db: Session, user: User, template: str, subject: str, html: str) -> None:
+def send_email(db: Session, user: Any, template: str, subject: str, html: str) -> None:
     send_email_address(
         db,
         to_email=user.email,
@@ -79,11 +92,11 @@ def send_email(db: Session, user: User, template: str, subject: str, html: str) 
     )
 
 
-def send_message(db: Session, user: User, message: templates.EmailMessage) -> None:
+def send_message(db: Session, user: Any, message: templates.EmailMessage) -> None:
     send_email(db, user, message.template, message.subject, message.html)
 
 
-def send_token_email(db: Session, user: User, token_type: str) -> None:
+def send_token_email(db: Session, user: Any, token_type: str) -> None:
     raw = issue_token(db, user, token_type)
     if token_type == "verification":
         msg = templates.verification_email(
@@ -98,7 +111,7 @@ def send_token_email(db: Session, user: User, token_type: str) -> None:
     send_message(db, user, msg)
 
 
-def send_password_changed(db: Session, user: User) -> None:
+def send_password_changed(db: Session, user: Any) -> None:
     send_message(
         db,
         user,
@@ -109,7 +122,7 @@ def send_password_changed(db: Session, user: User) -> None:
     )
 
 
-def send_account_status(db: Session, user: User, status: str) -> None:
+def send_account_status(db: Session, user: Any, status: str) -> None:
     send_message(
         db,
         user,
@@ -121,7 +134,7 @@ def send_account_status(db: Session, user: User, status: str) -> None:
     )
 
 
-def send_admin_approval_required(db: Session, admin: User, applicant: User) -> None:
+def send_admin_approval_required(db: Session, admin: Any, applicant: Any) -> None:
     send_message(
         db,
         admin,
@@ -135,7 +148,7 @@ def send_admin_approval_required(db: Session, admin: User, applicant: User) -> N
 
 def send_scan_finished(
     db: Session,
-    user: User,
+    user: Any,
     *,
     project_name: str,
     project_id: str,
@@ -196,7 +209,7 @@ def send_ops_scan_alert(
 
 def send_project_invite(
     db: Session,
-    user: User,
+    user: Any,
     *,
     inviter_name: str,
     project_name: str,

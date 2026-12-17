@@ -3,11 +3,10 @@ from __future__ import annotations
 import re
 
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import AVATAR_OPTIONS, USERNAME_RE, normalize_username
-from app.models import User
+from app.services.store_identity import get_user_by_username
 
 
 def validate_username(value: str) -> str:
@@ -35,7 +34,7 @@ def allocate_username(db: Session, seed: str, exclude_user_id: str | None = None
     candidate = base
     index = 1
     while True:
-        existing = db.scalar(select(User).where(User.username == candidate))
+        existing = get_user_by_username(db, candidate)
         if not existing or existing.id == exclude_user_id:
             return candidate
         index += 1

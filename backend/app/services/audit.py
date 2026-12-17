@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from starlette.websockets import WebSocket
 
 from app.core.logging import log_action
-from app.models import AuditEvent, User
+from app.models import AuditEvent
 from app.services.geoip import lookup_ip
+from app.services.store_identity import get_user_by_id
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ _ACTION_SUMMARIES = {
 }
 
 
-def snapshot(user: User) -> dict:
+def snapshot(user: Any) -> dict:
     return {
         "id": user.id,
         "email": user.email,
@@ -121,7 +122,7 @@ def snapshot(user: User) -> dict:
     }
 
 
-def public_user(user: User) -> dict:
+def public_user(user: Any) -> dict:
     return {
         "id": user.id,
         "display_name": user.display_name,
@@ -203,7 +204,7 @@ def _client_ip(request: Request | None) -> tuple[str | None, str | None]:
     return direct or forwarded, forwarded
 
 
-def _person_blob(user: User | None) -> dict[str, Any] | None:
+def _person_blob(user: Any | None) -> dict[str, Any] | None:
     if not user:
         return None
     return {
@@ -220,8 +221,8 @@ def build_context(
     *,
     request: Request | None,
     action: str,
-    actor: User | None,
-    target: User | None,
+    actor: Any | None,
+    target: Any | None,
     before: dict | None,
     after: dict | None,
     ip_address: str | None,
@@ -264,8 +265,8 @@ def audit(
     db: Session,
     request: Request | None,
     action: str,
-    actor: User | None = None,
-    target: User | None = None,
+    actor: Any | None = None,
+    target: Any | None = None,
     before: dict | None = None,
     after: dict | None = None,
     status_code: int | None = None,
@@ -351,7 +352,7 @@ def record_audit_api_event(
     from app.services.http_classifier import classify_request
 
     actor_id = resolve_actor_id(db, session_cookie)
-    actor_user = db.get(User, actor_id) if actor_id else None
+    actor_user = get_user_by_id(db, actor_id) if actor_id else None
 
     # Classify request with security heuristics
     classification, _, signals = classify_request(
@@ -421,7 +422,7 @@ def record_audit_api_event(
         logger.debug("Audit API event broadcast skipped: %s", exc)
 
 
-def _user_label(user: User | None) -> dict | None:
+def _user_label(user: Any | None) -> dict | None:
     if not user:
         return None
     return {

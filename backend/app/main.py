@@ -18,8 +18,8 @@ from app.core.config import APP_ENV, reload_env
 from app.core.database import SessionLocal, engine
 from app.core.logging import configure_logging, log_action
 from app.core.time import to_iso_utc
-from app.models import Base, User, apply_phase6a_schema_migrations
-from app.services.auth import bootstrap_admin, ensure_schema
+from app.models import Base, UserHub, apply_v2_ledger_ddl
+from app.services.auth import apply_phase6a_schema_migrations, bootstrap_admin, ensure_schema
 from app.services.github import github_config_report
 from app.core.rate_limit import RateLimitMiddleware
 from app.services.http_middleware import HttpTelemetryMiddleware
@@ -56,8 +56,6 @@ async def lifespan(_: FastAPI):
             "log_dir": str(log_dir),
         },
     )
-    Base.metadata.create_all(bind=database.engine)
-    apply_phase6a_schema_migrations(database.engine)
     ensure_schema()
     bootstrap_admin()
     ensure_scan_worker()
@@ -123,7 +121,9 @@ __all__ = [
     "engine",
     "create_engine",
     "select",
-    "User",
+    "UserHub",
+    "apply_v2_ledger_ddl",
+    "apply_phase6a_schema_migrations",
     "issue_token",
     "database",
 ]

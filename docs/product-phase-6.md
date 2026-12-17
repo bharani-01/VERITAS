@@ -71,3 +71,12 @@ Deliver end-to-end multi-engine vulnerability correlation, real-time threat inte
 - **Top-Right Hover Bell**: `NotificationBell.tsx` mounts fixed top-right on `/user/*` (removed from `UserNav` sidebar) with unread badge, live WebSocket updates (`notification_created`, `notifications_unread_count`), hover preview popover (`limit=8`), and smart click routing (`/user/notifications` or `/user/invites/:projectId`).
 - **User Notifications & Scan Rules**: `/user/notifications` (`UserNotificationsPage.tsx`) provides category filtering (`alert`, `update`, `message`, `promotion`, `scan`, `team_invite`), search, single/bulk read & dismiss (`/workspace/notifications*`), and `"Notify on scan"` rule toggles synced with `/user/settings` (`PUT /workspace/notification-preferences`).
 - **Admin Notification Studio**: `/admin/notifications` (`AdminNotificationsPage.tsx`) enables administrators to compose and target Updates, Promotions, Alerts, or Direct Messages to All Active Users or Selected Users (`POST /admin/notifications`, `GET /admin/notifications/history`), respecting per-user opt-out preferences and optional email delivery.
+
+---
+
+## Phase 6E: Normalized Immutable Append-Only Ledger & PostgreSQL 18 Cutover
+
+- **1NF–BCNF Normalized Architecture**: Eliminated multi-valued JSON preference/engine/branch/license lists into dedicated 1NF tables, isolated rule taxonomy into `vuln_rules_catalog`, and deduplicated large JSON/text payloads in SHA-256 content-addressable `raw_payload_blobs`.
+- **Append-Only State & Tombstones (Zero UPDATE / Zero DELETE)**: All core domain tables split into immutable hub anchors + append-only `*_versions`/`*_history` satellites (`is_tombstone` / `is_removed` soft deletes) enforced at the database layer via `BEFORE UPDATE OR DELETE` triggers (`trg_immutable_*` / `trg_no_upd_*` / `trg_no_del_*`), read through `v_*_current` views.
+- **Cryptographic Admin State History Ledger**: Every identity, governance, membership, project, scan, finding, suppression, IPS block, and GitHub connection transition appends to `entity_state_history` with advisory-locked SHA-256 `prev_hash -> record_hash` chaining. Admin endpoints: `GET /admin/state-history`, `GET /admin/state-history/export.csv`, and `GET /admin/state-history/verify-chain`.
+- **PostgreSQL 18 Production Cutover**: Runs on PG 18 backed by `/mnt/veritas200` with Alembic schema management (`veritas_migrator`) and least-privilege `veritas_app` runtime permissions (`SELECT, INSERT` only on immutable ledger tables).

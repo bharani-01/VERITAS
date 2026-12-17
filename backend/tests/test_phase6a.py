@@ -20,11 +20,17 @@ os.environ["TOKEN_ENCRYPTION_SECRET"] = "test-secret-for-phase6a-suite"
 from app.core import database as db  # noqa: E402
 from app.core.time import utcnow  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import CveIntelCache, Finding, Project, Scan, User  # noqa: E402
 from app.services.auth import bootstrap_admin_account, ensure_schema, hash_password  # noqa: E402
 from app.services.correlator import correlate_findings  # noqa: E402
 from app.services.engines.normalize import NormalizedFinding  # noqa: E402
 from app.services.engines.trivy_sbom import run_trivy_sbom  # noqa: E402
+from app.services.store_identity import create_user  # noqa: E402
+from app.services.store_projects import create_project  # noqa: E402
+from app.services.store_scans import (  # noqa: E402
+    create_finding_occurrence,
+    create_scan,
+    upsert_cve_intel,
+)
 from app.services.threat_intel import (  # noqa: E402
     compute_effective_priority_score,
     enrich_findings_with_intel,
@@ -34,7 +40,8 @@ from app.services.threat_intel import (  # noqa: E402
 
 def _make_active_user(email: str, password: str = "UserPass!123456") -> str:
     with db.SessionLocal() as session:
-        user = User(
+        user = create_user(
+            session,
             email=email,
             password_hash=hash_password(password),
             role="user",
@@ -42,8 +49,6 @@ def _make_active_user(email: str, password: str = "UserPass!123456") -> str:
             email_verified_at=utcnow(),
             approved_at=utcnow(),
         )
-        session.add(user)
-        session.commit()
         return user.id
 
 
@@ -179,27 +184,25 @@ def test_cross_engine_sca_and_secret_deduplication():
 
 def test_kev_and_epss_enrichment_and_priority_sorting(client: TestClient):
     with db.SessionLocal() as session:
-        session.add(
-            CveIntelCache(
-                cve_id="CVE-2024-21626",
-                is_kev=True,
-                kev_vendor="Docker",
-                kev_product="runc",
-                kev_date_added="2024-02-01",
-                kev_due_date="2024-02-22",
-                epss_score=0.65,
-                epss_percentile=0.985,
-                updated_at=utcnow(),
-            )
+        upsert_cve_intel(
+            session,
+            cve_id="CVE-2024-21626",
+            is_kev=True,
+            kev_vendor="Docker",
+            kev_product="runc",
+            kev_date_added="2024-02-01",
+            kev_due_date="2024-02-22",
+            epss_score=0.65,
+            epss_percentile=0.985,
+            commit=False,
         )
-        session.add(
-            CveIntelCache(
-                cve_id="CVE-2024-99999",
-                is_kev=False,
-                epss_score=0.04,
-                epss_percentile=0.45,
-                updated_at=utcnow(),
-            )
+        upsert_cve_intel(
+            session,
+            cve_id="CVE-2024-99999",
+            is_kev=False,
+            epss_score=0.04,
+            epss_percentile=0.45,
+            commit=False,
         )
         session.commit()
 
@@ -316,20 +319,15 @@ def test_sbom_generation_and_copyleft_license_finding(
     )
 
     with db.SessionLocal() as session:
-        proj = Project(owner_user_id=owner_id, name="SBOM Governance App")
-        session.add(proj)
-        session.commit()
-        session.refresh(proj)
+        proj = create_project(session, owner_user_id=owner_id, name="SBOM Governance App")
 
-        scan = Scan(
+        scan = create_scan(
+            session,
             project_id=proj.id,
             created_by_user_id=owner_id,
             target="https://github.com/example/sbom-app",
             status="succeeded",
         )
-        session.add(scan)
-        session.commit()
-        session.refresh(scan)
 
         sbom_res, meta = run_trivy_sbom(
             session,
@@ -351,26 +349,26 @@ def test_sbom_generation_and_copyleft_license_finding(
             assert nf.severity == "high"
             assert nf.cwe == "CWE-1104"
             assert "Restricted Copyleft License Detected:" in nf.title
-            session.add(
-                Finding(
-                    scan_id=scan.id,
-                    engine=nf.engine,
-                    rule_id=nf.rule_id,
-                    vuln_family=nf.vuln_family,
-                    cwe=nf.cwe,
-                    owasp_category=nf.owasp_category,
-                    severity=nf.severity,
-                    title=nf.title,
-                    message=nf.message,
-                    file_path=nf.file_path,
-                    line_start=nf.line_start,
-                    line_end=nf.line_end,
-                    risk_score=7.5,
-                    effective_priority_score=7.5,
-                    matched_engines_json='["trivy_license"]',
-                    engine_count=1,
-                    confidence_level="high",
-                )
+            create_finding_occurrence(
+                session,
+                scan_id=scan.id,
+                engine=nf.engine,
+                rule_id=nf.rule_id,
+                vuln_family=nf.vuln_family,
+                cwe=nf.cwe,
+                owasp_category=nf.owasp_category,
+                severity=nf.severity,
+                title=nf.title,
+                message=nf.message,
+                file_path=nf.file_path,
+                line_start=nf.line_start,
+                line_end=nf.line_end,
+                risk_score=7.5,
+                effective_priority_score=7.5,
+                matched_engines=["trivy_license"],
+                engine_count=1,
+                confidence_level="high",
+                commit=False,
             )
         session.commit()
         project_id = proj.id

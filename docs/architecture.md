@@ -21,7 +21,8 @@ VERITAS-Infosec/
     ├── tests/
     └── app/
         ├── main.py
-        ├── core/ models/ schemas/ services/ api/
+        ├── core/ models/ db/ schemas/ services/ api/
+        ├── alembic/               # Schema migrations (Alembic)
         └── web/
             ├── routes.py          # SPA + legacy HTML fallback
             └── static/
@@ -48,23 +49,16 @@ No separate frontend host is required in production.
 
 Transactional HTML lives in `backend/app/services/email_templates.py` (shared layout + builders). Copy is short and plain: product mark, one headline, one or two sentences, optional CTA, no gradients/emojis/marketing filler. Delivered via Resend (`email.py`); without an API key, deliveries stay `queued`.
 
-| Table | Role |
-|-------|------|
-| `users` | Identity, role, status, profile |
-| `auth_sessions` | Hashed session tokens |
-| `one_time_tokens` | Email verify / password reset (hashed) |
-| `audit_events` | Admin/user action trail |
-| `http_request_events` | Metadata-only HTTP telemetry (method/path/status/classification/severity; no bodies) |
-| `email_deliveries` | Outbound email status |
-| `projects` | User-owned workspace projects (Phase 2) + push webhook / `monitored_branches_json` (Phase 5/6) |
-| `project_members` | Project RBAC roles and `invite_status` (`pending`/`accepted`/`declined`) |
-| `scans` | Scan records + multi-branch refs & Phase 3/4 async engines (progress, ETA, scope, cancel) |
-| `findings` | Normalized engine findings per scan (status, fingerprint, AI & PR fields) |
-| `finding_suppressions` | Project-scoped fingerprints suppressed across re-scans |
-| `app_notifications` | Categorized in-app notifications (scan, alert, update, promotion, message, team_invite) |
-| `github_connections` | Encrypted GitHub OAuth tokens + `needs_reauth` |
+### Database Schema (VERITAS v2 Normalized Append-Only Ledger)
 
-SQLite is default for local development. Production expects PostgreSQL.
+VERITAS uses a **1NF–BCNF normalized, Google-style immutable append-only database architecture** (PostgreSQL 18 in production, full schema/trigger parity on SQLite for tests) with zero `UPDATE`/`DELETE` mutations on core domain entities:
+
+- **Hub anchors**: `users_hub`, `projects_hub`, `project_memberships`, `scans_hub`, `finding_occurrences`, `notifications_hub`, `email_deliveries`
+- **Append-only versioned history**: `user_identity_versions`, `user_credential_versions`, `user_governance_history`, `user_login_events`, `github_connection_versions`, `project_config_versions`, `project_repo_link_versions`, `project_membership_history`, `scan_commit_contexts`, `scan_share_versions`, `scan_state_history`, `finding_workflow_history`, `finding_ai_triages`, `finding_remediation_prs`, `suppression_decisions`, `scan_sbom_versions`, `notification_status_history`, `email_delivery_status_events`, `blocked_ip_events`, `system_setting_versions`, `cve_intel_versions`, `audit_events` (soft deletes via `is_tombstone` / `is_removed`)
+- **1NF/BCNF child tables & content-addressable blobs**: `user_notification_rules`, `project_scan_engines`, `project_path_excludes`, `project_monitored_branches`, `scan_engine_selections`, `scan_path_exclude_snapshots`, `scan_severity_counts`, `vuln_rules_catalog`, `finding_engine_detections`, `finding_countermeasures`, `scan_sbom_license_counts`, `raw_payload_blobs` (SHA-256 deduplicated)
+- **Mutable operational caches** (only tables permitting `UPDATE`/`DELETE`): `auth_sessions`, `one_time_tokens`, `scan_live_progress`, `http_request_events`
+- **Database-enforced immutability & views**: `BEFORE UPDATE OR DELETE` triggers (`veritas_block_mutation()` on PG 18, `RAISE(ABORT, ...)` on SQLite) reject mutations on all 42 immutable tables, paired with `v_*_current` views (`DISTINCT ON` on PG 18, `ROW_NUMBER()` on SQLite) and least-privilege PG role `veritas_app` (`SELECT, INSERT` only on immutable tables).
+- **Tamper-evident admin ledger**: `entity_state_history` records every state transition with SHA-256 `prev_hash -> record_hash` chaining (`GET /admin/state-history`, `GET /admin/state-history/export.csv`, `GET /admin/state-history/verify-chain`).
 
 **Timestamps:** stored as UTC. API JSON always emits ISO-8601 with a `Z` suffix (`to_iso_utc`) so browsers do not mis-parse SQLite’s naive datetimes as local time. The SPA parses API times via `lib/time.ts` (`parseUtc`) and displays them in the user’s locale.
 
@@ -72,9 +66,8 @@ SQLite is default for local development. Production expects PostgreSQL.
 
 On startup (`main.lifespan`):
 
-1. `Base.metadata.create_all`
-2. `ensure_schema()` — additive migrations for profile columns
-3. `bootstrap_admin()` — creates first admin from env when DB is empty
+1. `ensure_schema()` — applies v2 DDL (tables, views, triggers) on fresh SQLite/dev DBs or skips DDL when PostgreSQL v2 tables are already provisioned by Alembic (`veritas_migrator` owner vs least-privilege `veritas_app` runtime)
+2. `bootstrap_admin()` — creates first admin from env when `users_hub` is empty
 
 ## Frontend build
 

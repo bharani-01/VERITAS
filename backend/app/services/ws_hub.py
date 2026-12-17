@@ -7,11 +7,10 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import WebSocket
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.time import to_iso_utc
-from app.models import Project, ProjectMember, Scan
+from app.services.store_projects import get_project, list_project_members
 
 logger = logging.getLogger(__name__)
 
@@ -60,26 +59,21 @@ class WorkspaceBroadcaster:
         if not loop or not loop.is_running():
             return
         try:
-            text = json.dumps(payload_dict, default=_json_default)
-            asyncio.run_coroutine_threadsafe(self._send_to_users(user_ids, text), loop)
+            text_val = json.dumps(payload_dict, default=_json_default)
+            asyncio.run_coroutine_threadsafe(self._send_to_users(user_ids, text_val), loop)
         except Exception as exc:
             logger.debug("Workspace websocket schedule skipped: %s", exc)
 
-    def resolve_scan_recipients(self, db: Session, scan: Scan) -> tuple[Project | None, set[str]]:
-        project = db.get(Project, scan.project_id)
+    def resolve_scan_recipients(self, db: Session, scan: Any) -> tuple[Any | None, set[str]]:
+        project = get_project(db, scan.project_id)
         if not project:
             return None, set()
         user_ids: set[str] = {project.owner_user_id}
-        if scan.created_by_user_id:
+        if getattr(scan, "created_by_user_id", None):
             user_ids.add(scan.created_by_user_id)
-        for uid in db.scalars(
-            select(ProjectMember.user_id).where(
-                ProjectMember.project_id == project.id,
-                ProjectMember.invite_status == "accepted",
-            )
-        ).all():
-            if uid:
-                user_ids.add(uid)
+        for m in list_project_members(db, project.id):
+            if m.invite_status == "accepted" and m.user_id:
+                user_ids.add(m.user_id)
         return project, user_ids
 
     def broadcast_to_users(self, user_ids: set[str], payload: dict[str, Any]) -> None:
@@ -97,15 +91,13 @@ class WorkspaceBroadcaster:
         if not self._connections:
             return
         try:
-            project = db.get(Project, project_id)
+            project = get_project(db, project_id)
             if not project:
                 return
             user_ids: set[str] = {project.owner_user_id}
-            for uid in db.scalars(
-                select(ProjectMember.user_id).where(ProjectMember.project_id == project.id)
-            ).all():
-                if uid:
-                    user_ids.add(uid)
+            for m in list_project_members(db, project.id):
+                if m.user_id:
+                    user_ids.add(m.user_id)
             if extra_user_ids:
                 user_ids.update(extra_user_ids)
             self._schedule_send(
@@ -115,7 +107,7 @@ class WorkspaceBroadcaster:
         except Exception as exc:
             logger.debug("Workspace member broadcast skipped: %s", exc)
 
-    def broadcast_scan(self, db: Session, scan: Scan) -> None:
+    def broadcast_scan(self, db: Session, scan: Any) -> None:
         if not self._connections:
             return
         try:

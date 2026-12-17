@@ -5,11 +5,10 @@ import re
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.time import ensure_utc, utcnow
-from app.models.workspace import Finding, FindingSuppression, Project, Scan, ScanSbomArtifact
+from app.services.store_scans import get_latest_sbom, list_scan_findings, list_suppressions
 
 CWE_NUM_REGEX = re.compile(r"(\d{1,5})")
 
@@ -174,7 +173,7 @@ ISO27001_CONTROLS: list[dict[str, Any]] = [
 
 
 def compute_finding_sla(
-    project: Project,
+    project: Any,
     *,
     severity: str | None,
     is_kev: bool = False,
@@ -208,7 +207,7 @@ def _extract_cwe_number(cwe_str: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def map_finding_to_owasp_ids(f: Finding) -> set[str]:
+def map_finding_to_owasp_ids(f: Any) -> set[str]:
     matched: set[str] = set()
     owasp_cat = (f.owasp_category or "").upper()
     for ctrl in OWASP_TOP_10_CONTROLS:
@@ -247,7 +246,7 @@ def map_finding_to_owasp_ids(f: Finding) -> set[str]:
 
 def _score_controls(
     controls_spec: list[dict[str, Any]],
-    findings_by_control: dict[str, list[Finding]],
+    findings_by_control: dict[str, list[Any]],
 ) -> dict[str, Any]:
     evaluated_controls: list[dict[str, Any]] = []
     total_points = 0.0
@@ -325,19 +324,20 @@ def _score_controls(
 
 def evaluate_scan_compliance(
     db: Session,
-    project: Project,
-    scan: Scan,
+    project: Any,
+    scan: Any,
 ) -> dict[str, Any]:
     """
     Evaluates a scan's open findings and SBOM artifact against OWASP Top 10:2021,
     SOC 2 Type II, and ISO/IEC 27001:2022 Annex A, plus SLA & suppression metrics.
     """
-    all_findings = list(db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all())
+    all_findings = list_scan_findings(db, scan.id)
     active_findings = [f for f in all_findings if f.status in ("open", "triage")]
 
     now = utcnow()
     overdue_sla_count = 0
     kev_open_count = 0
+    sla_breached_ids: set[str] = set()
 
     for f in active_findings:
         if getattr(f, "is_kev", False):
@@ -354,27 +354,17 @@ def evaluate_scan_compliance(
             breached = now > due
         if breached:
             overdue_sla_count += 1
+            sla_breached_ids.add(f.id)
 
-    sbom_artifact = db.scalar(
-        select(ScanSbomArtifact).where(ScanSbomArtifact.scan_id == scan.id)
-    )
-    pending_suppressions_count = len(
-        list(
-            db.scalars(
-                select(FindingSuppression).where(
-                    FindingSuppression.project_id == project.id,
-                    FindingSuppression.status == "pending_approval",
-                )
-            ).all()
-        )
-    )
+    sbom_artifact = get_latest_sbom(db, scan.id)
+    pending_suppressions_count = len(list_suppressions(db, project.id, status_filter="pending_approval"))
 
-    owasp_buckets: dict[str, list[Finding]] = {c["id"]: [] for c in OWASP_TOP_10_CONTROLS}
+    owasp_buckets: dict[str, list[Any]] = {c["id"]: [] for c in OWASP_TOP_10_CONTROLS}
     for f in active_findings:
         for owasp_id in map_finding_to_owasp_ids(f):
             owasp_buckets.setdefault(owasp_id, []).append(f)
 
-    soc2_buckets: dict[str, list[Finding]] = {c["id"]: [] for c in SOC2_CONTROLS}
+    soc2_buckets: dict[str, list[Any]] = {c["id"]: [] for c in SOC2_CONTROLS}
     for spec in SOC2_CONTROLS:
         cid = spec["id"]
         seen_ids: set[str] = set()
@@ -385,11 +375,11 @@ def evaluate_scan_compliance(
                     soc2_buckets[cid].append(f)
         if spec.get("match_kev_or_sla"):
             for f in active_findings:
-                if (getattr(f, "is_kev", False) or getattr(f, "sla_breached", False)) and f.id not in seen_ids:
+                if (getattr(f, "is_kev", False) or f.id in sla_breached_ids) and f.id not in seen_ids:
                     seen_ids.add(f.id)
                     soc2_buckets[cid].append(f)
 
-    iso_buckets: dict[str, list[Finding]] = {c["id"]: [] for c in ISO27001_CONTROLS}
+    iso_buckets: dict[str, list[Any]] = {c["id"]: [] for c in ISO27001_CONTROLS}
     for spec in ISO27001_CONTROLS:
         cid = spec["id"]
         seen_ids = set()
@@ -409,7 +399,7 @@ def evaluate_scan_compliance(
                     iso_buckets[cid].append(f)
         if spec.get("match_kev_or_sla"):
             for f in active_findings:
-                if (getattr(f, "is_kev", False) or getattr(f, "sla_breached", False)) and f.id not in seen_ids:
+                if (getattr(f, "is_kev", False) or f.id in sla_breached_ids) and f.id not in seen_ids:
                     seen_ids.add(f.id)
                     iso_buckets[cid].append(f)
 

@@ -19,8 +19,9 @@ import uuid
 import httpx
 from app.core.database import SessionLocal
 from app.core.time import utcnow
-from app.models import Finding, FindingSuppression, Project, Scan, User
 from app.services.auth import hash_password
+from app.services.store_identity import create_user, get_user_by_email
+from app.services.store_scans import create_finding_occurrence, create_scan
 
 BASE_URL = "http://127.0.0.1:8000"
 BADGE_PASS = "\033[92m[PASS]\033[0m"
@@ -122,7 +123,8 @@ def run_checks():
     try:
         collab_email = f"lead_{uuid.uuid4().hex[:6]}@veritas.example"
         with SessionLocal() as s:
-            collab_user = User(
+            create_user(
+                s,
                 email=collab_email,
                 display_name="Collab Lead",
                 username=f"lead_{uuid.uuid4().hex[:4]}",
@@ -132,8 +134,6 @@ def run_checks():
                 email_verified_at=utcnow(),
                 approved_at=utcnow(),
             )
-            s.add(collab_user)
-            s.commit()
 
         r_mem = user_client.post(
             f"/workspace/projects/{proj_id}/members",
@@ -194,19 +194,19 @@ def run_checks():
     scan_id = None
     try:
         with SessionLocal() as session:
-            usr = session.query(User).filter(User.email == "user@veritas.example").first()
-            scan = Scan(
+            usr = get_user_by_email(session, "user@veritas.example")
+            assert usr is not None
+            scan = create_scan(
+                session,
                 project_id=proj_id,
                 created_by_user_id=usr.id,
                 target="https://github.com/example/repo",
                 status="succeeded",
             )
-            session.add(scan)
-            session.commit()
-            session.refresh(scan)
             scan_id = scan.id
 
-            f = Finding(
+            f = create_finding_occurrence(
+                session,
                 scan_id=scan.id,
                 engine="osv",
                 rule_id="CVE-2026-9999",
@@ -214,11 +214,9 @@ def run_checks():
                 severity="high",
                 title="Vulnerable cryptography package <= 40.0.0",
                 file_path="requirements.txt",
-                raw_json='{"package_name": "cryptography", "installed_version": "40.0.0", "fixed_version": "42.0.5"}',
+                raw_payload={"package_name": "cryptography", "installed_version": "40.0.0", "fixed_version": "42.0.5"},
+                commit=True,
             )
-            session.add(f)
-            session.commit()
-            session.refresh(f)
             finding_id = f.id
 
         r_fix = user_client.post(f"/workspace/findings/{finding_id}/fix-plan")

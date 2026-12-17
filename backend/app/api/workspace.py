@@ -18,7 +18,7 @@ from app.core.config import PUBLIC_APP_URL
 from app.core.database import db_session
 from app.core.security import token_hash
 from app.core.time import is_expired
-from app.models import AuthSession, User
+from app.models import AuthSession
 from app.schemas.workspace import (
     FindingFixPrCreate,
     FindingStatusPatch,
@@ -38,6 +38,9 @@ from app.services import notifications as notif_svc
 from app.services import projects as project_svc
 from app.services.audit import audit
 from app.services.compliance import evaluate_scan_compliance, render_compliance_certificate_html
+from app.services.store_common import UserView
+from app.services.store_identity import get_user_by_id
+from app.services.store_scans import get_latest_sbom, get_scan as get_scan_v2, list_scan_findings
 from app.services.ws_hub import workspace_broadcaster
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
@@ -60,7 +63,7 @@ async def workspace_ws(
             )
         )
         if auth_row and not is_expired(auth_row.expires_at):
-            candidate = db.get(User, auth_row.user_id)
+            candidate = get_user_by_id(db, auth_row.user_id)
             if candidate and candidate.status == "active":
                 user = candidate
 
@@ -94,12 +97,12 @@ def _project_snapshot(project) -> dict:
 
 
 @router.get("/dashboard")
-def dashboard(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def dashboard(user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     return project_svc.workspace_dashboard(db, user)
 
 
 @router.get("/projects")
-def list_projects(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def list_projects(user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     rows = project_svc.list_projects_with_roles(db, user)
     return {
         "items": [
@@ -110,7 +113,7 @@ def list_projects(user: User = Depends(get_current_user), db: Session = Depends(
 
 
 @router.get("/project-invites")
-def list_my_project_invites(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def list_my_project_invites(user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     items = project_svc.list_pending_invites_for_user(db, user)
     return {"items": items, "total": len(items)}
 
@@ -118,7 +121,7 @@ def list_my_project_invites(user: User = Depends(get_current_user), db: Session 
 @router.get("/projects/{project_id}/invite")
 def get_my_project_invite(
     project_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     invite = project_svc.get_project_invite_detail(db, user, project_id)
@@ -130,7 +133,7 @@ def search_users_for_team(
     q: str = Query(default="", min_length=1, max_length=120),
     project_id: str | None = Query(default=None),
     limit: int = Query(default=8, ge=1, le=20),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     from app.core.rate_limit import rate_limiter
@@ -144,7 +147,7 @@ def search_users_for_team(
 def create_project(
     body: ProjectCreate,
     request: Request,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     try:
@@ -182,7 +185,7 @@ def create_project(
 
 
 @router.get("/projects/{project_id}")
-def get_project(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def get_project(project_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     project, role = project_svc.get_project_with_role(db, user, project_id)
     return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted", db=db)}
 
@@ -192,7 +195,7 @@ def patch_project(
     project_id: str,
     body: ProjectUpdate,
     request: Request,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     before_project = project_svc.get_owned_project(db, user, project_id)
@@ -249,7 +252,7 @@ def patch_project(
 def remove_project(
     project_id: str,
     request: Request,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     project = project_svc.get_owned_project(db, user, project_id)
@@ -264,7 +267,7 @@ def remove_project(
 def list_project_scans(
     project_id: str,
     branch: str | None = Query(default=None),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     project_svc.get_owned_project(db, user, project_id)
@@ -277,7 +280,7 @@ def create_project_scan(
     project_id: str,
     body: ScanCreate,
     request: Request,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     project = project_svc.get_owned_project(db, user, project_id)
@@ -369,65 +372,27 @@ def scan_findings(
     severity: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     sort_by: str = Query(default="priority", pattern="^(priority|severity|epss)$"),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
     project_id: str | None = None,
 ):
-    from sqlalchemy import case, desc
-    from app.models.workspace import Finding, Scan
-
-    scan = db.get(Scan, scan_id)
+    scan = get_scan_v2(db, scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found.")
     resolved_proj_id = project_id or scan.project_id
     project_svc.get_owned_project(db, user, resolved_proj_id)
 
-    query = db.query(Finding).filter(Finding.scan_id == scan_id)
-
-    if is_kev is not None:
-        query = query.filter(Finding.is_kev.is_(is_kev))
-    if min_epss is not None:
-        query = query.filter(Finding.epss_score.isnot(None), Finding.epss_score >= min_epss)
-    if min_engines is not None:
-        query = query.filter(Finding.engine_count >= min_engines)
-    if category:
-        c_clean = category.strip().lower()
-        query = query.filter((Finding.vuln_family == c_clean) | (Finding.engine == c_clean))
-    if severity:
-        query = query.filter(Finding.severity == severity.strip().lower())
-    if status_filter:
-        query = query.filter(Finding.status == status_filter.strip().lower())
-
-    severity_rank_expr = case(
-        (Finding.severity == "critical", 5),
-        (Finding.severity == "high", 4),
-        (Finding.severity == "medium", 3),
-        (Finding.severity == "low", 2),
-        else_=1,
+    rows = list_scan_findings(
+        db,
+        scan_id,
+        is_kev=is_kev,
+        min_epss=min_epss,
+        min_engines=min_engines,
+        category=category,
+        severity=severity,
+        status_filter=status_filter,
+        sort_by=sort_by,
     )
-
-    if sort_by == "severity":
-        query = query.order_by(
-            desc(severity_rank_expr),
-            desc(Finding.effective_priority_score),
-            Finding.id.asc(),
-        )
-    elif sort_by == "epss":
-        query = query.order_by(
-            desc(case((Finding.epss_score.is_(None), -1.0), else_=Finding.epss_score)),
-            desc(Finding.effective_priority_score),
-            Finding.id.asc(),
-        )
-    else:
-        # Default: sort_by == "priority"
-        query = query.order_by(
-            desc(Finding.effective_priority_score),
-            desc(Finding.is_kev),
-            desc(severity_rank_expr),
-            Finding.id.asc(),
-        )
-
-    rows = query.all()
     serialized = [project_svc.public_finding(f) for f in rows]
 
     return {
@@ -446,38 +411,25 @@ def get_scan_sbom_summary(
     project_id: str,
     scan_id: str,
     db: Session = Depends(db_session),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
 ):
-    import json
-    from app.models.workspace import Scan, ScanSbomArtifact
     from app.services.engines.trivy_sbom import analyze_cyclonedx_sbom
 
     project = project_svc.get_owned_project(db, user, project_id)
-    scan = db.query(Scan).filter(Scan.id == scan_id, Scan.project_id == project.id).first()
-    if not scan:
+    scan = get_scan_v2(db, scan_id)
+    if not scan or scan.project_id != project.id:
         raise HTTPException(status_code=404, detail="Scan not found")
 
-    artifact = (
-        db.query(ScanSbomArtifact)
-        .filter(ScanSbomArtifact.scan_id == scan.id, ScanSbomArtifact.project_id == project.id)
-        .first()
-    )
-    if not artifact:
+    artifact = get_latest_sbom(db, scan.id)
+    if not artifact or artifact.project_id != project.id:
         raise HTTPException(
             status_code=404,
             detail="SBOM artifact not found for this scan",
         )
 
-    try:
-        sbom_dict = json.loads(artifact.sbom_json or "{}")
-    except Exception:
-        sbom_dict = {}
-
+    sbom_dict = artifact.sbom if isinstance(artifact.sbom, dict) else {}
     analyzed = analyze_cyclonedx_sbom(sbom_dict)
-    try:
-        license_summary = json.loads(artifact.license_summary_json or "{}")
-    except Exception:
-        license_summary = analyzed.license_summary
+    license_summary = artifact.license_summary or analyzed.license_summary
 
     return {
         "scan_id": scan.id,
@@ -496,22 +448,15 @@ def download_scan_sbom_cyclonedx(
     project_id: str,
     scan_id: str,
     db: Session = Depends(db_session),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
 ):
-    from fastapi import Response
-    from app.models.workspace import Scan, ScanSbomArtifact
-
     project = project_svc.get_owned_project(db, user, project_id)
-    scan = db.query(Scan).filter(Scan.id == scan_id, Scan.project_id == project.id).first()
-    if not scan:
+    scan = get_scan_v2(db, scan_id)
+    if not scan or scan.project_id != project.id:
         raise HTTPException(status_code=404, detail="Scan not found")
 
-    artifact = (
-        db.query(ScanSbomArtifact)
-        .filter(ScanSbomArtifact.scan_id == scan.id, ScanSbomArtifact.project_id == project.id)
-        .first()
-    )
-    if not artifact:
+    artifact = get_latest_sbom(db, scan.id)
+    if not artifact or artifact.project_id != project.id:
         raise HTTPException(
             status_code=404,
             detail="SBOM artifact not found for this scan",
@@ -519,7 +464,7 @@ def download_scan_sbom_cyclonedx(
 
     filename = f"veritas-sbom-scan-{scan.id}.cdx.json"
     return Response(
-        content=artifact.sbom_json,
+        content=json.dumps(artifact.sbom or {}, indent=2),
         media_type="application/vnd.cyclonedx+json",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
@@ -531,7 +476,7 @@ def download_scan_sbom_cyclonedx(
 def patch_finding(
     finding_id: str,
     payload: FindingStatusPatch,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     finding = project_svc.update_finding_status(
@@ -554,7 +499,7 @@ def patch_finding(
 def suppress_finding(
     finding_id: str,
     body: FindingSuppressCreate,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     finding = project_svc.suppress_finding(db, user, finding_id, reason=body.reason)
@@ -562,7 +507,7 @@ def suppress_finding(
 
 
 @router.post("/scans/{scan_id}/cancel")
-def cancel_scan(scan_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def cancel_scan(scan_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     scan = project_svc.cancel_scan(db, user, scan_id)
     return {"scan": project_svc.public_scan(scan)}
 
@@ -572,19 +517,19 @@ def compare_scans(
     project_id: str,
     a: str = Query(...),
     b: str = Query(...),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     return project_svc.compare_scans(db, user, project_id, scan_a=a, scan_b=b)
 
 
 @router.get("/projects/{project_id}/git-refs")
-def project_git_refs(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def project_git_refs(project_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     return project_svc.list_project_git_refs(db, user, project_id)
 
 
 @router.get("/projects/{project_id}/branches")
-def project_branches(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def project_branches(project_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     return project_svc.list_project_branches(db, user, project_id)
 
 
@@ -592,7 +537,7 @@ def project_branches(project_id: str, user: User = Depends(get_current_user), db
 def list_scans(
     branch: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     rows = project_svc.list_scans(db, user, branch=branch, limit=limit)
@@ -600,13 +545,13 @@ def list_scans(
 
 
 @router.get("/scans/{scan_id}")
-def get_scan(scan_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def get_scan(scan_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     scan, project = project_svc.get_owned_scan(db, user, scan_id)
     return {"scan": project_svc.public_scan(scan, project.name)}
 
 
 @router.post("/scans/{scan_id}/share")
-def share_scan(scan_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def share_scan(scan_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     scan = project_svc.ensure_share_token(db, user, scan_id)
     return {
         "share_token": scan.share_token,
@@ -616,7 +561,7 @@ def share_scan(scan_id: str, user: User = Depends(get_current_user), db: Session
 
 
 @router.delete("/scans/{scan_id}/share")
-def unshare_scan(scan_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def unshare_scan(scan_id: str, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     scan = project_svc.revoke_share_token(db, user, scan_id)
     return {"shared": False, "scan": project_svc.public_scan(scan)}
 
@@ -664,7 +609,7 @@ def _finalize_ai_summary_http(
     db: Session,
     *,
     request: Request | None,
-    user: User | None,
+    user: UserView | None,
     scan,
     project_id: str,
     project_name: str,
@@ -713,12 +658,11 @@ def generate_scan_ai_summary_endpoint(
     scan_id: str,
     request: Request,
     stream: bool = Query(default=False),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
     project_id: str | None = None,
 ):
     from app.core import database as core_db
-    from app.models.workspace import Scan
     from app.services.ai_report import _provider, generate_scan_ai_summary
 
     scan, project = project_svc.get_owned_scan(db, user, scan_id, require_write=True)
@@ -774,8 +718,8 @@ def generate_scan_ai_summary_endpoint(
                         event_q.put(("error", {"stream_id": stream_id, "seq": next_seq(), "detail": detail}))
                         return
 
-                    worker_scan = worker_db.get(Scan, target_scan_id)
-                    worker_actor = worker_db.get(User, actor_id)
+                    worker_scan = get_scan_v2(worker_db, target_scan_id)
+                    worker_actor = get_user_by_id(worker_db, actor_id)
                     if not worker_scan:
                         event_q.put(("error", {"stream_id": stream_id, "seq": next_seq(), "detail": "Scan not found."}))
                         return
@@ -857,7 +801,7 @@ def generate_scan_ai_summary_endpoint(
             detail="AI Executive Summary generation could not be completed right now. Please try again.",
         )
 
-    db.refresh(scan)
+    scan = get_scan_v2(db, scan.id) or scan
     done_body = _finalize_ai_summary_http(
         db,
         request=request,
@@ -878,12 +822,12 @@ def generate_scan_ai_summary_endpoint(
 
 
 @router.get("/github/status")
-def github_status(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def github_status(user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     return github_svc.connection_status(db, user)
 
 
 @router.get("/github/authorize")
-def github_authorize(user: User = Depends(get_current_user)):
+def github_authorize(user: UserView = Depends(get_current_user)):
     url = github_svc.begin_oauth(user)
     return RedirectResponse(url=url, status_code=302)
 
@@ -899,7 +843,7 @@ def github_callback(
         return RedirectResponse(url=f"{PUBLIC_APP_URL}/user/projects/new?error=missing_code", status_code=302)
     try:
         conn = github_svc.complete_oauth(db, code=code, state=state)
-        user = db.get(User, conn.user_id)
+        user = get_user_by_id(db, conn.user_id)
         if user:
             audit(
                 db,
@@ -927,7 +871,7 @@ def github_callback(
 @router.post("/github/disconnect")
 def github_disconnect(
     request: Request,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     status = github_svc.connection_status(db, user)
@@ -949,14 +893,14 @@ def github_disconnect(
 def github_repos(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=30, ge=1, le=100),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     return {"items": github_svc.list_owned_repos(db, user, page=page, per_page=per_page)}
 
 
 @router.get("/github/repos/{repo_id}/refs")
-def github_repo_refs(repo_id: int, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def github_repo_refs(repo_id: int, user: UserView = Depends(get_current_user), db: Session = Depends(db_session)):
     """Branches/tags for an owned repo (used by New project Advanced before create)."""
     meta = github_svc.verify_owned_repo(db, user, repo_id)
     refs = github_svc.list_repo_refs(db, user, meta["full_name"])
@@ -972,7 +916,7 @@ def github_repo_refs(repo_id: int, user: User = Depends(get_current_user), db: S
 @router.get("/projects/{project_id}/members")
 def list_members(
     project_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     items = project_svc.list_project_members(db, user, project_id)
@@ -983,7 +927,7 @@ def list_members(
 def add_member(
     project_id: str,
     payload: ProjectMemberIn,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     member = project_svc.add_or_update_project_member(
@@ -1004,7 +948,7 @@ def update_member_role(
     project_id: str,
     member_user_id: str,
     payload: ProjectMemberUpdate,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     member = project_svc.update_project_member_role(
@@ -1022,7 +966,7 @@ def update_member_role(
 def respond_to_member_invite(
     project_id: str,
     payload: ProjectMemberRespondIn,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     member = project_svc.respond_to_project_invite(
@@ -1038,7 +982,7 @@ def respond_to_member_invite(
 def remove_member(
     project_id: str,
     member_user_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     project_svc.remove_project_member(db, user, project_id, member_user_id)
@@ -1053,7 +997,7 @@ def remove_member(
 @router.get("/projects/{project_id}/suppressions")
 def get_project_suppressions(
     project_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     items = project_svc.list_project_suppressions(db, user, project_id)
@@ -1065,7 +1009,7 @@ def review_suppression(
     project_id: str,
     suppression_id: str,
     payload: SuppressionReviewIn,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     reviewed = project_svc.review_finding_suppression(
@@ -1089,7 +1033,7 @@ def review_suppression(
 def get_scan_compliance_posture(
     project_id: str,
     scan_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     project = project_svc.get_owned_project(db, user, project_id)
@@ -1104,7 +1048,7 @@ def get_scan_compliance_posture(
 def export_scan_compliance_certificate(
     project_id: str,
     scan_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     project = project_svc.get_owned_project(db, user, project_id)
@@ -1129,7 +1073,7 @@ from app.services.remediation import create_finding_fix_pr, generate_finding_fix
 @router.post("/findings/{finding_id}/fix-plan")
 def create_finding_fix_plan(
     finding_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     return generate_finding_fix_plan(db, user, finding_id)
@@ -1140,7 +1084,7 @@ def open_finding_fix_pr(
     finding_id: str,
     request: Request,
     payload: FindingFixPrCreate | None = None,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     body = payload or FindingFixPrCreate()
@@ -1184,7 +1128,7 @@ def list_notifications(
     category: str | None = Query(default=None),
     unread_only: bool = Query(default=False),
     limit: int = Query(default=80, ge=1, le=200),
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     return notif_svc.list_user_notifications(
@@ -1199,7 +1143,7 @@ def list_notifications(
 @router.patch("/notifications/{notification_id}/read")
 def read_notification(
     notification_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     item = notif_svc.mark_notification_read(db, user, notification_id)
@@ -1210,7 +1154,7 @@ def read_notification(
 
 @router.post("/notifications/read-all")
 def read_all_notifications(
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     updated = notif_svc.mark_all_notifications_read(db, user)
@@ -1220,7 +1164,7 @@ def read_all_notifications(
 @router.delete("/notifications/{notification_id}")
 def delete_notification(
     notification_id: str,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     ok = notif_svc.archive_notification(db, user, notification_id)
@@ -1230,14 +1174,14 @@ def delete_notification(
 
 
 @router.get("/notification-preferences")
-def get_notification_preferences(user: User = Depends(get_current_user)):
+def get_notification_preferences(user: UserView = Depends(get_current_user)):
     return {"preferences": notif_svc.get_user_notification_prefs(user)}
 
 
 @router.put("/notification-preferences")
 def put_notification_preferences(
     payload: NotificationPrefsUpdate,
-    user: User = Depends(get_current_user),
+    user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
     prefs = notif_svc.update_user_notification_prefs(
