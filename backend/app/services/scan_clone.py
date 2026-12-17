@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -13,12 +14,35 @@ from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_secret
 from app.core.config import scan_workdir_root
-from app.models import GitHubConnection, Project, User
+from app.models import GitHubConnection, Project, ProjectMember, User
 from app.services import github as github_svc
 
 
 class CloneError(RuntimeError):
     pass
+
+
+_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/\-]{1,128}$")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def validate_git_ref(ref: str | None) -> str | None:
+    """Validate branch/tag ref strictly so git CLI arguments can never be injected."""
+    cleaned = (ref or "").strip()
+    if not cleaned:
+        return None
+    if (
+        cleaned.startswith("-")
+        or cleaned.startswith("/")
+        or cleaned.endswith("/")
+        or cleaned.endswith(".")
+        or ".." in cleaned
+        or "@{" in cleaned
+        or "\\" in cleaned
+        or not _GIT_REF_RE.fullmatch(cleaned)
+    ):
+        raise CloneError("Invalid git branch or tag name.")
+    return cleaned
 
 
 def _git_bin() -> str:
@@ -157,6 +181,23 @@ def clone_project_repo(
 ) -> tuple[str, dict]:
     if not project.github_repo_full_name or project.github_repo_id is None:
         raise CloneError("Project has no linked GitHub repository.")
+
+    # TOCTOU re-check: ensure acting collaborator still holds active scan permission.
+    if user.id != project.owner_user_id:
+        member = db.scalar(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == user.id,
+                ProjectMember.invite_status == "accepted",
+            )
+        )
+        if not member:
+            raise CloneError("Your access to this project was revoked before the scan started.")
+        if member.role == "auditor":
+            raise CloneError("Auditor role has read-only access.")
+        if member.role == "developer" and not bool(getattr(project, "allow_developer_scans", False)):
+            raise CloneError("Developer scan permission is disabled by project governance.")
+
     repo_owner = github_svc.resolve_repo_owner_user(db, user, project)
     is_shared_member = repo_owner.id != user.id
     try:
@@ -185,7 +226,7 @@ def clone_project_repo(
             else "Connect GitHub before scanning a linked repository."
         )
     token = decrypt_secret(conn.token_encrypted)
-    branch = ref or project.github_default_branch or "main"
+    branch = validate_git_ref(ref or project.github_default_branch or "main") or "main"
     url = f"https://x-access-token:{token}@github.com/{project.github_repo_full_name}.git"
     dest = workdir / "repo"
     git = _git_bin()
@@ -196,7 +237,7 @@ def clone_project_repo(
     }
     # Depth > 1 so the report can show a short version history trail.
     proc = subprocess.run(
-        [git, "clone", "--depth", "12", "--single-branch", "--branch", branch, url, str(dest)],
+        [git, "clone", "--depth", "12", "--single-branch", "--branch", branch, "--", url, str(dest)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -207,7 +248,7 @@ def clone_project_repo(
         if dest.exists():
             shutil.rmtree(dest, ignore_errors=True)
         proc = subprocess.run(
-            [git, "clone", "--depth", "12", "--single-branch", url, str(dest)],
+            [git, "clone", "--depth", "12", "--single-branch", "--", url, str(dest)],
             capture_output=True,
             text=True,
             timeout=120,
@@ -218,6 +259,9 @@ def clone_project_repo(
         err = (proc.stderr or proc.stdout or "git clone failed")[:400].replace(token, "***")
         raise CloneError(err)
     if commit_sha:
+        clean_sha = (commit_sha or "").strip()
+        if not _COMMIT_SHA_RE.fullmatch(clean_sha):
+            raise CloneError("Invalid commit SHA format.")
         try:
             head_sha = (
                 subprocess.run(
@@ -229,9 +273,9 @@ def clone_project_repo(
                 ).stdout
                 or ""
             ).strip()
-            if head_sha != commit_sha:
+            if head_sha != clean_sha:
                 chk = subprocess.run(
-                    [git, "-C", str(dest), "checkout", commit_sha],
+                    [git, "-C", str(dest), "checkout", clean_sha],
                     capture_output=True,
                     text=True,
                     timeout=30,
@@ -239,7 +283,7 @@ def clone_project_repo(
                 )
                 if chk.returncode != 0:
                     subprocess.run(
-                        [git, "-C", str(dest), "fetch", "--depth", "12", "origin", commit_sha],
+                        [git, "-C", str(dest), "fetch", "--depth", "12", "origin", clean_sha],
                         capture_output=True,
                         text=True,
                         timeout=60,
@@ -247,7 +291,7 @@ def clone_project_repo(
                         env=env,
                     )
                     subprocess.run(
-                        [git, "-C", str(dest), "checkout", commit_sha],
+                        [git, "-C", str(dest), "checkout", clean_sha],
                         capture_output=True,
                         text=True,
                         timeout=30,

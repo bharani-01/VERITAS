@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 from datetime import timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import case, desc, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import (
     APP_ENV,
@@ -35,8 +36,10 @@ from app.services import notifications as notif_svc
 from app.services.audit import record_audit_event
 from app.services.compliance import compute_finding_sla
 from app.services.engines import ALL_ENGINES, DEFAULT_ENGINES
+from app.services.engines.dast_probe import DastTargetBlockedError, validate_dast_target_url
 from app.services.engines.normalize import finding_fingerprint, public_repo_path
 from app.services.engines.trivy_sbom import analyze_cyclonedx_sbom
+from app.services.scan_clone import CloneError, validate_git_ref
 from app.services.scan_runner import enqueue_scan, estimate_eta_seconds, run_scan_job
 from app.services.ws_hub import workspace_broadcaster
 
@@ -269,14 +272,60 @@ def _dashboard_charts(db: Session, user: User) -> dict:
     }
 
 
+def _resolve_project_security_flags(db: Session | None, project: Project, role: str | None) -> dict:
+    allow_dev = bool(getattr(project, "allow_developer_scans", False))
+    owner_gh_connected = True
+    owner_gh_reauth = False
+    if db is not None and getattr(project, "github_repo_id", None) is not None:
+        owner_row = db.get(User, project.owner_user_id) if project.owner_user_id else None
+        conn = github_svc.active_connection(db, owner_row) if owner_row else None
+        if conn is None:
+            owner_gh_connected = False
+        elif bool(getattr(conn, "needs_reauth", False)):
+            owner_gh_reauth = True
+
+    eff_role = (role or "owner").lower()
+    can_trigger = True
+    block_reason: str | None = None
+    if eff_role == "auditor":
+        can_trigger = False
+        block_reason = "Auditor role has read-only access."
+    elif eff_role == "developer" and not allow_dev:
+        can_trigger = False
+        block_reason = "Only project owners and security leads can start scans unless developer scans are enabled in Governance."
+    elif getattr(project, "github_repo_id", None) is not None and db is not None:
+        if not owner_gh_connected:
+            if eff_role != "owner":
+                can_trigger = False
+                block_reason = "Project owner must connect GitHub before scans can run on this repository."
+        elif owner_gh_reauth:
+            can_trigger = False
+            block_reason = (
+                "Project owner must reconnect GitHub before team scans can run."
+                if eff_role != "owner"
+                else "GitHub authorization expired — reconnect GitHub before scanning."
+            )
+
+    return {
+        "allow_developer_scans": allow_dev,
+        "owner_github_connected": owner_gh_connected,
+        "owner_github_needs_reauth": owner_gh_reauth,
+        "can_trigger_scan": can_trigger,
+        "scan_block_reason": block_reason,
+    }
+
+
 def public_project(
     project: Project,
     *,
     my_role: str | None = None,
     my_invite_status: str | None = None,
+    db: Session | None = None,
 ) -> dict:
     opts = project_scan_options(project)
     monitored = project_monitored_branches(project)
+    sess = db or object_session(project)
+    flags = _resolve_project_security_flags(sess, project, my_role)
     data = {
         "id": project.id,
         "name": project.name,
@@ -300,6 +349,11 @@ def public_project(
         "sla_medium_days": getattr(project, "sla_medium_days", 30) or 30,
         "sla_low_days": getattr(project, "sla_low_days", 90) or 90,
         "require_suppression_approval": bool(getattr(project, "require_suppression_approval", False)),
+        "allow_developer_scans": flags["allow_developer_scans"],
+        "owner_github_connected": flags["owner_github_connected"],
+        "owner_github_needs_reauth": flags["owner_github_needs_reauth"],
+        "can_trigger_scan": flags["can_trigger_scan"],
+        "scan_block_reason": flags["scan_block_reason"],
         "scan_options": opts,
         "created_at": project.created_at,
         "updated_at": project.updated_at,
@@ -819,6 +873,7 @@ def create_project(
     auto_scan_on_push: bool = False,
     auto_scan_branch: str | None = None,
     monitored_branches: list[str] | None = None,
+    allow_developer_scans: bool = False,
 ) -> Project:
     level = security_level if security_level in {"basic", "standard", "strict"} else "strict"
     project = Project(
@@ -827,6 +882,7 @@ def create_project(
         description=(description or "").strip(),
         security_level=level,
         auto_scan_on_push=bool(auto_scan_on_push),
+        allow_developer_scans=bool(allow_developer_scans),
     )
     if github_repo_id is not None:
         repo = github_svc.verify_owned_repo(db, user, github_repo_id)
@@ -871,10 +927,24 @@ def update_project(
     sla_medium_days: int | None = None,
     sla_low_days: int | None = None,
     require_suppression_approval: bool | None = None,
+    allow_developer_scans: bool | None = None,
 ) -> Project:
-    project = get_owned_project(
+    project, role = get_project_with_role(
         db, user, project_id, allowed_roles={"owner", "security_lead"}, require_write=True
     )
+    governance_fields_touched = (
+        sla_critical_days is not None
+        or sla_high_days is not None
+        or sla_medium_days is not None
+        or sla_low_days is not None
+        or require_suppression_approval is not None
+        or allow_developer_scans is not None
+    )
+    if governance_fields_touched and role != "owner":
+        raise HTTPException(
+            status_code=403,
+            detail="Only the project owner can modify governance, SLA, or collaborator scan policies.",
+        )
     if name is not None:
         project.name = name.strip()
     if description is not None:
@@ -884,7 +954,18 @@ def update_project(
             raise HTTPException(status_code=400, detail="Invalid security_level.")
         project.security_level = security_level
     if base_url is not None:
-        project.base_url = base_url.strip() or None
+        if role != "owner":
+            raise HTTPException(
+                status_code=403,
+                detail="Only the project owner can configure the live DAST target URL.",
+            )
+        cleaned_url = base_url.strip()
+        if cleaned_url:
+            try:
+                cleaned_url = validate_dast_target_url(cleaned_url)
+            except DastTargetBlockedError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        project.base_url = cleaned_url or None
     if criticality is not None:
         if criticality not in {"low", "medium", "high"}:
             raise HTTPException(status_code=400, detail="Invalid criticality.")
@@ -917,6 +998,8 @@ def update_project(
         project.sla_low_days = max(1, int(sla_low_days))
     if require_suppression_approval is not None:
         project.require_suppression_approval = bool(require_suppression_approval)
+    if allow_developer_scans is not None:
+        project.allow_developer_scans = bool(allow_developer_scans)
     if scan_options is not None:
         if not isinstance(scan_options, dict):
             raise HTTPException(status_code=400, detail="Invalid scan_options.")
@@ -1193,9 +1276,76 @@ def create_scan(
     fail_severity: str | None = None,
     enforce_quota: bool = True,
 ) -> Scan:
-    project = get_owned_project(db, user, project_id, require_write=True)
+    project, actor_role = get_project_with_role(db, user, project_id, require_write=True)
+    if actor_role == "developer" and not bool(getattr(project, "allow_developer_scans", False)):
+        raise HTTPException(
+            status_code=403,
+            detail="Only project owners and security leads can start scans unless developer scans are enabled in Governance.",
+        )
 
-    # Quotas: concurrent + hourly rate (skip in test for deterministic suites).
+    clean_ref_arg: str | None = None
+    if ref is not None and str(ref).strip():
+        try:
+            clean_ref_arg = validate_git_ref(str(ref))
+        except CloneError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    resolved_source = (source or "").strip() or "manual"
+    raw_target = (target or "").strip()
+    if project.github_repo_full_name:
+        if raw_target and raw_target.lower() != project.github_repo_full_name.lower():
+            raise HTTPException(
+                status_code=400,
+                detail="Scan target must match the project's linked GitHub repository.",
+            )
+        resolved_target = project.github_repo_full_name
+        if resolved_source != "github_push":
+            resolved_source = "github_repo"
+    else:
+        if actor_role != "owner":
+            raise HTTPException(
+                status_code=403,
+                detail="Link a GitHub repository owned by the project owner before team collaborators can run scans.",
+            )
+        resolved_target = raw_target
+    if not resolved_target:
+        raise HTTPException(status_code=400, detail="Scan target is required when the project has no linked repository.")
+
+    # Pre-flight owner GitHub authorization & ownership check before queuing Scan.
+    if resolved_source in {"github_repo", "github_push"} and project.github_repo_id is not None:
+        repo_owner = github_svc.resolve_repo_owner_user(db, user, project)
+        is_shared_member = repo_owner.id != user.id
+        owner_conn = github_svc.active_connection(db, repo_owner)
+        if owner_conn is None and (is_shared_member or (APP_ENV != "test" and resolved_source != "github_push")):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Project owner must connect GitHub before team collaborators can scan this repository."
+                    if is_shared_member
+                    else "Connect GitHub before scanning this linked repository."
+                ),
+            )
+        if owner_conn is not None and bool(getattr(owner_conn, "needs_reauth", False)):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Project owner must reconnect GitHub before team scans can run on this repository."
+                    if is_shared_member
+                    else "GitHub authorization expired — reconnect GitHub before scanning."
+                ),
+            )
+        if APP_ENV != "test" and enforce_quota and resolved_source != "github_push":
+            try:
+                github_svc.verify_owned_repo(db, repo_owner, int(project.github_repo_id))
+            except HTTPException as exc:
+                if is_shared_member:
+                    raise HTTPException(
+                        status_code=exc.status_code,
+                        detail="Project owner's GitHub authorization for this repository is missing or expired.",
+                    ) from exc
+                raise
+
+    # Quotas: per-user AND per-project concurrency + hourly rate (skip in test for deterministic suites).
     if enforce_quota and APP_ENV != "test":
         active = (
             db.scalar(
@@ -1213,22 +1363,49 @@ def create_scan(
                 status_code=429,
                 detail=f"Too many scans in progress (limit {SCAN_CONCURRENT_LIMIT}). Wait for one to finish.",
             )
+        project_active = (
+            db.scalar(
+                select(func.count())
+                .select_from(Scan)
+                .where(
+                    Scan.project_id == project.id,
+                    Scan.status.in_(("queued", "running")),
+                )
+            )
+            or 0
+        )
+        project_cap = max(SCAN_CONCURRENT_LIMIT * 2, 4)
+        if project_active >= project_cap:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Project has too many scans running concurrently (limit {project_cap}).",
+            )
         try:
             rate_limiter.check(f"scan:{user.id}", SCAN_RATE_LIMIT, SCAN_RATE_WINDOW_SECONDS)
+            rate_limiter.check(f"scan_proj:{project.id}", SCAN_RATE_LIMIT * 2, SCAN_RATE_WINDOW_SECONDS)
         except HTTPException:
             raise HTTPException(
                 status_code=429,
                 detail=f"Scan rate limit reached ({SCAN_RATE_LIMIT} per hour). Try again later.",
             ) from None
 
-    resolved_source = (source or "").strip() or "manual"
-    resolved_target = (target or "").strip()
-    if not resolved_target and project.github_repo_full_name:
-        resolved_target = project.github_repo_full_name
-        if resolved_source == "manual":
-            resolved_source = "github_repo"
-    if not resolved_target:
-        raise HTTPException(status_code=400, detail="Scan target is required when the project has no linked repository.")
+    # Prevent duplicate simultaneous active scans on the same branch.
+    active_ref_target = clean_ref_arg or project.github_default_branch
+    if resolved_source != "github_push":
+        dup_query = select(Scan.id).where(
+            Scan.project_id == project.id,
+            Scan.status.in_(("queued", "running")),
+        )
+        if active_ref_target:
+            dup_query = dup_query.where(Scan.ref == active_ref_target)
+        else:
+            dup_query = dup_query.where(Scan.ref.is_(None))
+        if db.scalar(dup_query.limit(1)):
+            label = active_ref_target or "default branch"
+            raise HTTPException(
+                status_code=409,
+                detail=f"A scan for '{label}' is already in progress.",
+            )
 
     level = security_level or project.security_level or "strict"
     if level not in {"basic", "standard", "strict"}:
@@ -1295,7 +1472,7 @@ def create_scan(
         security_level=level,
         scan_mode=mode,
         scan_scope=scope,
-        ref=(ref or "").strip() or None,
+        ref=clean_ref_arg,
         commit_sha=sha,
         commit_short=short,
         commit_message=(commit_message or "").strip()[:512] or None,
@@ -1449,7 +1626,13 @@ def handle_github_push_event(db: Session, *, payload: dict, project: Project | N
 
 
 def cancel_scan(db: Session, user: User, scan_id: str) -> Scan:
-    scan, _project = get_owned_scan(db, user, scan_id, require_write=True)
+    scan, project = get_owned_scan(db, user, scan_id, require_write=True)
+    actor_role = get_project_role(db, user, project) or "developer"
+    if actor_role == "developer" and not bool(getattr(project, "allow_developer_scans", False)):
+        raise HTTPException(
+            status_code=403,
+            detail="Only project owners and security leads can cancel scans unless developer scans are enabled.",
+        )
     if scan.status not in {"queued", "running"}:
         raise HTTPException(status_code=400, detail="Only queued or running scans can be cancelled.")
     scan.cancel_requested = True
@@ -1776,7 +1959,7 @@ def search_workspace_users(
     limit: int = 8,
 ) -> list[dict]:
     clean_q = (query or "").strip().lstrip("@")
-    if not clean_q:
+    if len(clean_q) < 2:
         return []
     limit = min(max(limit, 1), 20)
     pattern = f"%{clean_q}%"
@@ -1973,6 +2156,8 @@ def add_or_update_project_member(
     actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
     role_label = norm_role.replace("_", " ").title()
     if should_send_invite_email:
+        rate_limiter.check(f"team_invite:{actor.id}:{target_user.id}", 3, 600)
+        rate_limiter.check(f"team_invite_proj:{project.id}", 20, 600)
         email_svc.send_project_invite(
             db,
             target_user,
@@ -2058,6 +2243,8 @@ def update_project_member_role(
         raise HTTPException(status_code=404, detail="Project member not found.")
     if (norm_role == "security_lead" or member.role == "security_lead") and actor_role != "owner":
         raise HTTPException(status_code=403, detail="Only the project owner can change Security Lead roles.")
+    if member.user_id == actor.id:
+        raise HTTPException(status_code=403, detail="You cannot modify your own project role.")
 
     target_user = db.get(User, member_user_id)
     if not target_user:
@@ -2074,6 +2261,8 @@ def update_project_member_role(
     actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
     role_label = norm_role.replace("_", " ").title()
     if resend_invite and getattr(member, "invite_status", "accepted") == "pending":
+        rate_limiter.check(f"team_invite:{actor.id}:{target_user.id}", 3, 600)
+        rate_limiter.check(f"team_invite_proj:{project.id}", 20, 600)
         email_svc.send_project_invite(
             db,
             target_user,

@@ -11,6 +11,7 @@ class ProjectCreate(BaseModel):
     auto_scan_on_push: bool = False
     auto_scan_branch: str | None = Field(default=None, max_length=128)
     monitored_branches: list[str] | None = None
+    allow_developer_scans: bool = False
 
 
 class ProjectUpdate(BaseModel):
@@ -26,12 +27,14 @@ class ProjectUpdate(BaseModel):
     auto_scan_on_push: bool | None = None
     auto_scan_branch: str | None = Field(default=None, max_length=128)
     monitored_branches: list[str] | None = None
+    allow_developer_scans: bool = False
     scan_options: dict | None = None
     sla_critical_days: int | None = None
     sla_high_days: int | None = None
     sla_medium_days: int | None = None
     sla_low_days: int | None = None
     require_suppression_approval: bool | None = None
+    allow_developer_scans: bool | None = None
 
 
 class ScanCreate(BaseModel):

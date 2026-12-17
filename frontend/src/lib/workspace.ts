@@ -14,6 +14,11 @@ export type Project = {
   auto_scan_on_push?: boolean;
   auto_scan_branch?: string | null;
   monitored_branches?: string[];
+  allow_developer_scans?: boolean;
+  owner_github_connected?: boolean;
+  owner_github_needs_reauth?: boolean;
+  can_trigger_scan?: boolean;
+  scan_block_reason?: string | null;
   my_role?: "owner" | "security_lead" | "developer" | "auditor" | string;
   my_invite_status?: "pending" | "accepted" | "declined" | string;
   scan_options?: {

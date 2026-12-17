@@ -454,13 +454,17 @@ def _alert_ops(
         )
         if not issues:
             return
+        project_owner = session.get(User, project.owner_user_id) if getattr(project, "owner_user_id", None) else None
+        real_owner_email = project_owner.email if project_owner else (user.email if user else None)
+        actor_email = user.email if user else None
         send_ops_scan_alert(
             session,
             project_name=project.name,
             project_id=project.id,
             scan_id=scan.id,
             status=scan.status or "unknown",
-            owner_email=(user.email if user else None),
+            owner_email=real_owner_email,
+            triggered_by=actor_email,
             issues=issues,
         )
         session.commit()

@@ -166,6 +166,7 @@ def send_ops_scan_alert(
     scan_id: str,
     status: str,
     owner_email: str | None,
+    triggered_by: str | None = None,
     issues: list[str],
 ) -> None:
     """Notify ops inbox about missing engines or app-side scan failures. Fail-open."""
@@ -179,6 +180,7 @@ def send_ops_scan_alert(
         scan_id=scan_id,
         status=status,
         owner_email=owner_email,
+        triggered_by=triggered_by,
         issues=issues,
         report_url=f"{PUBLIC_APP_URL}/user/projects/{project_id}/scans/{scan_id}",
     )

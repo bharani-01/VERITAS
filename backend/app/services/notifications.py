@@ -31,11 +31,17 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, bool] = {
 
 
 def sanitize_action_url(raw: str | None) -> str | None:
+    """Allow only single-leading-slash relative app paths or same-origin URLs."""
     text = (raw or "").strip()
     if not text:
         return None
-    if text.startswith("/") or text.startswith("https://") or text.startswith("http://"):
+    if text.startswith("/") and not text.startswith("//"):
         return text[:512]
+    origin = (PUBLIC_APP_URL or "").strip().rstrip("/")
+    if origin and (text == origin or text.startswith(f"{origin}/")):
+        rel = text[len(origin) :] or "/"
+        if rel.startswith("/") and not rel.startswith("//"):
+            return rel[:512]
     return None
 
 

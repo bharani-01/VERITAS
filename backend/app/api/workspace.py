@@ -103,7 +103,7 @@ def list_projects(user: User = Depends(get_current_user), db: Session = Depends(
     rows = project_svc.list_projects_with_roles(db, user)
     return {
         "items": [
-            project_svc.public_project(p, my_role=role, my_invite_status=inv_status)
+            project_svc.public_project(p, my_role=role, my_invite_status=inv_status, db=db)
             for p, role, inv_status in rows
         ]
     }
@@ -158,6 +158,7 @@ def create_project(
             auto_scan_on_push=body.auto_scan_on_push,
             auto_scan_branch=body.auto_scan_branch,
             monitored_branches=body.monitored_branches,
+            allow_developer_scans=body.allow_developer_scans,
         )
     except HTTPException as exc:
         if body.github_repo_id is not None and "owned by your connected GitHub" in str(exc.detail):
@@ -177,13 +178,13 @@ def create_project(
     if project.github_repo_id is not None:
         audit(db, request, "github_repo_attached", actor=user, target=user, after=after, status_code=201)
     db.commit()
-    return {"project": project_svc.public_project(project, my_role="owner", my_invite_status="accepted")}
+    return {"project": project_svc.public_project(project, my_role="owner", my_invite_status="accepted", db=db)}
 
 
 @router.get("/projects/{project_id}")
 def get_project(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
     project, role = project_svc.get_project_with_role(db, user, project_id)
-    return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted")}
+    return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted", db=db)}
 
 
 @router.patch("/projects/{project_id}")
@@ -219,6 +220,7 @@ def patch_project(
             sla_medium_days=body.sla_medium_days,
             sla_low_days=body.sla_low_days,
             require_suppression_approval=body.require_suppression_approval,
+            allow_developer_scans=body.allow_developer_scans,
         )
 
     except HTTPException as exc:
@@ -240,7 +242,7 @@ def patch_project(
         audit(db, request, "github_repo_attached", actor=user, target=user, before=before, after=after, status_code=200)
     db.commit()
     role = project_svc.get_project_role(db, user, project) or "owner"
-    return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted")}
+    return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted", db=db)}
 
 
 @router.delete("/projects/{project_id}", status_code=204)

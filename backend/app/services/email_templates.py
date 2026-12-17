@@ -267,6 +267,7 @@ def ops_scan_alert_email(
     scan_id: str,
     status: str,
     owner_email: str | None,
+    triggered_by: str | None = None,
     issues: list[str],
     report_url: str,
 ) -> EmailMessage:
@@ -274,6 +275,15 @@ def ops_scan_alert_email(
     issue_lines = [f"• {item}" for item in issues[:40]]
     if len(issues) > 40:
         issue_lines.append(f"• …and {len(issues) - 40} more")
+    meta = [
+        f"Project: {project_name}",
+        f"Scan: {scan_id}",
+        f"Status: {status_label}",
+        f"Owner: {owner_email or '—'}",
+    ]
+    if triggered_by and triggered_by != owner_email:
+        meta.append(f"Triggered by: {triggered_by}")
+    meta.extend(issue_lines)
     return EmailMessage(
         template="ops_scan_alert",
         subject=f"VERITAS ops · {project_name} · {status_label}",
@@ -283,13 +293,7 @@ def ops_scan_alert_email(
                 "A VERITAS scan hit a missing engine and/or an application-side error.",
                 "Expected soft-skips (no Dockerfiles, disabled engines, etc.) are not included.",
             ],
-            meta_lines=[
-                f"Project: {project_name}",
-                f"Scan: {scan_id}",
-                f"Status: {status_label}",
-                f"Owner: {owner_email or '—'}",
-                *issue_lines,
-            ],
+            meta_lines=meta,
             cta_label="Open scan",
             cta_url=report_url,
         ),

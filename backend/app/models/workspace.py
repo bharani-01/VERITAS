@@ -52,6 +52,7 @@ class Project(Base):
     sla_medium_days: Mapped[int] = mapped_column(Integer, default=30)
     sla_low_days: Mapped[int] = mapped_column(Integer, default=90)
     require_suppression_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_developer_scans: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -329,6 +330,7 @@ def apply_phase6a_schema_migrations(engine: Engine) -> None:
 
     projects_migrations = [
         ("monitored_branches_json", text("ALTER TABLE projects ADD COLUMN monitored_branches_json TEXT")),
+        ("allow_developer_scans", text("ALTER TABLE projects ADD COLUMN allow_developer_scans BOOLEAN DEFAULT FALSE NOT NULL")),
     ]
 
     members_migrations = [

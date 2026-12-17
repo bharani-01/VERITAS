@@ -104,6 +104,7 @@ type OptionsSnapshot = {
   autoBranch: string;
   baseUrl: string;
   requireSuppressionApproval: boolean;
+  allowDeveloperScans: boolean;
   slaCriticalDays: number;
   slaHighDays: number;
 };
@@ -200,6 +201,7 @@ export function UserProjectDetailPage() {
   const [refsLoading, setRefsLoading] = useState(false);
   const [baseUrl, setBaseUrl] = useState("");
   const [requireSuppressionApproval, setRequireSuppressionApproval] = useState(false);
+  const [allowDeveloperScans, setAllowDeveloperScans] = useState(false);
   const [slaCriticalDays, setSlaCriticalDays] = useState(7);
   const [slaHighDays, setSlaHighDays] = useState(14);
   const [savedSnapshot, setSavedSnapshot] = useState<OptionsSnapshot | null>(null);
@@ -226,6 +228,7 @@ export function UserProjectDetailPage() {
   function hydrateOptionsFromProject(p: Project) {
     const nextBaseUrl = p.base_url || "";
     const nextRequireApproval = Boolean((p as Record<string, unknown>).require_suppression_approval);
+    const nextAllowDevScans = Boolean(p.allow_developer_scans);
     const nextSlaCritical = Number((p as Record<string, unknown>).sla_critical_days ?? 7);
     const nextSlaHigh = Number((p as Record<string, unknown>).sla_high_days ?? 14);
     const nextNotifyEmail = p.notify_email_default != null ? !!p.notify_email_default : true;
@@ -251,6 +254,7 @@ export function UserProjectDetailPage() {
 
     setBaseUrl(nextBaseUrl);
     setRequireSuppressionApproval(nextRequireApproval);
+    setAllowDeveloperScans(nextAllowDevScans);
     setSlaCriticalDays(nextSlaCritical);
     setSlaHighDays(nextSlaHigh);
     setNotifyEmail(nextNotifyEmail);
@@ -287,6 +291,7 @@ export function UserProjectDetailPage() {
       autoBranch: nextAutoBranch,
       baseUrl: nextBaseUrl.trim(),
       requireSuppressionApproval: nextRequireApproval,
+      allowDeveloperScans: nextAllowDevScans,
       slaCriticalDays: nextSlaCritical,
       slaHighDays: nextSlaHigh,
     });
@@ -503,13 +508,14 @@ export function UserProjectDetailPage() {
     }
     if (
       savedSnapshot.requireSuppressionApproval !== requireSuppressionApproval ||
+      savedSnapshot.allowDeveloperScans !== allowDeveloperScans ||
       savedSnapshot.slaCriticalDays !== slaCriticalDays ||
       savedSnapshot.slaHighDays !== slaHighDays
     ) {
       diffs.push({
         label: "Governance & SLA",
-        from: `${savedSnapshot.requireSuppressionApproval ? "2-person approval" : "Standard"} · ${savedSnapshot.slaCriticalDays}d/${savedSnapshot.slaHighDays}d`,
-        to: `${requireSuppressionApproval ? "2-person approval" : "Standard"} · ${slaCriticalDays}d/${slaHighDays}d`,
+        from: `${savedSnapshot.requireSuppressionApproval ? "2-person approval" : "Standard"} · Dev scan ${savedSnapshot.allowDeveloperScans ? "on" : "off"} · ${savedSnapshot.slaCriticalDays}d/${savedSnapshot.slaHighDays}d`,
+        to: `${requireSuppressionApproval ? "2-person approval" : "Standard"} · Dev scan ${allowDeveloperScans ? "on" : "off"} · ${slaCriticalDays}d/${slaHighDays}d`,
       });
     }
     return diffs;
@@ -528,6 +534,7 @@ export function UserProjectDetailPage() {
     pathExcludes,
     baseUrl,
     requireSuppressionApproval,
+    allowDeveloperScans,
     slaCriticalDays,
     slaHighDays,
   ]);
@@ -573,7 +580,7 @@ export function UserProjectDetailPage() {
           .slice(0, 40),
         fail_severity: failSeverity,
       };
-      if (target.trim()) body.target = target.trim();
+      if (!project?.github_repo_full_name && isOwner && target.trim()) body.target = target.trim();
       if (scanBranchStrategy === "multi" && multiBranchSelection.length > 0) {
         body.refs = multiBranchSelection;
       } else if (scanRef.trim()) {
@@ -608,7 +615,7 @@ export function UserProjectDetailPage() {
 
   function onAskScan(e?: FormEvent) {
     e?.preventDefault();
-    if (!projectId || busy || ghNeedsReauth || !canWriteScan) return;
+    if (!projectId || busy || !canTriggerScan) return;
     const defaultActive =
       selectedBranch && selectedBranch !== "all"
         ? selectedBranch
@@ -641,10 +648,6 @@ export function UserProjectDetailPage() {
       }
       const patch: Record<string, unknown> = {
         security_level: securityLevel,
-        base_url: baseUrl.trim() || null,
-        require_suppression_approval: requireSuppressionApproval,
-        sla_critical_days: slaCriticalDays,
-        sla_high_days: slaHighDays,
         notify_email_default: notifyEmail,
         notify_in_app_default: notifyInApp,
         scan_options: {
@@ -659,6 +662,13 @@ export function UserProjectDetailPage() {
           scan_scope: scanScope,
         },
       };
+      if (isOwner) {
+        patch.base_url = baseUrl.trim() || null;
+        patch.require_suppression_approval = requireSuppressionApproval;
+        patch.allow_developer_scans = allowDeveloperScans;
+        patch.sla_critical_days = slaCriticalDays;
+        patch.sla_high_days = slaHighDays;
+      }
       if (project.github_repo_full_name) {
         patch.auto_scan_on_push = autoScan;
         const primary = autoBranch.trim() || project.github_default_branch || "main";
@@ -729,11 +739,18 @@ export function UserProjectDetailPage() {
   }
 
   const myRole = (project.my_role || "owner").toLowerCase();
-  const canWriteScan = myRole !== "auditor";
-  const canEditProject = myRole === "owner" || myRole === "security_lead";
-  const canManageTeam = myRole === "owner" || myRole === "security_lead";
-  const canApproveSuppressions = myRole === "owner" || myRole === "security_lead";
   const isOwner = myRole === "owner";
+  const canEditProject = isOwner || myRole === "security_lead";
+  const canManageTeam = isOwner || myRole === "security_lead";
+  const canApproveSuppressions = isOwner || myRole === "security_lead";
+  const canTriggerScan =
+    project.can_trigger_scan ??
+    (isOwner || myRole === "security_lead" || (myRole === "developer" && Boolean(project.allow_developer_scans)));
+  const ownerGhNeedsReauth = Boolean(project.owner_github_needs_reauth) || (isOwner && ghNeedsReauth);
+  const ownerGhDisconnected = Boolean(project.github_repo_id) && project.owner_github_connected === false;
+  const scanBlockedReason =
+    project.scan_block_reason ||
+    (!canTriggerScan ? "Only project owners and security leads can start scans." : null);
 
   const autoBranchLabel =
     (monitoredBranches.length > 1
@@ -891,19 +908,23 @@ export function UserProjectDetailPage() {
                   {showOptions ? "Hide options" : "Edit options"}
                 </BuiButton>
               ) : null}
-              {canWriteScan ? (
+              {canTriggerScan ? (
                 <BuiButton
                   type="button"
                   variant="primary"
                   leadingIcon={RiPlayFill}
-                  disabled={busy || ghNeedsReauth}
+                  disabled={busy}
                   onClick={() => onAskScan()}
                 >
                   {busy ? "Starting…" : "Scan now"}
                 </BuiButton>
               ) : (
                 <Chip variant="caption" color="neutral">
-                  Read-only access
+                  {myRole === "auditor"
+                    ? "Read-only access"
+                    : ownerGhNeedsReauth || ownerGhDisconnected
+                      ? "Owner GitHub required"
+                      : "Scan restricted to Lead/Owner"}
                 </Chip>
               )}
             </div>
@@ -911,10 +932,16 @@ export function UserProjectDetailPage() {
           onOpenMobileNav={outlet?.onOpenMobileNav}
         />
 
-        {ghNeedsReauth ? (
+        {isOwner && (ownerGhNeedsReauth || ownerGhDisconnected) ? (
           <div className="notice warning !m-0" role="status">
-            Reconnect GitHub — authorization expired or missing repo scope.{" "}
+            {ownerGhDisconnected
+              ? "Connect GitHub before scanning this linked repository."
+              : "Reconnect GitHub — authorization expired or missing repo scope."}{" "}
             <Link to="/user/projects/new">Reconnect on New project</Link>
+          </div>
+        ) : !isOwner && scanBlockedReason ? (
+          <div className="notice info !m-0" role="status">
+            {scanBlockedReason}
           </div>
         ) : null}
 
@@ -1356,24 +1383,30 @@ export function UserProjectDetailPage() {
                       </label>
 
                       <label className="flex flex-col gap-1.5">
-                        <span className="text-body-2-medium text-text-primary">Target override (next scan)</span>
+                        <span className="text-body-2-medium text-text-primary">
+                          Target override {project.github_repo_full_name ? "(locked to repo)" : "(next scan)"}
+                        </span>
                         <input
-                          value={target}
+                          value={project.github_repo_full_name ? project.github_repo_full_name : target}
                           onChange={(e) => setTarget(e.target.value)}
+                          disabled={Boolean(project.github_repo_full_name) || !isOwner}
                           placeholder={project.github_repo_full_name || "Optional path or URL"}
                           maxLength={512}
-                          className={INPUT_CLS}
+                          className={cx(INPUT_CLS, (project.github_repo_full_name || !isOwner) && "opacity-65")}
                         />
                       </label>
 
                       <label className="flex flex-col gap-1.5">
-                        <span className="text-body-2-medium text-text-primary">Live Web Application URL (DAST Target)</span>
+                        <span className="text-body-2-medium text-text-primary">
+                          Live Web Application URL (DAST Target){!isOwner ? " · Owner only" : ""}
+                        </span>
                         <input
                           type="url"
                           placeholder="https://app.example.com"
                           value={baseUrl}
+                          disabled={!isOwner}
                           onChange={(e) => setBaseUrl(e.target.value)}
-                          className={INPUT_CLS}
+                          className={cx(INPUT_CLS, !isOwner && "opacity-65")}
                         />
                       </label>
 
@@ -1394,16 +1427,32 @@ export function UserProjectDetailPage() {
                       <span className="inline-flex items-center gap-1.5 text-body-2-semibold text-text-primary">
                         <RiShieldCheckLine className="size-4 text-accent-500" aria-hidden />
                         Governance &amp; SLA Policy
+                        {!isOwner ? (
+                          <Chip variant="caption" color="neutral">
+                            Owner only
+                          </Chip>
+                        ) : null}
                       </span>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
-                        <label className="flex cursor-pointer items-center gap-2 text-body-2-regular text-text-primary">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 sm:items-end">
+                        <label className={cx("flex items-center gap-2 text-body-2-regular text-text-primary", isOwner ? "cursor-pointer" : "cursor-not-allowed opacity-65")}>
                           <input
                             type="checkbox"
                             checked={requireSuppressionApproval}
+                            disabled={!isOwner}
                             onChange={(e) => setRequireSuppressionApproval(e.target.checked)}
                             className="size-4 accent-accent-600"
                           />
                           <span>Require two-person suppression approval</span>
+                        </label>
+                        <label className={cx("flex items-center gap-2 text-body-2-regular text-text-primary", isOwner ? "cursor-pointer" : "cursor-not-allowed opacity-65")}>
+                          <input
+                            type="checkbox"
+                            checked={allowDeveloperScans}
+                            disabled={!isOwner}
+                            onChange={(e) => setAllowDeveloperScans(e.target.checked)}
+                            className="size-4 accent-accent-600"
+                          />
+                          <span>Allow developers to trigger scans</span>
                         </label>
                         <label className="flex flex-col gap-1">
                           <span className="text-caption-1-medium text-text-secondary">Critical SLA (days)</span>
@@ -1411,9 +1460,10 @@ export function UserProjectDetailPage() {
                             type="number"
                             min={1}
                             max={90}
+                            disabled={!isOwner}
                             value={slaCriticalDays}
                             onChange={(e) => setSlaCriticalDays(Number(e.target.value))}
-                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus:ring-2 focus:ring-border-focus-ring"
+                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none disabled:opacity-65 focus:ring-2 focus:ring-border-focus-ring"
                           />
                         </label>
                         <label className="flex flex-col gap-1">
@@ -1422,16 +1472,18 @@ export function UserProjectDetailPage() {
                             type="number"
                             min={1}
                             max={180}
+                            disabled={!isOwner}
                             value={slaHighDays}
                             onChange={(e) => setSlaHighDays(Number(e.target.value))}
-                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none focus:ring-2 focus:ring-border-focus-ring"
+                            className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary outline-none disabled:opacity-65 focus:ring-2 focus:ring-border-focus-ring"
                           />
                         </label>
                       </div>
                     </div>
 
-                    {/* Danger zone */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator-border pt-3.5">
+                    {/* Danger zone (Owner only) */}
+                    {isOwner ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator-border pt-3.5">
                       <div className="flex flex-col">
                         <span className="text-body-2-semibold text-text-error-primary">Delete project</span>
                         <span className="text-caption-1-regular text-text-secondary">
@@ -1459,6 +1511,7 @@ export function UserProjectDetailPage() {
                         Delete project
                       </BuiButton>
                     </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -1656,7 +1709,7 @@ export function UserProjectDetailPage() {
                             {formatScanDuration(scan)}
                           </td>
                           <td className="text-right">
-                            {scanning && canWriteScan ? (
+                            {scanning && canTriggerScan ? (
                               <BuiButton
                                 type="button"
                                 variant="danger"

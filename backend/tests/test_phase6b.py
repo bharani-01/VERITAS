@@ -905,6 +905,7 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
             github_repo_id=777001,
             github_repo_full_name="owner-org/shared-repo",
             github_default_branch="main",
+            allow_developer_scans=True,
         )
         session.add(proj)
         session.commit()
@@ -953,8 +954,153 @@ def test_shared_project_collaborator_uses_owner_github_for_clone(client: TestCli
         proj = session.get(Project, proj_id)
         assert collab is not None and proj is not None
         cloned_path, meta = scan_clone.clone_project_repo(session, collab, proj, Path(tmp_dir), ref="main")
-        assert Path(cloned_path).exists()
+        assert cloned_path and Path(cloned_path).exists()
         assert meta.get("commit_sha") == "deadbeef1234567890"
         assert verified_for_users == [owner_id]
+
+        # TOCTOU check: if owner disables developer scans before clone runs, block clone
+        proj.allow_developer_scans = False
+        session.add(proj)
+        session.commit()
+        with pytest.raises(scan_clone.CloneError, match="Developer scan permission is disabled"):
+            scan_clone.clone_project_repo(session, collab, proj, Path(tmp_dir), ref="main")
+
+
+# ============================================================================
+# 8. Shared Scan Access Controls, Preflight Health & Anti-Misuse Safeguards
+# ============================================================================
+
+
+def test_collaborator_scan_access_controls_and_misuse_guards(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from app.core.crypto import encrypt_secret
+    from app.models import GitHubConnection, ProjectMember
+    from app.services import notifications as notif_svc
+    from app.services import scan_clone
+
+    monkeypatch.setattr("app.services.projects.enqueue_scan", lambda _scan_id: None)
+    monkeypatch.setattr("app.services.projects.run_scan_job", lambda *_a, **_kw: None)
+
+    owner_id = _make_active_user("sec_guard_owner@example.com")
+    lead_id = _make_active_user("sec_guard_lead@example.com")
+    dev_id = _make_active_user("sec_guard_dev@example.com")
+
+    with db.SessionLocal() as session:
+        session.add(
+            GitHubConnection(
+                user_id=owner_id,
+                github_user_id=91001,
+                github_login="guard-owner",
+                token_encrypted=encrypt_secret("gho_guard_owner_token"),
+                scopes="read:user repo",
+                needs_reauth=False,
+            )
+        )
+        proj = Project(
+            owner_user_id=owner_id,
+            name="Guardrail Repo",
+            github_repo_id=91002,
+            github_repo_full_name="guard-owner/guardrail-repo",
+            github_default_branch="main",
+            allow_developer_scans=False,
+        )
+        session.add(proj)
+        session.commit()
+        session.refresh(proj)
+        pid = proj.id
+        session.add_all(
+            [
+                ProjectMember(project_id=pid, user_id=lead_id, role="security_lead", invite_status="accepted"),
+                ProjectMember(project_id=pid, user_id=dev_id, role="developer", invite_status="accepted"),
+            ]
+        )
+        session.commit()
+
+    # 1. URL sanitization & ref injection validation
+    assert notif_svc.sanitize_action_url("https://evil.example/phish") is None
+    assert notif_svc.sanitize_action_url("//evil.example/phish") is None
+    assert notif_svc.sanitize_action_url("/user/invites/123") == "/user/invites/123"
+    with pytest.raises(scan_clone.CloneError, match="Invalid git branch"):
+        scan_clone.validate_git_ref("--upload-pack=evil")
+
+    # 2. 1-char user search prefix returns empty to block enumeration
+    _login(client, "sec_guard_owner@example.com")
+    assert client.get("/workspace/users/search?q=s").json()["items"] == []
+    client.post("/auth/logout")
+
+    # 3. Developer is blocked by default when allow_developer_scans=False
+    _login(client, "sec_guard_dev@example.com")
+    dev_proj = client.get(f"/workspace/projects/{pid}").json()["project"]
+    assert dev_proj["allow_developer_scans"] is False
+    assert dev_proj["can_trigger_scan"] is False
+    assert "owners and security leads" in (dev_proj["scan_block_reason"] or "").lower()
+
+    dev_scan_try = client.post(f"/workspace/projects/{pid}/scans", json={"scan_mode": "rules_only"})
+    assert dev_scan_try.status_code == 403
+    client.post("/auth/logout")
+
+    # 4. Security lead cannot weaken owner governance settings, spoof target, or inject ref
+    _login(client, "sec_guard_lead@example.com")
+    weaken_gov = client.patch(
+        f"/workspace/projects/{pid}",
+        json={"allow_developer_scans": True, "require_suppression_approval": True},
+    )
+    assert weaken_gov.status_code == 403
+
+    spoof_target = client.post(
+        f"/workspace/projects/{pid}/scans",
+        json={"target": "https://evil.example/other.git", "scan_mode": "rules_only"},
+    )
+    assert spoof_target.status_code == 400
+    assert "match" in spoof_target.json()["detail"].lower()
+
+    bad_ref = client.post(
+        f"/workspace/projects/{pid}/scans",
+        json={"ref": "--upload-pack=id", "scan_mode": "rules_only"},
+    )
+    assert bad_ref.status_code == 400
+
+    # Security lead CAN trigger valid scan; second simultaneous scan on same branch returns 409 Conflict
+    lead_scan = client.post(
+        f"/workspace/projects/{pid}/scans",
+        json={"ref": "main", "scan_mode": "rules_only"},
+    )
+    assert lead_scan.status_code == 201, lead_scan.text
+    dup_scan = client.post(
+        f"/workspace/projects/{pid}/scans",
+        json={"ref": "main", "scan_mode": "rules_only"},
+    )
+    assert dup_scan.status_code == 409
+    client.post("/auth/logout")
+
+    # 5. Owner enables allow_developer_scans=True, then sets needs_reauth=True -> collaborator blocked at preflight (400)
+    _login(client, "sec_guard_owner@example.com")
+    enable_dev = client.patch(f"/workspace/projects/{pid}", json={"allow_developer_scans": True})
+    assert enable_dev.status_code == 200
+    assert enable_dev.json()["project"]["allow_developer_scans"] is True
+    client.post("/auth/logout")
+
+    _login(client, "sec_guard_dev@example.com")
+    assert client.get(f"/workspace/projects/{pid}").json()["project"]["can_trigger_scan"] is True
+    dev_allowed = client.post(
+        f"/workspace/projects/{pid}/scans",
+        json={"ref": "feature/ok", "scan_mode": "rules_only"},
+    )
+    assert dev_allowed.status_code == 201, dev_allowed.text
+
+    with db.SessionLocal() as session:
+        conn_row = session.scalar(select(GitHubConnection).where(GitHubConnection.user_id == owner_id))
+        assert conn_row is not None
+        conn_row.needs_reauth = True
+        session.add(conn_row)
+        session.commit()
+
+    # Preflight stops scan synchronously when owner token needs reauth
+    reauth_block = client.post(
+        f"/workspace/projects/{pid}/scans",
+        json={"ref": "release/v3", "scan_mode": "rules_only"},
+    )
+    assert reauth_block.status_code == 400
+    assert "reconnect github" in reauth_block.json()["detail"].lower()
+
 
 
