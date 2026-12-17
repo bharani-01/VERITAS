@@ -342,37 +342,12 @@ def _playbook_for(family: str, severity: str) -> list[dict]:
 
 
 def _notify(session, scan: Scan, project: Project, user: User, summary: dict) -> None:
-    count = int(summary.get("findings_count") or 0)
-    status_label = (scan.status or "unknown").replace("_", " ")
-    title = f"Scan finished · {project.name}"
-    body = f"{status_label} · {count} finding{'s' if count != 1 else ''}"
-    if scan.notify_in_app:
-        session.add(
-            AppNotification(
-                user_id=user.id,
-                scan_id=scan.id,
-                title=title,
-                body=body,
-            )
-        )
-        session.commit()
-    if scan.notify_email and user.email:
-        try:
-            from app.services.email import send_scan_finished
+    try:
+        from app.services.notifications import notify_scan_finished_all
 
-            send_scan_finished(
-                session,
-                user,
-                project_name=project.name,
-                project_id=project.id,
-                scan_id=scan.id,
-                status=scan.status,
-                findings_count=count,
-                scan_mode=scan.scan_mode or "rules_only",
-            )
-            session.commit()
-        except Exception:
-            session.rollback()
+        notify_scan_finished_all(session, scan, project, user, summary)
+    except Exception as exc:
+        logger.debug("Scan finish notification fallback: %s", exc)
 
 
 _EXPECTED_SKIP_MARKERS = (

@@ -1490,3 +1490,61 @@ def remove_blocked_ip(
     removed = unblock_ip_address(db, ip_address)
     return {"unblocked": removed, "ip_address": ip_address}
 
+
+# ============================================================================
+# Admin Notifications Studio (Updates, Promotions, Alerts, Direct Messages)
+# ============================================================================
+
+
+from app.schemas.workspace import AdminNotificationCreate
+from app.services import notifications as notif_svc
+
+
+@router.post("/notifications")
+def admin_send_notifications(
+    payload: AdminNotificationCreate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    result = notif_svc.admin_dispatch_notifications(
+        db,
+        admin,
+        category=payload.category,
+        priority=payload.priority,
+        audience=payload.audience,
+        user_ids=payload.user_ids,
+        emails=payload.emails,
+        title=payload.title,
+        body=payload.body,
+        action_url=payload.action_url,
+        action_label=payload.action_label,
+        send_email=payload.send_email,
+    )
+    audit(
+        db,
+        request,
+        "admin_notifications_dispatched",
+        actor=admin,
+        after={
+            "category": payload.category,
+            "priority": payload.priority,
+            "audience": payload.audience,
+            "delivered_count": result["delivered_count"],
+            "batch_id": result["batch_id"],
+        },
+        status_code=200,
+    )
+    db.commit()
+    return result
+
+
+@router.get("/notifications/history")
+def admin_notifications_history(
+    limit: int = 40,
+    _: User = Depends(require_admin),
+    db: Session = Depends(db_session),
+):
+    items = notif_svc.list_admin_notification_history(db, limit=min(max(limit, 1), 100))
+    return {"items": items, "total": len(items)}
+

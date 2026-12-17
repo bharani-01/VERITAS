@@ -40,7 +40,7 @@ import { useDocumentTitle } from "../lib/documentTitle";
 import { relativeTime, shortCommit } from "../lib/scanDisplay";
 import { formatLocalDateTime } from "../lib/time";
 import { useWorkspaceWs } from "../lib/useWorkspaceWs";
-import type { Project, Scan } from "../lib/workspace";
+import type { PendingInviteItem, Project, Scan } from "../lib/workspace";
 import { cx } from "@/utils/cx";
 import { ScanHistoryList } from "./ScanHistoryList";
 
@@ -435,14 +435,20 @@ function ProjectRowMenu({
   );
 }
 
-async function fetchWorkspaceData(): Promise<{ projects: Project[]; scans: Scan[] }> {
-  const [projRes, scanRes] = await Promise.all([
+async function fetchWorkspaceData(): Promise<{
+  projects: Project[];
+  scans: Scan[];
+  invites: PendingInviteItem[];
+}> {
+  const [projRes, scanRes, invRes] = await Promise.all([
     api<{ items: Project[] }>("/workspace/projects"),
     api<{ items: Scan[] }>("/workspace/scans?limit=40"),
+    api<{ items: PendingInviteItem[] }>("/workspace/project-invites").catch(() => ({ items: [] })),
   ]);
   return {
     projects: projRes.items || [],
     scans: scanRes.items || [],
+    invites: invRes.items || [],
   };
 }
 
@@ -454,6 +460,8 @@ export function UserProjectsPage() {
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [recentScans, setRecentScans] = useState<Scan[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<PendingInviteItem[]>([]);
+  const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
   const [enteringScanIds, setEnteringScanIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -468,6 +476,7 @@ export function UserProjectsPage() {
       setError(null);
       setProjects(data.projects);
       setRecentScans(data.scans);
+      setPendingInvites(data.invites);
     } catch (err) {
       setError((err as Error).message || "Could not load workspace projects.");
     } finally {
@@ -483,6 +492,7 @@ export function UserProjectsPage() {
         setError(null);
         setProjects(data.projects);
         setRecentScans(data.scans);
+        setPendingInvites(data.invites);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -496,18 +506,44 @@ export function UserProjectsPage() {
     };
   }, []);
 
-  useWorkspaceWs(true, (updatedScan) => {
-    setRecentScans((prev) => {
-      const idx = prev.findIndex((s) => s.id === updatedScan.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = { ...next[idx], ...updatedScan };
-        return next;
+  useWorkspaceWs(
+    true,
+    (updatedScan) => {
+      setRecentScans((prev) => {
+        const idx = prev.findIndex((s) => s.id === updatedScan.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], ...updatedScan };
+          return next;
+        }
+        setEnteringScanIds((ids) => (ids.includes(updatedScan.id) ? ids : [...ids, updatedScan.id]));
+        return [updatedScan, ...prev].slice(0, 40);
+      });
+    },
+    undefined,
+    (ev) => {
+      if (ev.type === "project_members_updated") {
+        void load();
       }
-      setEnteringScanIds((ids) => (ids.includes(updatedScan.id) ? ids : [...ids, updatedScan.id]));
-      return [updatedScan, ...prev].slice(0, 40);
-    });
-  });
+    },
+  );
+
+  async function handleInviteDecision(projectId: string, decision: "accepted" | "declined") {
+    setInviteBusyId(projectId);
+    setError(null);
+    try {
+      await api(`/workspace/projects/${projectId}/members/respond`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+      window.dispatchEvent(new CustomEvent("veritas:notifications-changed"));
+      await load();
+    } catch (err) {
+      setError((err as Error).message || "Could not submit invitation response.");
+    } finally {
+      setInviteBusyId(null);
+    }
+  }
 
   async function cancelScan(scanId: string) {
     try {
@@ -696,6 +732,68 @@ export function UserProjectsPage() {
           </div>
         ) : (
           <>
+            {pendingInvites.length > 0 ? (
+              <section className="overflow-hidden rounded-xl border border-accent-500/35 bg-accent-50/35 dark:bg-accent-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-4 py-2.5">
+                  <span className="text-body-2-semibold text-text-primary">
+                    Pending project invitation{pendingInvites.length === 1 ? "" : "s"} ({pendingInvites.length})
+                  </span>
+                  <span className="text-caption-1-regular text-text-secondary">
+                    Confirm an invitation to unlock workspace access.
+                  </span>
+                </div>
+                <ul className="m-0 list-none divide-y divide-separator-border p-0">
+                  {pendingInvites.map((inv) => {
+                    const inviterLabel = inv.inviter?.username
+                      ? `@${inv.inviter.username}`
+                      : inv.inviter?.display_name || "Teammate";
+                    return (
+                      <li
+                        key={inv.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-body-2-semibold text-text-primary">{inv.project_name}</span>
+                            <Chip variant="caption" color="purple" className="capitalize">
+                              {inv.role.replace(/_/g, " ")}
+                            </Chip>
+                          </div>
+                          <span className="text-caption-1-regular text-text-secondary">
+                            Invited by {inviterLabel}
+                            {inv.github_repo_full_name ? ` · ${inv.github_repo_full_name}` : ""}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <BuiButtonLink to={`/user/invites/${inv.project_id}`} variant="ghost" size="xs">
+                            Details
+                          </BuiButtonLink>
+                          <BuiButton
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            disabled={inviteBusyId === inv.project_id}
+                            onClick={() => void handleInviteDecision(inv.project_id, "declined")}
+                          >
+                            Deny
+                          </BuiButton>
+                          <BuiButton
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            disabled={inviteBusyId === inv.project_id}
+                            onClick={() => void handleInviteDecision(inv.project_id, "accepted")}
+                          >
+                            {inviteBusyId === inv.project_id ? "Saving…" : "Confirm"}
+                          </BuiButton>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+
             {projects.length > 0 && <BuiStatRow items={statItems} />}
 
             <BuiTableCard
@@ -856,6 +954,11 @@ export function UserProjectsPage() {
                                     <span className="truncate text-body-medium text-text-primary">
                                       {project.name}
                                     </span>
+                                    {project.my_role && project.my_role !== "owner" ? (
+                                      <Chip variant="caption" color="purple" className="capitalize">
+                                        {project.my_role.replace(/_/g, " ")}
+                                      </Chip>
+                                    ) : null}
                                     {project.auto_scan_on_push && (
                                       <Chip variant="caption" color="lime">
                                         Auto · {autoBranch}

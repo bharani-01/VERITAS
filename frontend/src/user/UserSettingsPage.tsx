@@ -37,7 +37,7 @@ import {
   type ThemeId,
 } from "../lib/theme";
 import { formatLocalDateTime } from "../lib/time";
-import type { GitHubStatus } from "../lib/workspace";
+import type { GitHubStatus, NotificationPreferences } from "../lib/workspace";
 
 type ShellContext = {
   onOpenMobileNav?: () => void;
@@ -130,6 +130,37 @@ export function UserSettingsPage() {
   const [ghLoading, setGhLoading] = useState(true);
   const [ghError, setGhError] = useState<string | null>(null);
   const [ghBusy, setGhBusy] = useState(false);
+  const [scanNotifPrefs, setScanNotifPrefs] = useState<NotificationPreferences>({
+    notify_on_scan_started: false,
+    notify_on_scan_completed: true,
+    notify_on_scan_failed: true,
+    notify_on_critical_findings: true,
+    receive_admin_updates: true,
+    receive_admin_promotions: true,
+    receive_admin_alerts: true,
+  });
+
+  useEffect(() => {
+    api<{ preferences: NotificationPreferences }>("/workspace/notification-preferences")
+      .then((res) => {
+        if (res.preferences) setScanNotifPrefs((prev) => ({ ...prev, ...res.preferences }));
+      })
+      .catch(() => {});
+  }, []);
+
+  async function patchScanNotifPrefs(partial: Partial<NotificationPreferences>) {
+    setScanNotifPrefs((prev) => ({ ...prev, ...partial }));
+    try {
+      const res = await api<{ preferences: NotificationPreferences }>("/workspace/notification-preferences", {
+        method: "PUT",
+        body: JSON.stringify(partial),
+      });
+      if (res.preferences) setScanNotifPrefs((prev) => ({ ...prev, ...res.preferences }));
+      flashSaved();
+    } catch {
+      // keep responsive UI
+    }
+  }
 
   const flashSaved = useCallback(() => {
     setSaved(true);
@@ -573,6 +604,70 @@ export function UserSettingsPage() {
                         <BuiSwitch
                           checked={checked}
                           onChange={(next) => patchPrefs({ [item.key]: next })}
+                          ariaLabelledBy={labelId}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
+
+            {/* 2b. Notify on Scan & Inbox Alerts */}
+            {showNotifications ? (
+              <section className="overflow-hidden rounded-xl border border-border-table bg-background-primary-default">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-separator-border bg-background-secondary-default px-4 py-3">
+                  <div>
+                    <h2 className="m-0 text-body-semibold text-text-primary">Notify on scan &amp; inbox feeds</h2>
+                    <p className="m-0 text-body-2-regular text-text-secondary">
+                      Control real-time in-app notifications synced to your Notification Center.
+                    </p>
+                  </div>
+                  <BuiButtonLink to="/user/notifications" variant="secondary" size="xs" trailingIcon={RiArrowRightUpLine}>
+                    Open Notifications
+                  </BuiButtonLink>
+                </div>
+                <div className="divide-y divide-separator-border">
+                  {[
+                    {
+                      key: "notify_on_scan_started" as const,
+                      title: "Notify when scan starts",
+                      desc: "Immediate alert when a scan is queued on any project or branch.",
+                    },
+                    {
+                      key: "notify_on_scan_completed" as const,
+                      title: "Notify when scan completes",
+                      desc: "Summary notification with findings count and quick link to report.",
+                    },
+                    {
+                      key: "notify_on_critical_findings" as const,
+                      title: "Critical & CISA KEV exploit alerts",
+                      desc: "High-priority alert whenever critical or actively exploited flaws are found.",
+                    },
+                    {
+                      key: "receive_admin_updates" as const,
+                      title: "Platform updates & announcements",
+                      desc: "Updates and product notes broadcast by administrators.",
+                    },
+                    {
+                      key: "receive_admin_promotions" as const,
+                      title: "Promotions & feature highlights",
+                      desc: "Optional promotional announcements and event notifications.",
+                    },
+                  ].map((item) => {
+                    const checked = scanNotifPrefs[item.key];
+                    const labelId = `user-scan-notif-${item.key}`;
+                    return (
+                      <div key={item.key} className="flex items-center justify-between gap-4 px-4 py-3.5">
+                        <div className="min-w-0">
+                          <span id={labelId} className="text-body-medium text-text-primary">
+                            {item.title}
+                          </span>
+                          <p className="m-0 mt-0.5 text-body-2-regular text-text-secondary">{item.desc}</p>
+                        </div>
+                        <BuiSwitch
+                          checked={checked}
+                          onChange={(next) => void patchScanNotifPrefs({ [item.key]: next })}
                           ariaLabelledBy={labelId}
                         />
                       </div>

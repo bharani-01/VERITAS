@@ -86,13 +86,14 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
       if (!wrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      const key = typeof e.key === "string" ? e.key.toLowerCase() : "";
+      if (key === "escape") {
         setMenuOpen(false);
         setSearchOpen(false);
         setQuery("");
         onCloseMobile();
       }
-      if (e.key.toLowerCase() === "l" && (e.metaKey || e.ctrlKey)) {
+      if (key === "l" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setSearchOpen(true);
         requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -260,7 +261,7 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
                       aria-current={item.active ? "page" : undefined}
                       title={isRail ? item.label : undefined}
                       className={cx(
-                        "flex items-center justify-between overflow-hidden rounded-lg no-underline transition-[width,background-color] duration-200",
+                        "relative flex items-center justify-between overflow-hidden rounded-lg no-underline transition-[width,background-color] duration-200",
                         isRail ? "size-8 justify-center p-0" : "h-8 w-full px-2 py-1.5",
                         item.active
                           ? "bg-linear-to-b from-accent-500 to-accent-600 text-white shadow-nav-selected"

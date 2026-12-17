@@ -10,6 +10,7 @@ class ProjectCreate(BaseModel):
     security_level: str = "strict"
     auto_scan_on_push: bool = False
     auto_scan_branch: str | None = Field(default=None, max_length=128)
+    monitored_branches: list[str] | None = None
 
 
 class ProjectUpdate(BaseModel):
@@ -24,6 +25,7 @@ class ProjectUpdate(BaseModel):
     notify_in_app_default: bool | None = None
     auto_scan_on_push: bool | None = None
     auto_scan_branch: str | None = Field(default=None, max_length=128)
+    monitored_branches: list[str] | None = None
     scan_options: dict | None = None
     sla_critical_days: int | None = None
     sla_high_days: int | None = None
@@ -40,6 +42,7 @@ class ScanCreate(BaseModel):
     notify_email: bool | None = None
     notify_in_app: bool | None = None
     ref: str | None = Field(default=None, max_length=128)
+    refs: list[str] | None = None
     engines: list[str] | None = None
     path_excludes: list[str] | None = None
     fail_severity: str | None = None  # off | critical | high | medium
@@ -71,6 +74,39 @@ class ProjectMemberIn(BaseModel):
     username: str | None = Field(default=None, max_length=128)
     user_id: str | None = Field(default=None, max_length=64)
     role: str = Field(pattern="^(security_lead|developer|auditor)$")
+    require_acceptance: bool = False
+
+
+class ProjectMemberUpdate(BaseModel):
+    role: str = Field(pattern="^(security_lead|developer|auditor)$")
+    resend_invite: bool = False
+
+
+class ProjectMemberRespondIn(BaseModel):
+    decision: str = Field(pattern="^(accepted|declined)$")
+
+
+class NotificationPrefsUpdate(BaseModel):
+    notify_on_scan_started: bool | None = None
+    notify_on_scan_completed: bool | None = None
+    notify_on_scan_failed: bool | None = None
+    notify_on_critical_findings: bool | None = None
+    receive_admin_updates: bool | None = None
+    receive_admin_promotions: bool | None = None
+    receive_admin_alerts: bool | None = None
+
+
+class AdminNotificationCreate(BaseModel):
+    category: str = Field(default="update", pattern="^(update|promotion|alert|message)$")
+    priority: str = Field(default="normal", pattern="^(low|normal|high|critical)$")
+    audience: str = Field(default="all", pattern="^(all|selected)$")
+    user_ids: list[str] | None = None
+    emails: list[str] | None = None
+    title: str = Field(min_length=1, max_length=256)
+    body: str = Field(min_length=1, max_length=4000)
+    action_url: str | None = Field(default=None, max_length=512)
+    action_label: str | None = Field(default=None, max_length=64)
+    send_email: bool = False
 
 
 class SuppressionReviewIn(BaseModel):

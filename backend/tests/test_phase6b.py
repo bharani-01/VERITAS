@@ -485,3 +485,364 @@ def test_compliance_posture_mapping_and_certificate_export(client: TestClient):
     assert "VERITAS DevSecOps Compliance Audit Certificate" in cert_resp.text
     assert "Compliance Scorecard Service" in cert_resp.text
     assert "ISO/IEC 27001:2022 Annex A" in cert_resp.text
+
+
+# ============================================================================
+# 5. GitHub-Style User Search, Project Invites & Role Management
+# ============================================================================
+
+
+def test_workspace_user_search_and_invite_lifecycle(client: TestClient):
+    owner_id = _make_active_user("team_owner@example.com")
+    dev_id = _make_active_user("team_dev_alice@example.com")
+    other_id = _make_active_user("team_other_bob@example.com")
+    with db.SessionLocal() as session:
+        dev_u = session.get(User, dev_id)
+        assert dev_u is not None
+        dev_u.username = "alice_sec"
+        dev_u.display_name = "Alice Researcher"
+        other_u = session.get(User, other_id)
+        assert other_u is not None
+        other_u.username = "bob_decliner"
+        other_u.display_name = "Bob Decliner"
+        # Create a pending (unapproved) user that search must NOT surface
+        pending_u = User(
+            email="unapproved_carol@example.com",
+            username="carol_pending",
+            display_name="Carol Pending",
+            password_hash=hash_password("UserPass!123456"),
+            role="user",
+            status="pending",
+        )
+        session.add_all([dev_u, other_u, pending_u])
+        proj = Project(owner_user_id=owner_id, name="Invite Governance App")
+        session.add(proj)
+        session.commit()
+        project_id = proj.id
+
+    _login(client, "team_owner@example.com")
+
+    # Search by @username strips leading '@' and masks email
+    search_resp = client.get(f"/workspace/users/search?q=@alice_sec&project_id={project_id}")
+    assert search_resp.status_code == 200, search_resp.text
+    matches = search_resp.json()["items"]
+    assert len(matches) == 1
+    assert matches[0]["id"] == dev_id
+    assert matches[0]["username"] == "alice_sec"
+    assert matches[0]["display_name"] == "Alice Researcher"
+    assert "***" in matches[0]["email_hint"]
+    assert matches[0]["email_hint"] != "team_dev_alice@example.com"
+    assert matches[0]["existing_role"] is None
+
+    # Pending accounts must never appear in workspace user search
+    pending_search = client.get("/workspace/users/search?q=carol_pending")
+    assert pending_search.status_code == 200
+    assert pending_search.json()["items"] == []
+
+    # Send invitation requiring explicit acceptance
+    inv_resp = client.post(
+        f"/workspace/projects/{project_id}/members",
+        json={"username": "alice_sec", "role": "developer", "require_acceptance": True},
+    )
+    assert inv_resp.status_code == 200, inv_resp.text
+    inv_member = inv_resp.json()["member"]
+    assert inv_member["invite_status"] == "pending"
+    assert inv_member["role"] == "developer"
+
+    # Also invite bob cleanly so we test decline workflow
+    inv_bob = client.post(
+        f"/workspace/projects/{project_id}/members",
+        json={"user_id": other_id, "role": "auditor", "require_acceptance": True},
+    )
+    assert inv_bob.status_code == 200
+    assert inv_bob.json()["member"]["invite_status"] == "pending"
+    client.post("/auth/logout")
+
+    # While pending, Alice sees invite endpoints + notification, NOT project workspace access
+    _login(client, "team_dev_alice@example.com")
+    assert client.get(f"/workspace/projects/{project_id}").status_code == 404
+
+    invites_resp = client.get("/workspace/project-invites")
+    assert invites_resp.status_code == 200, invites_resp.text
+    assert invites_resp.json()["total"] == 1
+    assert invites_resp.json()["items"][0]["project_id"] == project_id
+    assert invites_resp.json()["items"][0]["role"] == "developer"
+
+    detail_resp = client.get(f"/workspace/projects/{project_id}/invite")
+    assert detail_resp.status_code == 200, detail_resp.text
+    assert detail_resp.json()["invite"]["project_name"] == "Invite Governance App"
+    assert detail_resp.json()["invite"]["invite_status"] == "pending"
+
+    notifs_resp = client.get("/workspace/notifications?category=team_invite")
+    assert notifs_resp.status_code == 200
+    assert notifs_resp.json()["total"] >= 1
+    assert notifs_resp.json()["items"][0]["action_url"] == f"/user/invites/{project_id}"
+
+    # Alice accepts the invite
+    accept_resp = client.post(
+        f"/workspace/projects/{project_id}/members/respond",
+        json={"decision": "accepted"},
+    )
+    assert accept_resp.status_code == 200, accept_resp.text
+    assert accept_resp.json()["member"]["invite_status"] == "accepted"
+
+    # Now Alice has developer role access
+    proj_get = client.get(f"/workspace/projects/{project_id}")
+    assert proj_get.status_code == 200, proj_get.text
+    assert proj_get.json()["project"]["my_role"] == "developer"
+
+    # Developer cannot modify member roles (owner-only 403)
+    bad_role_patch = client.patch(
+        f"/workspace/projects/{project_id}/members/{dev_id}",
+        json={"role": "security_lead"},
+    )
+    assert bad_role_patch.status_code == 403
+    client.post("/auth/logout")
+
+    # Bob declines invite
+    _login(client, "team_other_bob@example.com")
+    decline_resp = client.post(
+        f"/workspace/projects/{project_id}/members/respond",
+        json={"decision": "declined"},
+    )
+    assert decline_resp.status_code == 200
+    assert decline_resp.json()["member"]["invite_status"] == "declined"
+    assert client.get(f"/workspace/projects/{project_id}").status_code == 404
+    client.post("/auth/logout")
+
+    # Owner received acceptance/decline notifications and can upgrade Alice to security_lead
+    _login(client, "team_owner@example.com")
+    owner_notifs = client.get("/workspace/notifications")
+    assert owner_notifs.status_code == 200
+    titles = " ".join(n["title"] for n in owner_notifs.json()["items"])
+    assert "accepted" in titles.lower()
+    assert "declined" in titles.lower()
+
+    role_patch = client.patch(
+        f"/workspace/projects/{project_id}/members/{dev_id}",
+        json={"role": "security_lead"},
+    )
+    assert role_patch.status_code == 200, role_patch.text
+    assert role_patch.json()["member"]["role"] == "security_lead"
+
+
+# ============================================================================
+# 6. Admin Notification Studio, User Inbox & Notify-on-Scan Preferences
+# ============================================================================
+
+
+def test_admin_notifications_and_user_inbox_prefs(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("app.services.projects.enqueue_scan", lambda _scan_id: None)
+    monkeypatch.setattr("app.services.scan_runner.enqueue_scan", lambda _scan_id: None)
+    monkeypatch.setattr("app.services.projects.run_scan_job", lambda *_a, **_kw: None)
+    alice_id = _make_active_user("notif_alice@example.com")
+    bob_id = _make_active_user("notif_bob@example.com")
+
+    # Non-admin users receive 403 Forbidden on admin notification dispatch
+    _login(client, "notif_alice@example.com")
+    assert (
+        client.post(
+            "/admin/notifications",
+            json={"category": "update", "audience": "all", "title": "Nope", "body": "Forbidden"},
+        ).status_code
+        == 403
+    )
+
+    # Alice disables scan_started notifications, keeps promotions enabled
+    pref_put = client.put(
+        "/workspace/notification-preferences",
+        json={"notify_on_scan_started": False, "receive_admin_promotions": True},
+    )
+    assert pref_put.status_code == 200
+    assert pref_put.json()["preferences"]["notify_on_scan_started"] is False
+
+    alice_proj = client.post("/workspace/projects", json={"name": "Alice Silent Scans"}).json()["project"]
+    scan_res = client.post(
+        f"/workspace/projects/{alice_proj['id']}/scans",
+        json={"target": "example/silent", "scan_mode": "rules_only", "ref": "main"},
+    )
+    assert scan_res.status_code == 201, scan_res.text
+    # Verify no scan-started notification was queued because notify_on_scan_started is False
+    alice_scans_notif = client.get("/workspace/notifications?category=scan").json()
+    assert alice_scans_notif["total"] == 0
+    client.post("/auth/logout")
+
+    # Bob opts OUT of admin promotions, keeps scan_started enabled
+    _login(client, "notif_bob@example.com")
+    client.put(
+        "/workspace/notification-preferences",
+        json={"receive_admin_promotions": False, "notify_on_scan_started": True},
+    )
+    bob_proj = client.post("/workspace/projects", json={"name": "Bob Noisy Scans"}).json()["project"]
+    assert (
+        client.post(
+            f"/workspace/projects/{bob_proj['id']}/scans",
+            json={"target": "example/noisy", "scan_mode": "rules_only", "ref": "main"},
+        ).status_code
+        == 201
+    )
+    bob_scans_notif = client.get("/workspace/notifications?category=scan").json()
+    assert bob_scans_notif["total"] == 1
+    assert "scan started" in bob_scans_notif["items"][0]["title"].lower()
+    client.post("/auth/logout")
+
+    # Admin dispatches a targeted alert to Alice and a broadcast promotion to All
+    _login(client, "admin@example.com", "StrongPass!123")
+    targeted = client.post(
+        "/admin/notifications",
+        json={
+            "category": "alert",
+            "priority": "high",
+            "audience": "selected",
+            "user_ids": [alice_id],
+            "title": "Action Required: Policy Update",
+            "body": "Please verify repository branch rules.",
+            "action_url": "/user/projects",
+            "action_label": "Open projects",
+        },
+    )
+    assert targeted.status_code == 200, targeted.text
+    assert targeted.json()["delivered_count"] == 1
+
+    promo = client.post(
+        "/admin/notifications",
+        json={
+            "category": "promotion",
+            "priority": "normal",
+            "audience": "all",
+            "title": "VERITAS Pro Engines Now Available",
+            "body": "Try multi-branch correlation across repositories.",
+        },
+    )
+    assert promo.status_code == 200, promo.text
+    # Delivered to admin + alice; bob opted out of promotions
+    assert promo.json()["skipped_opt_out"] >= 1
+
+    history = client.get("/admin/notifications/history").json()
+    assert history["total"] >= 2
+    client.post("/auth/logout")
+
+    # Verify Bob did NOT receive the targeted alert or broadcast promotion
+    _login(client, "notif_bob@example.com")
+    bob_notifs = client.get("/workspace/notifications").json()
+    bob_titles = [n["title"] for n in bob_notifs["items"]]
+    assert "Action Required: Policy Update" not in bob_titles
+    assert "VERITAS Pro Engines Now Available" not in bob_titles
+    client.post("/auth/logout")
+
+    # Verify Alice received both, can mark single read, mark all read, and archive/delete
+    _login(client, "notif_alice@example.com")
+    alice_inbox = client.get("/workspace/notifications").json()
+    assert alice_inbox["unread_count"] == 2
+    first_id = alice_inbox["items"][0]["id"]
+
+    read_one = client.patch(f"/workspace/notifications/{first_id}/read")
+    assert read_one.status_code == 200
+    assert read_one.json()["notification"]["read_at"] is not None
+    assert client.get("/workspace/notifications").json()["unread_count"] == 1
+
+    read_all = client.post("/workspace/notifications/read-all")
+    assert read_all.status_code == 200
+    assert client.get("/workspace/notifications").json()["unread_count"] == 0
+
+    del_res = client.delete(f"/workspace/notifications/{first_id}")
+    assert del_res.status_code == 200
+    assert del_res.json()["archived"] is True
+    assert client.get("/workspace/notifications").json()["total"] == 1
+
+
+# ============================================================================
+# 7. Multi-Branch Scanning, Branch Selector Metadata & Multi-Branch Push
+# ============================================================================
+
+
+def test_multi_branch_scans_and_branch_filter(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from app.services import projects as project_svc
+
+    monkeypatch.setattr("app.services.projects.enqueue_scan", lambda _scan_id: None)
+    monkeypatch.setattr("app.services.scan_runner.enqueue_scan", lambda _scan_id: None)
+    monkeypatch.setattr("app.services.projects.run_scan_job", lambda *_a, **_kw: None)
+    _make_active_user("branch_owner@example.com")
+    _login(client, "branch_owner@example.com")
+
+    create_resp = client.post(
+        "/workspace/projects",
+        json={
+            "name": "Multi-Branch Repo",
+            "auto_scan_branch": "main",
+            "monitored_branches": ["main", "develop"],
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    proj = create_resp.json()["project"]
+    project_id = proj["id"]
+    assert set(proj["monitored_branches"]) == {"main", "develop"}
+
+    # Trigger multi-branch batch scan across 3 branches
+    multi_resp = client.post(
+        f"/workspace/projects/{project_id}/scans",
+        json={
+            "target": "example/multi-branch",
+            "scan_mode": "rules_only",
+            "refs": ["main", "develop", "release/v2"],
+        },
+    )
+    assert multi_resp.status_code == 201, multi_resp.text
+    scans = multi_resp.json()["scans"]
+    assert len(scans) == 3
+    assert {s["ref"] for s in scans} == {"main", "develop", "release/v2"}
+
+    # Branch-filtered scan listing returns only matching ref
+    dev_scans = client.get(f"/workspace/projects/{project_id}/scans?branch=develop").json()["items"]
+    assert len(dev_scans) == 1
+    assert dev_scans[0]["ref"] == "develop"
+
+    # Project branches endpoint aggregates watched + scanned branches and counts
+    branches_resp = client.get(f"/workspace/projects/{project_id}/branches")
+    assert branches_resp.status_code == 200, branches_resp.text
+    b_data = branches_resp.json()
+    assert b_data["total_scans"] == 3
+    branch_names = {b["name"]: b for b in b_data["branches"]}
+    assert {"main", "develop", "release/v2"}.issubset(branch_names.keys())
+    assert branch_names["develop"]["watched"] is True
+    assert branch_names["release/v2"]["watched"] is False
+
+    # Webhook push event on secondary watched branch ("develop") triggers auto-scan
+    with db.SessionLocal() as session:
+        proj_row = session.get(Project, project_id)
+        assert proj_row is not None
+        proj_row.github_repo_id = 999111
+        proj_row.github_repo_full_name = "example/multi-branch"
+        proj_row.auto_scan_on_push = True
+        session.add(proj_row)
+        session.commit()
+        session.refresh(proj_row)
+
+        push_res = project_svc.handle_github_push_event(
+            session,
+            payload={
+                "repository": {"id": 999111, "full_name": "example/multi-branch"},
+                "ref": "refs/heads/develop",
+                "after": "abcdef1234567890",
+                "head_commit": {"id": "abcdef1234567890", "message": "Push to develop"},
+                "pusher": {"name": "bharani-01"},
+            },
+            project=proj_row,
+        )
+        assert push_res["ok"] is True
+        assert push_res.get("scan_id")
+
+        # Unwatched branch push is skipped cleanly
+        skip_res = project_svc.handle_github_push_event(
+            session,
+            payload={
+                "repository": {"id": 999111, "full_name": "example/multi-branch"},
+                "ref": "refs/heads/feature/unwatched",
+                "after": "1111222233334444",
+                "head_commit": {"id": "1111222233334444", "message": "Push unwatched"},
+                "pusher": {"name": "bharani-01"},
+            },
+            project=proj_row,
+        )
+        assert skip_res.get("skipped") == "not_watched_branch"
+

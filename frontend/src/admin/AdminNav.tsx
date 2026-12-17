@@ -7,6 +7,7 @@ import {
   RiFolder3Line,
   RiGroupLine,
   RiLogoutBoxRLine,
+  RiNotification3Line,
   RiSearchLine,
   RiSettings4Line,
   RiShieldCheckFill,
@@ -69,6 +70,7 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
   const usersActive = pathname.startsWith("/admin/directory");
   const filesActive = pathname.startsWith("/admin/files");
   const securityActive = pathname.startsWith("/admin/security") || pathname.startsWith("/admin/audit");
+  const notificationsActive = pathname.startsWith("/admin/notifications");
   const profileActive = pathname.startsWith("/admin/profile");
   const settingsActive = pathname.startsWith("/admin/settings");
 
@@ -97,13 +99,14 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
       if (!wrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      const key = typeof e.key === "string" ? e.key.toLowerCase() : "";
+      if (key === "escape") {
         setMenuOpen(false);
         setSearchOpen(false);
         setQuery("");
         onCloseMobile();
       }
-      if (e.key.toLowerCase() === "l" && (e.metaKey || e.ctrlKey)) {
+      if (key === "l" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setSearchOpen(true);
         requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -126,6 +129,7 @@ export function AdminNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle,
   const platformEntries: AdminNavEntry[] = [
     { key: "overview", label: "Overview", to: "/admin/", active: dashActive, icon: RiDashboardLine },
     { key: "users", label: "Users", to: "/admin/directory", active: usersActive, icon: RiGroupLine },
+    { key: "notifications", label: "Notifications", to: "/admin/notifications", active: notificationsActive, icon: RiNotification3Line },
     { key: "files", label: "Files", to: "/admin/files", active: filesActive, icon: RiFolder3Line },
     { key: "security", label: "Security & Audit", to: "/admin/security", active: securityActive, icon: RiShieldKeyholeLine },
   ];

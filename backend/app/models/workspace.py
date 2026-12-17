@@ -43,6 +43,7 @@ class Project(Base):
     notify_in_app_default: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_scan_on_push: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_scan_branch: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    monitored_branches_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     github_webhook_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     github_webhook_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Phase 6B: SLA & Suppression Governance Policy
@@ -62,7 +63,10 @@ class ProjectMember(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     role: Mapped[str] = mapped_column(String(32), default="developer", index=True)
+    invite_status: Mapped[str] = mapped_column(String(24), default="accepted", index=True)
     added_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    invited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -222,9 +226,17 @@ class AppNotification(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     scan_id: Mapped[str | None] = mapped_column(ForeignKey("scans.id"), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id"), nullable=True, index=True)
+    sender_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    category: Mapped[str] = mapped_column(String(32), default="scan", index=True)
+    priority: Mapped[str] = mapped_column(String(16), default="normal")
     title: Mapped[str] = mapped_column(String(256))
     body: Mapped[str] = mapped_column(Text, default="")
+    action_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    action_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
@@ -311,6 +323,31 @@ def apply_phase6a_schema_migrations(engine: Engine) -> None:
         ("kev_findings_count", text("ALTER TABLE scans ADD COLUMN kev_findings_count INTEGER DEFAULT 0 NOT NULL")),
     ]
 
+    users_migrations = [
+        ("notification_prefs_json", text("ALTER TABLE users ADD COLUMN notification_prefs_json TEXT")),
+    ]
+
+    projects_migrations = [
+        ("monitored_branches_json", text("ALTER TABLE projects ADD COLUMN monitored_branches_json TEXT")),
+    ]
+
+    members_migrations = [
+        ("invite_status", text("ALTER TABLE project_members ADD COLUMN invite_status VARCHAR(24) DEFAULT 'accepted' NOT NULL")),
+        ("invited_at", text("ALTER TABLE project_members ADD COLUMN invited_at DATETIME")),
+        ("responded_at", text("ALTER TABLE project_members ADD COLUMN responded_at DATETIME")),
+    ]
+
+    notifications_migrations = [
+        ("project_id", text("ALTER TABLE app_notifications ADD COLUMN project_id VARCHAR(36)")),
+        ("sender_user_id", text("ALTER TABLE app_notifications ADD COLUMN sender_user_id VARCHAR(36)")),
+        ("category", text("ALTER TABLE app_notifications ADD COLUMN category VARCHAR(32) DEFAULT 'scan' NOT NULL")),
+        ("priority", text("ALTER TABLE app_notifications ADD COLUMN priority VARCHAR(16) DEFAULT 'normal' NOT NULL")),
+        ("action_url", text("ALTER TABLE app_notifications ADD COLUMN action_url VARCHAR(512)")),
+        ("action_label", text("ALTER TABLE app_notifications ADD COLUMN action_label VARCHAR(64)")),
+        ("metadata_json", text("ALTER TABLE app_notifications ADD COLUMN metadata_json TEXT")),
+        ("archived_at", text("ALTER TABLE app_notifications ADD COLUMN archived_at DATETIME")),
+    ]
+
     with engine.begin() as conn:
         if "findings" in existing_tables:
             existing_finding_cols = {col["name"] for col in inspector.get_columns("findings")}
@@ -336,3 +373,36 @@ def apply_phase6a_schema_migrations(engine: Engine) -> None:
             for col_name, ddl_stmt in scans_migrations:
                 if col_name not in existing_scan_cols:
                     conn.execute(ddl_stmt)
+
+        if "users" in existing_tables:
+            existing_user_cols = {col["name"] for col in inspector.get_columns("users")}
+            for col_name, ddl_stmt in users_migrations:
+                if col_name not in existing_user_cols:
+                    conn.execute(ddl_stmt)
+
+        if "projects" in existing_tables:
+            existing_proj_cols = {col["name"] for col in inspector.get_columns("projects")}
+            for col_name, ddl_stmt in projects_migrations:
+                if col_name not in existing_proj_cols:
+                    conn.execute(ddl_stmt)
+
+        if "project_members" in existing_tables:
+            existing_member_cols = {col["name"] for col in inspector.get_columns("project_members")}
+            for col_name, ddl_stmt in members_migrations:
+                if col_name not in existing_member_cols:
+                    conn.execute(ddl_stmt)
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_project_members_invite_status ON project_members (invite_status)")
+            )
+
+        if "app_notifications" in existing_tables:
+            existing_notif_cols = {col["name"] for col in inspector.get_columns("app_notifications")}
+            for col_name, ddl_stmt in notifications_migrations:
+                if col_name not in existing_notif_cols:
+                    conn.execute(ddl_stmt)
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_app_notifications_category ON app_notifications (category)")
+            )
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_app_notifications_project_id ON app_notifications (project_id)")
+            )

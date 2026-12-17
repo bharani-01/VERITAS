@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import {
   RiAddLine,
   RiArrowDownSLine,
@@ -15,6 +15,7 @@ import {
   RiNotification3Line,
   RiPlayFill,
   RiRadarLine,
+  RiSearchLine,
   RiShieldCheckLine,
   RiTeamLine,
 } from "@remixicon/react";
@@ -29,7 +30,7 @@ import {
   type BuiStatItem,
 } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
-import { formatStatus } from "../lib/avatars";
+import { avatarUrl, formatStatus } from "../lib/avatars";
 import { useDocumentTitle } from "../lib/documentTitle";
 import {
   findingsCountLabel,
@@ -45,9 +46,12 @@ import type {
   FindingSuppressionItem,
   GitRef,
   Project,
+  ProjectBranchesResponse,
   ProjectMember,
   Scan,
+  WorkspaceUserMatch,
 } from "../lib/workspace";
+import { BranchSwitcher } from "./BranchSwitcher";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 
 const ALL_ENGINE_CATALOG = [
@@ -159,8 +163,13 @@ export function UserProjectDetailPage() {
   const outlet = useOutletContext<{ onOpenMobileNav?: () => void } | null>();
   const { projectId } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedBranch = searchParams.get("branch") || "all";
+
   const [project, setProject] = useState<Project | null>(null);
   const [scans, setScans] = useState<Scan[]>([]);
+  const [branchInfo, setBranchInfo] = useState<ProjectBranchesResponse | null>(null);
+  const [branchesLoading, setBranchesLoading] = useState(false);
   const [enteringScanIds, setEnteringScanIds] = useState<string[]>([]);
   const [target, setTarget] = useState("");
   const [scanMode, setScanMode] = useState<"rules_only" | "rules_plus_ai">("rules_plus_ai");
@@ -176,9 +185,13 @@ export function UserProjectDetailPage() {
   const [showOptions, setShowOptions] = useState(false);
   const [showDeepAdvanced, setShowDeepAdvanced] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [scanBranchStrategy, setScanBranchStrategy] = useState<"single" | "multi">("single");
+  const [multiBranchSelection, setMultiBranchSelection] = useState<string[]>([]);
+  const [customMultiBranch, setCustomMultiBranch] = useState("");
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
   const [autoScan, setAutoScan] = useState(false);
   const [autoBranch, setAutoBranch] = useState("");
+  const [monitoredBranches, setMonitoredBranches] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ghNeedsReauth, setGhNeedsReauth] = useState(false);
@@ -194,6 +207,14 @@ export function UserProjectDetailPage() {
   const [suppressions, setSuppressions] = useState<FindingSuppressionItem[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"security_lead" | "developer" | "auditor">("developer");
+  const [userMatches, setUserMatches] = useState<WorkspaceUserMatch[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [selectedInvitee, setSelectedInvitee] = useState<WorkspaceUserMatch | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+  const [memberActionBusyId, setMemberActionBusyId] = useState<string | null>(null);
+  const [suppressionError, setSuppressionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"scans" | "governance">("scans");
   const [scanSearch, setScanSearch] = useState("");
   const knownScanIdsRef = useRef<Set<string>>(new Set());
@@ -236,6 +257,13 @@ export function UserProjectDetailPage() {
     setNotifyInApp(nextNotifyInApp);
     setAutoScan(nextAutoScan);
     setAutoBranch(nextAutoBranch);
+    setMonitoredBranches(
+      Array.isArray(p.monitored_branches) && p.monitored_branches.length
+        ? p.monitored_branches
+        : nextAutoBranch
+          ? [nextAutoBranch]
+          : [],
+    );
     setSecurityLevel(nextLevel);
     setEngines(nextEnginesMap);
     setPathExcludes(nextPathExcludes);
@@ -303,6 +331,11 @@ export function UserProjectDetailPage() {
     api<{ items: FindingSuppressionItem[] }>(`/workspace/projects/${projectId}/suppressions`)
       .then((s) => setSuppressions(s.items || []))
       .catch(() => {});
+    setBranchesLoading(true);
+    api<ProjectBranchesResponse>(`/workspace/projects/${projectId}/branches`)
+      .then((b) => setBranchInfo(b))
+      .catch(() => {})
+      .finally(() => setBranchesLoading(false));
   }
 
   useEffect(() => {
@@ -311,6 +344,7 @@ export function UserProjectDetailPage() {
     setEnteringScanIds([]);
     setScans([]);
     setProject(null);
+    setBranchInfo(null);
     load({ hydrateForm: true }).catch((err: Error) => setError(err.message));
     return () => {
       enterTimersRef.current.forEach((t) => window.clearTimeout(t));
@@ -318,16 +352,61 @@ export function UserProjectDetailPage() {
     };
   }, [projectId]);
 
-  useWorkspaceWs(Boolean(projectId), (updatedScan) => {
-    if (updatedScan.project_id !== projectId) return;
-    setScans((prev) => {
-      const exists = prev.some((s) => s.id === updatedScan.id);
-      return exists ? prev.map((s) => (s.id === updatedScan.id ? updatedScan : s)) : [updatedScan, ...prev];
-    });
-    if (updatedScan.status === "completed" || updatedScan.status === "failed" || updatedScan.status === "cancelled") {
-      load({ hydrateForm: false }).catch(() => undefined);
+  useEffect(() => {
+    if (!projectId || activeTab !== "governance") return;
+    if (selectedInvitee) {
+      setUserMatches([]);
+      return;
     }
-  });
+    const q = inviteEmail.trim();
+    if (!q) {
+      setUserMatches([]);
+      setSearchingUsers(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingUsers(true);
+    const t = window.setTimeout(() => {
+      api<{ items: WorkspaceUserMatch[] }>(
+        `/workspace/users/search?q=${encodeURIComponent(q)}&project_id=${encodeURIComponent(projectId)}&limit=8`,
+      )
+        .then((res) => {
+          if (!cancelled) setUserMatches(res.items || []);
+        })
+        .catch(() => {
+          if (!cancelled) setUserMatches([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingUsers(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [inviteEmail, projectId, activeTab, selectedInvitee]);
+
+  useWorkspaceWs(
+    Boolean(projectId),
+    (updatedScan) => {
+      if (updatedScan.project_id !== projectId) return;
+      setScans((prev) => {
+        const exists = prev.some((s) => s.id === updatedScan.id);
+        return exists ? prev.map((s) => (s.id === updatedScan.id ? updatedScan : s)) : [updatedScan, ...prev];
+      });
+      if (updatedScan.status === "completed" || updatedScan.status === "failed" || updatedScan.status === "cancelled") {
+        load({ hydrateForm: false }).catch(() => undefined);
+      }
+    },
+    undefined,
+    (ev) => {
+      if (ev.type === "project_members_updated" && ev.project_id === projectId && projectId) {
+        api<{ items: ProjectMember[] }>(`/workspace/projects/${projectId}/members`)
+          .then((m) => setMembers(m.items || []))
+          .catch(() => {});
+      }
+    },
+  );
 
   useEffect(() => {
     if (!showOptions || !projectId || !project?.github_repo_full_name) return;
@@ -458,6 +537,17 @@ export function UserProjectDetailPage() {
     setOptionsSaved(false);
   }
 
+  function handleSelectBranch(nextBranch: string) {
+    const nextParams = new URLSearchParams(searchParams);
+    if (!nextBranch || nextBranch === "all") {
+      nextParams.delete("branch");
+    } else {
+      nextParams.set("branch", nextBranch);
+      setScanRef(nextBranch);
+    }
+    setSearchParams(nextParams, { replace: true });
+  }
+
   async function startScan() {
     if (!projectId) return;
     setConfirmOpen(false);
@@ -484,14 +574,22 @@ export function UserProjectDetailPage() {
         fail_severity: failSeverity,
       };
       if (target.trim()) body.target = target.trim();
-      if (scanRef.trim()) body.ref = scanRef.trim();
-      const res = await api<{ scan: Scan }>(`/workspace/projects/${projectId}/scans`, {
+      if (scanBranchStrategy === "multi" && multiBranchSelection.length > 0) {
+        body.refs = multiBranchSelection;
+      } else if (scanRef.trim()) {
+        body.ref = scanRef.trim();
+      }
+      const res = await api<{ scan: Scan; scans?: Scan[] }>(`/workspace/projects/${projectId}/scans`, {
         method: "POST",
         body: JSON.stringify(body),
       });
       setTarget("");
       await load();
-      navigate(`/user/projects/${projectId}/scans/${res.scan.id}`);
+      if (res.scans && res.scans.length > 1) {
+        setActiveTab("scans");
+      } else {
+        navigate(`/user/projects/${projectId}/scans/${res.scan.id}`);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -510,7 +608,13 @@ export function UserProjectDetailPage() {
 
   function onAskScan(e?: FormEvent) {
     e?.preventDefault();
-    if (!projectId || busy || ghNeedsReauth) return;
+    if (!projectId || busy || ghNeedsReauth || !canWriteScan) return;
+    const defaultActive =
+      selectedBranch && selectedBranch !== "all"
+        ? selectedBranch
+        : scanRef.trim() || project?.github_default_branch || "main";
+    setScanBranchStrategy("single");
+    setMultiBranchSelection((prev) => (prev.length ? prev : [defaultActive]));
     setConfirmOpen(true);
   }
 
@@ -557,7 +661,12 @@ export function UserProjectDetailPage() {
       };
       if (project.github_repo_full_name) {
         patch.auto_scan_on_push = autoScan;
-        patch.auto_scan_branch = autoBranch.trim() || project.github_default_branch || null;
+        const primary = autoBranch.trim() || project.github_default_branch || "main";
+        patch.auto_scan_branch = primary;
+        const mergedWatched = Array.from(
+          new Set(monitoredBranches.length ? monitoredBranches : [primary]),
+        );
+        patch.monitored_branches = mergedWatched;
       }
       const res = await api<{ project: Project }>(`/workspace/projects/${projectId}`, {
         method: "PATCH",
@@ -576,16 +685,29 @@ export function UserProjectDetailPage() {
     }
   }
 
+  const branchScopedScans = useMemo(() => {
+    if (!selectedBranch || selectedBranch === "all") return scans;
+    const fallbackDef = project?.github_default_branch || "main";
+    return scans.filter((s) => (s.ref || fallbackDef) === selectedBranch);
+  }, [scans, selectedBranch, project?.github_default_branch]);
+
   const filteredScans = useMemo(() => {
     const q = scanSearch.trim().toLowerCase();
-    if (!q) return scans;
-    return scans.filter((s) => {
+    if (!q) return branchScopedScans;
+    return branchScopedScans.filter((s) => {
       const headline = scanHeadline(s).toLowerCase();
       const sha = (s.commit_short || s.commit_sha || "").toLowerCase();
       const trig = scanTriggerLabel(s).toLowerCase();
-      return headline.includes(q) || sha.includes(q) || trig.includes(q) || s.status.toLowerCase().includes(q);
+      const refStr = (s.ref || "").toLowerCase();
+      return (
+        headline.includes(q) ||
+        sha.includes(q) ||
+        trig.includes(q) ||
+        refStr.includes(q) ||
+        s.status.toLowerCase().includes(q)
+      );
     });
-  }, [scans, scanSearch]);
+  }, [branchScopedScans, scanSearch]);
 
   if (error && !project) {
     return (
@@ -606,13 +728,32 @@ export function UserProjectDetailPage() {
     );
   }
 
-  const autoBranchLabel = project.auto_scan_branch || project.github_default_branch || "default branch";
+  const myRole = (project.my_role || "owner").toLowerCase();
+  const canWriteScan = myRole !== "auditor";
+  const canEditProject = myRole === "owner" || myRole === "security_lead";
+  const canManageTeam = myRole === "owner" || myRole === "security_lead";
+  const canApproveSuppressions = myRole === "owner" || myRole === "security_lead";
+  const isOwner = myRole === "owner";
+
+  const autoBranchLabel =
+    (monitoredBranches.length > 1
+      ? monitoredBranches.join(", ")
+      : project.auto_scan_branch || project.github_default_branch) || "default branch";
   const branchOptions = gitRefs.filter((r) => r.type === "branch" || !r.type);
   const defaultBranch = project.github_default_branch || "main";
+  const availableBranchNames = Array.from(
+    new Set([
+      defaultBranch,
+      ...monitoredBranches,
+      ...(branchInfo?.branches || []).map((b) => b.name),
+      ...branchOptions.map((r) => r.name),
+    ].filter(Boolean)),
+  );
   const pendingApprovals = suppressions.filter((s) => s.status === "pending_approval").length;
 
-  const latestScan = scans[0] || null;
-  const latestFinished = scans.find((s) => s.status === "completed" || s.status === "failed") || null;
+  const latestScan = branchScopedScans[0] || null;
+  const latestFinished =
+    branchScopedScans.find((s) => s.status === "completed" || s.status === "failed") || null;
   const latestFindingsCount = latestFinished?.summary?.findings_count ?? 0;
   const latestSev = latestFinished?.summary?.by_severity || {};
   const latestCritHigh = Number(latestSev.critical || 0) + Number(latestSev.high || 0);
@@ -620,8 +761,8 @@ export function UserProjectDetailPage() {
 
   const statItems: BuiStatItem[] = [
     {
-      label: "Total scans",
-      value: scans.length,
+      label: selectedBranch === "all" ? "Total scans" : `Scans (${selectedBranch})`,
+      value: branchScopedScans.length,
       icon: RiRadarLine,
       delta: !latestScan
         ? "Ready"
@@ -683,7 +824,27 @@ export function UserProjectDetailPage() {
             { label: "Projects", to: "/user/projects" },
             { label: project.name },
           ]}
-          title={<ProjectSwitcher current={project} variant="heading" />}
+          title={
+            <div className="flex flex-wrap items-center gap-2.5">
+              <ProjectSwitcher current={project} variant="heading" />
+              <span className="text-text-tertiary font-normal select-none" aria-hidden>
+                /
+              </span>
+              <BranchSwitcher
+                selectedBranch={selectedBranch}
+                branches={branchInfo?.branches || []}
+                defaultBranch={defaultBranch}
+                totalScans={scans.length}
+                loading={branchesLoading}
+                onSelectBranch={handleSelectBranch}
+              />
+              {myRole !== "owner" ? (
+                <Chip variant="caption" color={myRole === "auditor" ? "neutral" : "purple"} className="capitalize">
+                  {myRole === "auditor" ? "Auditor (Read-only)" : myRole.replace(/_/g, " ")}
+                </Chip>
+              ) : null}
+            </div>
+          }
           subtitle={
             <>
               {project.description || "Run security scans and review findings for this repository."}
@@ -719,24 +880,32 @@ export function UserProjectDetailPage() {
                   {pendingChanges.length} unsaved
                 </Chip>
               )}
-              <BuiButton
-                type="button"
-                variant="secondary"
-                leadingIcon={RiEqualizerLine}
-                aria-expanded={showOptions}
-                onClick={() => setShowOptions((v) => !v)}
-              >
-                {showOptions ? "Hide options" : "Edit options"}
-              </BuiButton>
-              <BuiButton
-                type="button"
-                variant="primary"
-                leadingIcon={RiPlayFill}
-                disabled={busy || ghNeedsReauth}
-                onClick={() => onAskScan()}
-              >
-                {busy ? "Starting…" : "Scan now"}
-              </BuiButton>
+              {canEditProject ? (
+                <BuiButton
+                  type="button"
+                  variant="secondary"
+                  leadingIcon={RiEqualizerLine}
+                  aria-expanded={showOptions}
+                  onClick={() => setShowOptions((v) => !v)}
+                >
+                  {showOptions ? "Hide options" : "Edit options"}
+                </BuiButton>
+              ) : null}
+              {canWriteScan ? (
+                <BuiButton
+                  type="button"
+                  variant="primary"
+                  leadingIcon={RiPlayFill}
+                  disabled={busy || ghNeedsReauth}
+                  onClick={() => onAskScan()}
+                >
+                  {busy ? "Starting…" : "Scan now"}
+                </BuiButton>
+              ) : (
+                <Chip variant="caption" color="neutral">
+                  Read-only access
+                </Chip>
+              )}
             </div>
           }
           onOpenMobileNav={outlet?.onOpenMobileNav}
@@ -942,58 +1111,98 @@ export function UserProjectDetailPage() {
                 </div>
               </div>
 
-              {/* 5. Auto-scan on push row */}
+              {/* 5. Auto-scan on push row + multi-branch monitoring */}
               {project.github_repo_full_name ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                  <div className="flex flex-col gap-0.5">
-                    <span className="text-body-2-semibold text-text-primary">Auto-scan on push</span>
-                    <span className="text-caption-1-regular text-text-tertiary">
-                      Automatically trigger webhook scans when commits land on the watched branch.
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={autoScan}
-                      disabled={ghNeedsReauth}
-                      onClick={() => setAutoScan((v) => !v)}
-                      className={cx(
-                        "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-body-2-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                        autoScan
-                          ? "border-accent-500 bg-accent-50/45 text-text-primary dark:bg-accent-950/25"
-                          : "border-border-button-default bg-background-secondary-default/50 text-text-secondary hover:border-border-button-hover",
-                      )}
-                    >
-                      <span
+                <div className="flex flex-col gap-3 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-body-2-semibold text-text-primary">Auto-scan on push</span>
+                      <span className="text-caption-1-regular text-text-tertiary">
+                        Automatically trigger webhook scans when commits land on any watched branch.
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoScan}
+                        disabled={ghNeedsReauth}
+                        onClick={() => setAutoScan((v) => !v)}
                         className={cx(
-                          "flex size-4 items-center justify-center rounded border",
+                          "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-body-2-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                           autoScan
-                            ? "border-accent-500 bg-accent-500 text-white"
-                            : "border-border-button-default bg-background-primary-default text-transparent",
+                            ? "border-accent-500 bg-accent-50/45 text-text-primary dark:bg-accent-950/25"
+                            : "border-border-button-default bg-background-secondary-default/50 text-text-secondary hover:border-border-button-hover",
                         )}
                       >
-                        <RiCheckLine className="size-3" aria-hidden />
-                      </span>
-                      <span>{autoScan ? "Enabled" : "Off"}</span>
-                    </button>
-                    <select
-                      aria-label="Watched branch"
-                      value={autoBranch || defaultBranch}
-                      disabled={!autoScan || ghNeedsReauth || refsLoading}
-                      onChange={(e) => setAutoBranch(e.target.value)}
-                      className="h-8 min-w-[160px] rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none disabled:opacity-50 focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
-                    >
-                      <option value={defaultBranch}>{defaultBranch} (default)</option>
-                      {branchOptions
-                        .filter((r) => r.name !== defaultBranch)
-                        .map((r) => (
-                          <option key={`auto:${r.name}`} value={r.name}>
-                            {r.name}
-                          </option>
-                        ))}
-                    </select>
+                        <span
+                          className={cx(
+                            "flex size-4 items-center justify-center rounded border",
+                            autoScan
+                              ? "border-accent-500 bg-accent-500 text-white"
+                              : "border-border-button-default bg-background-primary-default text-transparent",
+                          )}
+                        >
+                          <RiCheckLine className="size-3" aria-hidden />
+                        </span>
+                        <span>{autoScan ? "Enabled" : "Off"}</span>
+                      </button>
+                      <select
+                        aria-label="Primary watched branch"
+                        value={autoBranch || defaultBranch}
+                        disabled={!autoScan || ghNeedsReauth || refsLoading}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAutoBranch(val);
+                          if (val && !monitoredBranches.includes(val)) {
+                            setMonitoredBranches((prev) => Array.from(new Set([val, ...prev])));
+                          }
+                        }}
+                        className="h-8 min-w-[160px] rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none disabled:opacity-50 focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
+                      >
+                        <option value={defaultBranch}>{defaultBranch} (default)</option>
+                        {branchOptions
+                          .filter((r) => r.name !== defaultBranch)
+                          .map((r) => (
+                            <option key={`auto:${r.name}`} value={r.name}>
+                              {r.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
                   </div>
+                  {autoScan ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-caption-1-medium text-text-tertiary">Watched branches:</span>
+                      {availableBranchNames.map((bName) => {
+                        const checked = monitoredBranches.includes(bName);
+                        return (
+                          <button
+                            key={`watch:${bName}`}
+                            type="button"
+                            onClick={() =>
+                              setMonitoredBranches((prev) =>
+                                prev.includes(bName)
+                                  ? prev.length > 1
+                                    ? prev.filter((x) => x !== bName)
+                                    : prev
+                                  : [...prev, bName],
+                              )
+                            }
+                            className={cx(
+                              "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[11px] transition-colors",
+                              checked
+                                ? "border-accent-500 bg-accent-500 text-white"
+                                : "border-border-button-default bg-background-secondary-default/50 text-text-secondary hover:border-border-button-hover",
+                            )}
+                          >
+                            {checked ? <RiCheckLine className="size-3" aria-hidden /> : null}
+                            <span>{bName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -1409,7 +1618,11 @@ export function UserProjectDetailPage() {
                                 <span className="block max-w-[440px] truncate text-body-medium text-text-primary">
                                   {headline}
                                 </span>
-                                <span className="flex items-center gap-1.5 text-caption-1-regular text-text-tertiary">
+                                <span className="flex flex-wrap items-center gap-1.5 text-caption-1-regular text-text-tertiary">
+                                  <span className="inline-flex items-center gap-1 rounded bg-background-tertiary-default px-1.5 py-px font-mono text-[11px] text-text-secondary">
+                                    <RiGitBranchLine className="size-3" aria-hidden />
+                                    {scan.ref || defaultBranch}
+                                  </span>
                                   {sha ? <code className="font-mono text-accent-600 dark:text-accent-400">{sha}</code> : <span>—</span>}
                                   {when && <span>· {when}</span>}
                                   {scanning && <span className="font-medium text-accent-500">· {percent}%</span>}
@@ -1443,7 +1656,7 @@ export function UserProjectDetailPage() {
                             {formatScanDuration(scan)}
                           </td>
                           <td className="text-right">
-                            {scanning ? (
+                            {scanning && canWriteScan ? (
                               <BuiButton
                                 type="button"
                                 variant="danger"
@@ -1486,74 +1699,355 @@ export function UserProjectDetailPage() {
                   <div>
                     <h3 className="m-0 text-body-semibold text-text-primary">Project Members (RBAC)</h3>
                     <p className="m-0 text-caption-1-regular text-text-tertiary">
-                      Assign Security Leads, Developers, or Read-Only Auditors.
+                      Search by @username, name, or email, send an invite notification, and track live status.
                     </p>
                   </div>
                   <Counter>{members.length}</Counter>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="email"
-                    placeholder="teammate@example.com"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    className="h-9 min-w-[160px] flex-1 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-regular text-text-primary outline-none focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
-                  />
-                  <select
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole(e.target.value as "security_lead" | "developer" | "auditor")}
-                    className="h-9 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
-                  >
-                    <option value="security_lead">Security Lead</option>
-                    <option value="developer">Developer</option>
-                    <option value="auditor">Auditor (Read-Only)</option>
-                  </select>
-                  <BuiButton
-                    type="button"
-                    variant="primary"
-                    size="medium"
-                    leadingIcon={RiAddLine}
-                    onClick={async () => {
-                      if (!inviteEmail.trim() || !projectId) return;
-                      const res = await api<{ member: ProjectMember }>(`/workspace/projects/${projectId}/members`, {
-                        method: "POST",
-                        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
-                      });
-                      setMembers((prev) => [...prev.filter((m) => m.user_id !== res.member.user_id), res.member]);
-                      setInviteEmail("");
-                    }}
-                  >
-                    Add
-                  </BuiButton>
-                </div>
+                {inviteError ? (
+                  <p className="notice error !m-0" role="alert">
+                    {inviteError}
+                  </p>
+                ) : null}
+
+                {inviteNotice ? (
+                  <p className="notice success !m-0" role="status">
+                    {inviteNotice}
+                  </p>
+                ) : null}
+
+                {canManageTeam ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <div className="relative min-w-[200px] flex-1">
+                        {selectedInvitee ? (
+                          <div className="flex h-9 items-center justify-between gap-2 rounded-lg border border-accent-500 bg-accent-50/35 px-2.5 dark:bg-accent-950/25">
+                            <span className="flex min-w-0 items-center gap-2">
+                              <img
+                                src={avatarUrl(selectedInvitee.avatar)}
+                                alt=""
+                                className="size-5 shrink-0 rounded-full object-cover"
+                              />
+                              <span className="truncate text-body-2-semibold text-text-primary">
+                                {selectedInvitee.display_name}
+                              </span>
+                              {selectedInvitee.username ? (
+                                <span className="truncate font-mono text-caption-1-regular text-text-secondary">
+                                  @{selectedInvitee.username}
+                                </span>
+                              ) : null}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Clear selected user"
+                              onClick={() => {
+                                setSelectedInvitee(null);
+                                setInviteEmail("");
+                              }}
+                              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-text-secondary hover:text-text-primary"
+                            >
+                              <RiCloseLine className="size-3.5" aria-hidden />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex h-9 items-center gap-2 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 focus-within:border-accent-500 focus-within:ring-2 focus-within:ring-border-focus-ring">
+                            <RiSearchLine className="size-3.5 shrink-0 text-text-tertiary" aria-hidden />
+                            <input
+                              type="text"
+                              placeholder="Search @username, name, or email…"
+                              value={inviteEmail}
+                              onChange={(e) => {
+                                setInviteEmail(e.target.value);
+                                setInviteError(null);
+                                setInviteNotice(null);
+                              }}
+                              className="h-full min-w-0 flex-1 border-0 bg-transparent text-body-2-regular text-text-primary outline-none"
+                            />
+                          </div>
+                        )}
+
+                        {!selectedInvitee && (searchingUsers || userMatches.length > 0) && inviteEmail.trim() ? (
+                          <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 overflow-hidden rounded-xl border border-border-button-default bg-background-primary-default shadow-dropdown">
+                            {searchingUsers ? (
+                              <p className="m-0 px-3 py-2 text-caption-1-regular text-text-tertiary">
+                                Finding matching accounts…
+                              </p>
+                            ) : (
+                              <ul className="m-0 max-h-56 list-none divide-y divide-separator-border overflow-y-auto p-0">
+                                {userMatches.map((match) => {
+                                  const already = Boolean(match.existing_role);
+                                  return (
+                                    <li key={match.id}>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedInvitee(match);
+                                          setInviteEmail(match.username ? `@${match.username}` : match.display_name);
+                                          setUserMatches([]);
+                                        }}
+                                        className="flex w-full cursor-pointer items-center justify-between gap-2.5 border-0 bg-transparent px-3 py-2 text-left hover:bg-background-secondary-default"
+                                      >
+                                        <span className="flex min-w-0 items-center gap-2.5">
+                                          <img
+                                            src={avatarUrl(match.avatar)}
+                                            alt=""
+                                            className="size-7 shrink-0 rounded-full object-cover"
+                                          />
+                                          <span className="flex min-w-0 flex-col">
+                                            <span className="truncate text-body-2-semibold text-text-primary">
+                                              {match.display_name}{" "}
+                                              {match.username ? (
+                                                <span className="font-mono font-normal text-text-secondary">
+                                                  @{match.username}
+                                                </span>
+                                              ) : null}
+                                            </span>
+                                            <span className="truncate text-[11px] text-text-tertiary">
+                                              {match.email_hint}
+                                            </span>
+                                          </span>
+                                        </span>
+                                        {already ? (
+                                          <Chip variant="caption" color="neutral" className="capitalize">
+                                            {match.existing_invite_status || "member"} · {match.existing_role}
+                                          </Chip>
+                                        ) : (
+                                          <Chip variant="caption" color="blue">
+                                            Select
+                                          </Chip>
+                                        )}
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <select
+                        aria-label="Member role"
+                        value={inviteRole}
+                        onChange={(e) => setInviteRole(e.target.value as "security_lead" | "developer" | "auditor")}
+                        className="h-9 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring"
+                      >
+                        {isOwner ? <option value="security_lead">Security Lead</option> : null}
+                        <option value="developer">Developer</option>
+                        <option value="auditor">Auditor (Read-Only)</option>
+                      </select>
+
+                      <BuiButton
+                        type="button"
+                        variant="primary"
+                        size="medium"
+                        leadingIcon={RiAddLine}
+                        disabled={inviteBusy || (!selectedInvitee && !inviteEmail.trim())}
+                        onClick={async () => {
+                          if (!projectId) return;
+                          setInviteBusy(true);
+                          setInviteError(null);
+                          setInviteNotice(null);
+                          try {
+                            const raw = inviteEmail.trim();
+                            const body: Record<string, unknown> = {
+                              role: inviteRole,
+                              require_acceptance: true,
+                            };
+                            if (selectedInvitee) {
+                              body.user_id = selectedInvitee.id;
+                            } else if (raw.startsWith("@")) {
+                              body.username = raw.slice(1);
+                            } else if (raw.includes("@")) {
+                              body.email = raw;
+                            } else {
+                              body.username = raw;
+                            }
+                            const res = await api<{ member: ProjectMember }>(
+                              `/workspace/projects/${projectId}/members`,
+                              {
+                                method: "POST",
+                                body: JSON.stringify(body),
+                              },
+                            );
+                            setMembers((prev) => [
+                              ...prev.filter((m) => m.user_id !== res.member.user_id),
+                              res.member,
+                            ]);
+                            setInviteEmail("");
+                            setSelectedInvitee(null);
+                            setUserMatches([]);
+                            const who = res.member.username
+                              ? `@${res.member.username}`
+                              : res.member.display_name || res.member.email;
+                            setInviteNotice(
+                              res.member.invite_status === "pending"
+                                ? `Invitation sent to ${who}. They were notified to confirm or deny.`
+                                : `${who} updated on project.`,
+                            );
+                          } catch (err) {
+                            setInviteError((err as Error).message || "Could not add or invite member.");
+                          } finally {
+                            setInviteBusy(false);
+                          }
+                        }}
+                      >
+                        {inviteBusy ? "Inviting…" : "Send invite"}
+                      </BuiButton>
+                    </div>
+                  </div>
+                ) : null}
 
                 <ul className="m-0 list-none divide-y divide-separator-border border-t border-separator-border p-0">
-                  {members.map((m) => (
-                    <li key={m.id} className="flex items-center justify-between gap-2 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-body-2-semibold text-text-primary">
-                          {m.display_name || m.username || m.email}
-                        </span>
-                        <Chip variant="caption" color={m.role === "owner" ? "blue" : "neutral"}>
-                          {m.role}
-                        </Chip>
-                      </div>
-                      {m.role !== "owner" ? (
-                        <BuiButton
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          onClick={async () => {
-                            await api(`/workspace/projects/${projectId}/members/${m.user_id}`, { method: "DELETE" });
-                            setMembers((prev) => prev.filter((x) => x.user_id !== m.user_id));
-                          }}
-                        >
-                          Remove
-                        </BuiButton>
-                      ) : null}
-                    </li>
-                  ))}
+                  {members.map((m) => {
+                    const invStatus = (m.invite_status || "accepted").toLowerCase();
+                    const rowBusy = memberActionBusyId === m.user_id;
+                    const canEditRow =
+                      m.role !== "owner" &&
+                      canManageTeam &&
+                      (isOwner || m.role !== "security_lead");
+                    return (
+                      <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <img
+                            src={avatarUrl(m.avatar)}
+                            alt=""
+                            className="size-7 shrink-0 rounded-full object-cover"
+                          />
+                          <div className="flex min-w-0 flex-col">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-body-2-semibold text-text-primary">
+                                {m.display_name || m.username || m.email}
+                              </span>
+                              {m.username ? (
+                                <span className="font-mono text-[11px] text-text-tertiary">
+                                  @{m.username}
+                                </span>
+                              ) : null}
+                              <Chip variant="caption" color={m.role === "owner" ? "blue" : m.role === "security_lead" ? "purple" : "neutral"}>
+                                {m.role.replace(/_/g, " ")}
+                              </Chip>
+                              {m.role !== "owner" ? (
+                                <StatusDot
+                                  tone={
+                                    invStatus === "accepted"
+                                      ? "green"
+                                      : invStatus === "declined"
+                                        ? "rose"
+                                        : "yellow"
+                                  }
+                                  label={
+                                    invStatus === "accepted"
+                                      ? "Active"
+                                      : invStatus === "declined"
+                                        ? "Declined"
+                                        : "Pending"
+                                  }
+                                />
+                              ) : null}
+                            </div>
+                            <span className="truncate text-[11px] text-text-tertiary">{m.email}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {canEditRow ? (
+                            <select
+                              aria-label={`Role for ${m.display_name || m.email}`}
+                              value={m.role}
+                              disabled={rowBusy}
+                              onChange={async (e) => {
+                                if (!projectId) return;
+                                const nextRole = e.target.value;
+                                setMemberActionBusyId(m.user_id);
+                                setInviteError(null);
+                                try {
+                                  const res = await api<{ member: ProjectMember }>(
+                                    `/workspace/projects/${projectId}/members/${m.user_id}`,
+                                    {
+                                      method: "PATCH",
+                                      body: JSON.stringify({ role: nextRole }),
+                                    },
+                                  );
+                                  setMembers((prev) =>
+                                    prev.map((x) => (x.user_id === m.user_id ? res.member : x)),
+                                  );
+                                } catch (err) {
+                                  setInviteError((err as Error).message || "Could not update role.");
+                                } finally {
+                                  setMemberActionBusyId(null);
+                                }
+                              }}
+                              className="h-7 rounded-md border border-border-button-default bg-background-primary-default px-2 text-caption-1-medium text-text-primary outline-none"
+                            >
+                              {isOwner ? <option value="security_lead">Security Lead</option> : null}
+                              <option value="developer">Developer</option>
+                              <option value="auditor">Auditor</option>
+                            </select>
+                          ) : null}
+
+                          {canManageTeam && invStatus === "declined" ? (
+                            <BuiButton
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              disabled={rowBusy}
+                              onClick={async () => {
+                                if (!projectId) return;
+                                setMemberActionBusyId(m.user_id);
+                                setInviteError(null);
+                                try {
+                                  const res = await api<{ member: ProjectMember }>(
+                                    `/workspace/projects/${projectId}/members/${m.user_id}`,
+                                    {
+                                      method: "PATCH",
+                                      body: JSON.stringify({ role: m.role, resend_invite: true }),
+                                    },
+                                  );
+                                  setMembers((prev) =>
+                                    prev.map((x) => (x.user_id === m.user_id ? res.member : x)),
+                                  );
+                                } catch (err) {
+                                  setInviteError((err as Error).message || "Could not resend invite.");
+                                } finally {
+                                  setMemberActionBusyId(null);
+                                }
+                              }}
+                            >
+                              Re-invite
+                            </BuiButton>
+                          ) : null}
+
+                          {isOwner && m.role !== "owner" ? (
+                            <BuiButton
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={rowBusy}
+                              onClick={async () => {
+                                if (!projectId) return;
+                                setMemberActionBusyId(m.user_id);
+                                setInviteError(null);
+                                try {
+                                  await api(`/workspace/projects/${projectId}/members/${m.user_id}`, {
+                                    method: "DELETE",
+                                  });
+                                  setMembers((prev) => prev.filter((x) => x.user_id !== m.user_id));
+                                } catch (err) {
+                                  setInviteError((err as Error).message || "Could not remove member.");
+                                } finally {
+                                  setMemberActionBusyId(null);
+                                }
+                              }}
+                            >
+                              Remove
+                            </BuiButton>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
 
@@ -1572,6 +2066,12 @@ export function UserProjectDetailPage() {
                     </Chip>
                   )}
                 </div>
+
+                {suppressionError ? (
+                  <p className="notice error !m-0" role="alert">
+                    {suppressionError}
+                  </p>
+                ) : null}
 
                 {suppressions.length === 0 ? (
                   <p className="m-0 py-6 text-center text-body-2-regular text-text-tertiary">
@@ -1598,21 +2098,26 @@ export function UserProjectDetailPage() {
                               {s.justification || s.reason || "No justification provided"}
                             </p>
                           </div>
-                          {s.status === "pending_approval" ? (
+                          {s.status === "pending_approval" && canApproveSuppressions ? (
                             <div className="flex items-center gap-1.5">
                               <BuiButton
                                 type="button"
                                 variant="primary"
                                 size="xs"
                                 onClick={async () => {
-                                  const res = await api<{ suppression: FindingSuppressionItem }>(
-                                    `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
-                                    {
-                                      method: "POST",
-                                      body: JSON.stringify({ decision: "approved", expires_in_days: 90 }),
-                                    },
-                                  );
-                                  setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
+                                  setSuppressionError(null);
+                                  try {
+                                    const res = await api<{ suppression: FindingSuppressionItem }>(
+                                      `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
+                                      {
+                                        method: "POST",
+                                        body: JSON.stringify({ decision: "approved", expires_in_days: 90 }),
+                                      },
+                                    );
+                                    setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
+                                  } catch (err) {
+                                    setSuppressionError((err as Error).message || "Could not approve suppression.");
+                                  }
                                 }}
                               >
                                 Approve (90d)
@@ -1622,14 +2127,19 @@ export function UserProjectDetailPage() {
                                 variant="ghost"
                                 size="xs"
                                 onClick={async () => {
-                                  const res = await api<{ suppression: FindingSuppressionItem }>(
-                                    `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
-                                    {
-                                      method: "POST",
-                                      body: JSON.stringify({ decision: "rejected" }),
-                                    },
-                                  );
-                                  setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
+                                  setSuppressionError(null);
+                                  try {
+                                    const res = await api<{ suppression: FindingSuppressionItem }>(
+                                      `/workspace/projects/${projectId}/suppressions/${s.id}/review`,
+                                      {
+                                        method: "POST",
+                                        body: JSON.stringify({ decision: "rejected" }),
+                                      },
+                                    );
+                                    setSuppressions((prev) => prev.map((x) => (x.id === s.id ? res.suppression : x)));
+                                  } catch (err) {
+                                    setSuppressionError((err as Error).message || "Could not reject suppression.");
+                                  }
                                 }}
                               >
                                 Reject
@@ -1748,17 +2258,104 @@ export function UserProjectDetailPage() {
                       <RiCloseLine className="size-4" aria-hidden />
                     </button>
                   </div>
-                  <p className="modal-copy">
-                    Run {formatMode(scanMode)} ({scanScope === "changed" ? "changed files" : "full tree"} · {activeEnginesList.length} modules) on{" "}
-                    <strong>{target.trim() || project.github_repo_full_name || "the project target"}</strong>
-                    {scanRef.trim() ? (
-                      <>
-                        {" "}
-                        at <strong>{scanRef.trim()}</strong>
-                      </>
-                    ) : null}
-                    .
-                  </p>
+                  <div className="flex flex-col gap-3 py-1">
+                    <p className="modal-copy !m-0">
+                      Run {formatMode(scanMode)} ({scanScope === "changed" ? "changed files" : "full tree"} · {activeEnginesList.length} modules) on{" "}
+                      <strong>{target.trim() || project.github_repo_full_name || "the project target"}</strong>.
+                    </p>
+
+                    <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default/40 p-3">
+                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-background-secondary-default p-1">
+                        {[
+                          { id: "single" as const, label: "Single branch" },
+                          { id: "multi" as const, label: "Multiple branches" },
+                        ].map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => setScanBranchStrategy(mode.id)}
+                            className={cx(
+                              "h-7 cursor-pointer rounded-md border text-caption-1-semibold transition-colors",
+                              scanBranchStrategy === mode.id
+                                ? "border-separator-border bg-background-primary-default text-text-primary shadow-xs"
+                                : "border-transparent bg-transparent text-text-secondary",
+                            )}
+                          >
+                            {mode.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {scanBranchStrategy === "single" ? (
+                        <select
+                          aria-label="Branch to scan"
+                          value={scanRef || defaultBranch}
+                          onChange={(e) => setScanRef(e.target.value)}
+                          className={INPUT_CLS}
+                        >
+                          {availableBranchNames.map((bName) => (
+                            <option key={`single:${bName}`} value={bName}>
+                              {bName}{bName === defaultBranch ? " (default)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            {Array.from(new Set([...availableBranchNames, ...multiBranchSelection])).map((bName) => {
+                              const picked = multiBranchSelection.includes(bName);
+                              return (
+                                <button
+                                  key={`pick:${bName}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setMultiBranchSelection((prev) =>
+                                      prev.includes(bName)
+                                        ? prev.filter((x) => x !== bName)
+                                        : [...prev, bName],
+                                    )
+                                  }
+                                  className={cx(
+                                    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[11px] transition-colors",
+                                    picked
+                                      ? "border-accent-500 bg-accent-500 text-white"
+                                      : "border-border-button-default bg-background-primary-default text-text-secondary",
+                                  )}
+                                >
+                                  {picked ? <RiCheckLine className="size-3" aria-hidden /> : null}
+                                  <span>{bName}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={customMultiBranch}
+                              onChange={(e) => setCustomMultiBranch(e.target.value)}
+                              placeholder="Add branch name (e.g. staging)"
+                              className="h-8 flex-1 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 font-mono text-caption-1-regular text-text-primary outline-none"
+                            />
+                            <BuiButton
+                              type="button"
+                              variant="secondary"
+                              size="small"
+                              onClick={() => {
+                                const cleaned = customMultiBranch.trim();
+                                if (!cleaned) return;
+                                setMultiBranchSelection((prev) =>
+                                  prev.includes(cleaned) ? prev : [...prev, cleaned],
+                                );
+                                setCustomMultiBranch("");
+                              }}
+                            >
+                              Add branch
+                            </BuiButton>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                   <div className="modal-actions">
                     <BuiButton
                       type="button"
@@ -1772,9 +2369,16 @@ export function UserProjectDetailPage() {
                       type="button"
                       variant="primary"
                       onClick={() => void startScan()}
-                      disabled={busy}
+                      disabled={
+                        busy ||
+                        (scanBranchStrategy === "multi" && multiBranchSelection.length === 0)
+                      }
                     >
-                      {busy ? "Starting…" : "Confirm scan"}
+                      {busy
+                        ? "Starting…"
+                        : scanBranchStrategy === "multi"
+                          ? `Scan ${multiBranchSelection.length} branch${multiBranchSelection.length === 1 ? "" : "es"}`
+                          : "Confirm scan"}
                     </BuiButton>
                   </div>
                 </div>

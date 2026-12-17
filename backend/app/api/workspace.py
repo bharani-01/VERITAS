@@ -24,13 +24,17 @@ from app.schemas.workspace import (
     FindingStatusPatch,
     FindingStatusUpdate,
     FindingSuppressCreate,
+    NotificationPrefsUpdate,
     ProjectCreate,
     ProjectMemberIn,
+    ProjectMemberRespondIn,
+    ProjectMemberUpdate,
     ProjectUpdate,
     ScanCreate,
     SuppressionReviewIn,
 )
 from app.services import github as github_svc
+from app.services import notifications as notif_svc
 from app.services import projects as project_svc
 from app.services.audit import audit
 from app.services.compliance import evaluate_scan_compliance, render_compliance_certificate_html
@@ -96,7 +100,44 @@ def dashboard(user: User = Depends(get_current_user), db: Session = Depends(db_s
 
 @router.get("/projects")
 def list_projects(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
-    return {"items": [project_svc.public_project(p) for p in project_svc.list_projects(db, user)]}
+    rows = project_svc.list_projects_with_roles(db, user)
+    return {
+        "items": [
+            project_svc.public_project(p, my_role=role, my_invite_status=inv_status)
+            for p, role, inv_status in rows
+        ]
+    }
+
+
+@router.get("/project-invites")
+def list_my_project_invites(user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+    items = project_svc.list_pending_invites_for_user(db, user)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/projects/{project_id}/invite")
+def get_my_project_invite(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    invite = project_svc.get_project_invite_detail(db, user, project_id)
+    return {"invite": invite}
+
+
+@router.get("/users/search")
+def search_users_for_team(
+    q: str = Query(default="", min_length=1, max_length=120),
+    project_id: str | None = Query(default=None),
+    limit: int = Query(default=8, ge=1, le=20),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.check(f"user_search:{user.id}", 60, 60)
+    items = project_svc.search_workspace_users(db, user, query=q, project_id=project_id, limit=limit)
+    return {"items": items, "total": len(items)}
 
 
 @router.post("/projects", status_code=201)
@@ -116,6 +157,7 @@ def create_project(
             security_level=body.security_level,
             auto_scan_on_push=body.auto_scan_on_push,
             auto_scan_branch=body.auto_scan_branch,
+            monitored_branches=body.monitored_branches,
         )
     except HTTPException as exc:
         if body.github_repo_id is not None and "owned by your connected GitHub" in str(exc.detail):
@@ -135,13 +177,13 @@ def create_project(
     if project.github_repo_id is not None:
         audit(db, request, "github_repo_attached", actor=user, target=user, after=after, status_code=201)
     db.commit()
-    return {"project": project_svc.public_project(project)}
+    return {"project": project_svc.public_project(project, my_role="owner", my_invite_status="accepted")}
 
 
 @router.get("/projects/{project_id}")
 def get_project(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
-    project = project_svc.get_owned_project(db, user, project_id)
-    return {"project": project_svc.public_project(project)}
+    project, role = project_svc.get_project_with_role(db, user, project_id)
+    return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted")}
 
 
 @router.patch("/projects/{project_id}")
@@ -170,6 +212,7 @@ def patch_project(
             notify_in_app_default=body.notify_in_app_default,
             auto_scan_on_push=body.auto_scan_on_push,
             auto_scan_branch=body.auto_scan_branch,
+            monitored_branches=body.monitored_branches,
             scan_options=body.scan_options,
             sla_critical_days=body.sla_critical_days,
             sla_high_days=body.sla_high_days,
@@ -196,7 +239,8 @@ def patch_project(
     if body.github_repo_id is not None and project.github_repo_id is not None:
         audit(db, request, "github_repo_attached", actor=user, target=user, before=before, after=after, status_code=200)
     db.commit()
-    return {"project": project_svc.public_project(project)}
+    role = project_svc.get_project_role(db, user, project) or "owner"
+    return {"project": project_svc.public_project(project, my_role=role, my_invite_status="accepted")}
 
 
 @router.delete("/projects/{project_id}", status_code=204)
@@ -215,9 +259,14 @@ def remove_project(
 
 
 @router.get("/projects/{project_id}/scans")
-def list_project_scans(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+def list_project_scans(
+    project_id: str,
+    branch: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
     project_svc.get_owned_project(db, user, project_id)
-    rows = project_svc.list_scans(db, user, project_id=project_id)
+    rows = project_svc.list_scans(db, user, project_id=project_id, branch=branch)
     return {"items": [project_svc.public_scan(scan, name) for scan, name in rows]}
 
 
@@ -229,6 +278,45 @@ def create_project_scan(
     user: User = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
+    project = project_svc.get_owned_project(db, user, project_id)
+    if body.refs and len(body.refs) > 0:
+        scans = project_svc.create_multi_branch_scans(
+            db,
+            user,
+            project_id,
+            refs=body.refs,
+            target=body.target,
+            security_level=body.security_level,
+            scan_mode=body.scan_mode,
+            scan_scope=body.scan_scope,
+            notify_email=body.notify_email,
+            notify_in_app=body.notify_in_app,
+            engines=body.engines,
+            path_excludes=body.path_excludes,
+            fail_severity=body.fail_severity,
+        )
+        for s in scans:
+            audit(
+                db,
+                request,
+                "scan_started",
+                actor=user,
+                target=user,
+                after={
+                    "scan_id": s.id,
+                    "project_id": project.id,
+                    "project_name": project.name,
+                    "target": s.target,
+                    "ref": s.ref,
+                    "source": s.source,
+                    "status": s.status,
+                },
+                status_code=201,
+            )
+        db.commit()
+        serialized = [project_svc.public_scan(s, project.name) for s in scans]
+        return {"scan": serialized[0], "scans": serialized}
+
     scan = project_svc.create_scan(
         db,
         user,
@@ -244,7 +332,6 @@ def create_project_scan(
         path_excludes=body.path_excludes,
         fail_severity=body.fail_severity,
     )
-    project = project_svc.get_owned_project(db, user, project_id)
     audit(
         db,
         request,
@@ -256,6 +343,7 @@ def create_project_scan(
             "project_id": project.id,
             "project_name": project.name,
             "target": scan.target,
+            "ref": scan.ref,
             "source": scan.source,
             "status": scan.status,
             "scan_mode": scan.scan_mode,
@@ -493,13 +581,19 @@ def project_git_refs(project_id: str, user: User = Depends(get_current_user), db
     return project_svc.list_project_git_refs(db, user, project_id)
 
 
+@router.get("/projects/{project_id}/branches")
+def project_branches(project_id: str, user: User = Depends(get_current_user), db: Session = Depends(db_session)):
+    return project_svc.list_project_branches(db, user, project_id)
+
+
 @router.get("/scans")
 def list_scans(
+    branch: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
     user: User = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
-    rows = project_svc.list_scans(db, user, limit=limit)
+    rows = project_svc.list_scans(db, user, branch=branch, limit=limit)
     return {"items": [project_svc.public_scan(scan, name) for scan, name in rows]}
 
 
@@ -898,6 +992,42 @@ def add_member(
         username=payload.username,
         user_id=payload.user_id,
         role=payload.role,
+        require_acceptance=payload.require_acceptance,
+    )
+    return {"member": member}
+
+
+@router.patch("/projects/{project_id}/members/{member_user_id}")
+def update_member_role(
+    project_id: str,
+    member_user_id: str,
+    payload: ProjectMemberUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    member = project_svc.update_project_member_role(
+        db,
+        user,
+        project_id,
+        member_user_id,
+        role=payload.role,
+        resend_invite=payload.resend_invite,
+    )
+    return {"member": member}
+
+
+@router.post("/projects/{project_id}/members/respond")
+def respond_to_member_invite(
+    project_id: str,
+    payload: ProjectMemberRespondIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    member = project_svc.respond_to_project_invite(
+        db,
+        user,
+        project_id,
+        decision=payload.decision,
     )
     return {"member": member}
 
@@ -1040,5 +1170,79 @@ def open_finding_fix_pr(
         status_code=200,
     )
     return res
+
+
+# ============================================================================
+# Notification Center & Preferences
+# ============================================================================
+
+
+@router.get("/notifications")
+def list_notifications(
+    category: str | None = Query(default=None),
+    unread_only: bool = Query(default=False),
+    limit: int = Query(default=80, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    return notif_svc.list_user_notifications(
+        db,
+        user,
+        category=category,
+        unread_only=unread_only,
+        limit=limit,
+    )
+
+
+@router.patch("/notifications/{notification_id}/read")
+def read_notification(
+    notification_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    item = notif_svc.mark_notification_read(db, user, notification_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Notification not found.")
+    return {"notification": item}
+
+
+@router.post("/notifications/read-all")
+def read_all_notifications(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    updated = notif_svc.mark_all_notifications_read(db, user)
+    return {"updated": updated}
+
+
+@router.delete("/notifications/{notification_id}")
+def delete_notification(
+    notification_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    ok = notif_svc.archive_notification(db, user, notification_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Notification not found.")
+    return {"archived": True}
+
+
+@router.get("/notification-preferences")
+def get_notification_preferences(user: User = Depends(get_current_user)):
+    return {"preferences": notif_svc.get_user_notification_prefs(user)}
+
+
+@router.put("/notification-preferences")
+def put_notification_preferences(
+    payload: NotificationPrefsUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    prefs = notif_svc.update_user_notification_prefs(
+        db,
+        user,
+        payload.model_dump(exclude_unset=True),
+    )
+    return {"preferences": prefs}
 
 

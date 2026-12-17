@@ -73,11 +73,47 @@ class WorkspaceBroadcaster:
         if scan.created_by_user_id:
             user_ids.add(scan.created_by_user_id)
         for uid in db.scalars(
-            select(ProjectMember.user_id).where(ProjectMember.project_id == project.id)
+            select(ProjectMember.user_id).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.invite_status == "accepted",
+            )
         ).all():
             if uid:
                 user_ids.add(uid)
         return project, user_ids
+
+    def broadcast_to_users(self, user_ids: set[str], payload: dict[str, Any]) -> None:
+        if not self._connections or not user_ids:
+            return
+        self._schedule_send(user_ids, payload)
+
+    def broadcast_project_members_updated(
+        self,
+        db: Session,
+        project_id: str,
+        *,
+        extra_user_ids: set[str] | None = None,
+    ) -> None:
+        if not self._connections:
+            return
+        try:
+            project = db.get(Project, project_id)
+            if not project:
+                return
+            user_ids: set[str] = {project.owner_user_id}
+            for uid in db.scalars(
+                select(ProjectMember.user_id).where(ProjectMember.project_id == project.id)
+            ).all():
+                if uid:
+                    user_ids.add(uid)
+            if extra_user_ids:
+                user_ids.update(extra_user_ids)
+            self._schedule_send(
+                user_ids,
+                {"type": "project_members_updated", "project_id": project.id},
+            )
+        except Exception as exc:
+            logger.debug("Workspace member broadcast skipped: %s", exc)
 
     def broadcast_scan(self, db: Session, scan: Scan) -> None:
         if not self._connections:

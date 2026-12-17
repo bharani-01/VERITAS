@@ -6,7 +6,7 @@ import secrets
 from datetime import timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import case, desc, func, select
+from sqlalchemy import case, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import (
@@ -18,8 +18,9 @@ from app.core.config import (
 )
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.rate_limit import rate_limiter
-from app.core.time import ensure_utc, utcnow
+from app.core.time import ensure_utc, to_iso_utc, utcnow
 from app.models import (
+    AppNotification,
     Finding,
     FindingSuppression,
     Project,
@@ -29,12 +30,14 @@ from app.models import (
     User,
 )
 from app.services import github as github_svc
+from app.services import notifications as notif_svc
 from app.services.audit import record_audit_event
 from app.services.compliance import compute_finding_sla
 from app.services.engines import ALL_ENGINES, DEFAULT_ENGINES
 from app.services.engines.normalize import finding_fingerprint, public_repo_path
 from app.services.engines.trivy_sbom import analyze_cyclonedx_sbom
 from app.services.scan_runner import enqueue_scan, estimate_eta_seconds, run_scan_job
+from app.services.ws_hub import workspace_broadcaster
 
 FINDING_STATUSES = {"open", "triage", "fixed", "false_positive"}
 VALID_FINDING_STATUS = FINDING_STATUSES
@@ -62,9 +65,51 @@ def _normalize_severity_counts(raw: dict | None) -> dict[str, int]:
     return out
 
 
+def _accessible_project_filter(db: Session, user: User):
+    accepted_ids = list(
+        db.scalars(
+            select(ProjectMember.project_id).where(
+                ProjectMember.user_id == user.id,
+                ProjectMember.invite_status == "accepted",
+            )
+        ).all()
+    )
+    if accepted_ids:
+        return (Project.owner_user_id == user.id) | (Project.id.in_(accepted_ids))
+    return Project.owner_user_id == user.id
+
+
+def _normalize_branches(raw: list[str] | None, *, fallback: str | None = None) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw or []:
+        cleaned = str(item or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned[:128])
+    if not out and fallback and fallback.strip():
+        out.append(fallback.strip()[:128])
+    return out[:25]
+
+
+def project_monitored_branches(project: Project) -> list[str]:
+    raw = getattr(project, "monitored_branches_json", None)
+    if raw:
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, list):
+                branches = _normalize_branches(loaded)
+                if branches:
+                    return branches
+        except Exception as exc:
+            logger.debug("Failed parsing monitored branches JSON: %s", exc)
+    fallback = getattr(project, "auto_scan_branch", None) or project.github_default_branch
+    return _normalize_branches([fallback] if fallback else None)
+
+
 def _dashboard_charts(db: Session, user: User) -> dict:
     """Compare previous scan runs + open-finding distributions for the user dashboard."""
-    owned = Project.owner_user_id == user.id
+    owned = _accessible_project_filter(db, user)
 
     # Look back over recent finished scans; prefer ones that still have finding rows.
     # (Newest commits can be clean redeploys while open findings live on older scans.)
@@ -223,9 +268,15 @@ def _dashboard_charts(db: Session, user: User) -> dict:
     }
 
 
-def public_project(project: Project) -> dict:
+def public_project(
+    project: Project,
+    *,
+    my_role: str | None = None,
+    my_invite_status: str | None = None,
+) -> dict:
     opts = project_scan_options(project)
-    return {
+    monitored = project_monitored_branches(project)
+    data = {
         "id": project.id,
         "name": project.name,
         "description": project.description or "",
@@ -240,7 +291,9 @@ def public_project(project: Project) -> dict:
         "notify_in_app_default": bool(project.notify_in_app_default),
         "auto_scan_on_push": bool(getattr(project, "auto_scan_on_push", False)),
         "auto_scan_branch": getattr(project, "auto_scan_branch", None)
+        or (monitored[0] if monitored else None)
         or project.github_default_branch,
+        "monitored_branches": monitored,
         "sla_critical_days": getattr(project, "sla_critical_days", 7) or 7,
         "sla_high_days": getattr(project, "sla_high_days", 14) or 14,
         "sla_medium_days": getattr(project, "sla_medium_days", 30) or 30,
@@ -250,6 +303,11 @@ def public_project(project: Project) -> dict:
         "created_at": project.created_at,
         "updated_at": project.updated_at,
     }
+    if my_role is not None:
+        data["my_role"] = my_role
+    if my_invite_status is not None:
+        data["my_invite_status"] = my_invite_status
+    return data
 
 
 
@@ -540,7 +598,7 @@ def public_finding(finding: Finding) -> dict:
 def get_project_role(db: Session, user: User, project: Project) -> str | None:
     """
     Returns 'owner', 'security_lead', 'developer', 'auditor', or None if the user
-    is not a member of project.
+    is not an accepted member of project.
     """
     if project.owner_user_id == user.id:
         return "owner"
@@ -548,6 +606,7 @@ def get_project_role(db: Session, user: User, project: Project) -> str | None:
         select(ProjectMember).where(
             ProjectMember.project_id == project.id,
             ProjectMember.user_id == user.id,
+            ProjectMember.invite_status == "accepted",
         )
     )
     return member.role if member else None
@@ -665,18 +724,36 @@ def expire_stale_suppressions(db: Session, project_id: str) -> int:
 
 
 def list_projects(db: Session, user: User) -> list[Project]:
-    member_proj_ids = list(
-        db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all()
+    stmt = (
+        select(Project)
+        .where(_accessible_project_filter(db, user))
+        .order_by(Project.created_at.desc())
     )
-    if member_proj_ids:
-        stmt = (
-            select(Project)
-            .where((Project.owner_user_id == user.id) | (Project.id.in_(member_proj_ids)))
-            .order_by(Project.created_at.desc())
-        )
-    else:
-        stmt = select(Project).where(Project.owner_user_id == user.id).order_by(Project.created_at.desc())
     return list(db.scalars(stmt))
+
+
+def list_projects_with_roles(db: Session, user: User) -> list[tuple[Project, str, str]]:
+    """Return `(project, role, invite_status)` for owned + accepted shared projects."""
+    projects = list_projects(db, user)
+    if not projects:
+        return []
+    members = {
+        m.project_id: m
+        for m in db.scalars(
+            select(ProjectMember).where(
+                ProjectMember.user_id == user.id,
+                ProjectMember.invite_status == "accepted",
+            )
+        ).all()
+    }
+    out: list[tuple[Project, str, str]] = []
+    for p in projects:
+        if p.owner_user_id == user.id:
+            out.append((p, "owner", "accepted"))
+        else:
+            m = members.get(p.id)
+            out.append((p, m.role if m else "developer", getattr(m, "invite_status", "accepted") if m else "accepted"))
+    return out
 
 
 
@@ -740,6 +817,7 @@ def create_project(
     security_level: str = "strict",
     auto_scan_on_push: bool = False,
     auto_scan_branch: str | None = None,
+    monitored_branches: list[str] | None = None,
 ) -> Project:
     level = security_level if security_level in {"basic", "standard", "strict"} else "strict"
     project = Project(
@@ -756,7 +834,9 @@ def create_project(
         project.github_default_branch = repo.get("default_branch")
         project.github_html_url = repo.get("html_url")
     branch = (auto_scan_branch or "").strip() or project.github_default_branch
-    project.auto_scan_branch = branch
+    branches = _normalize_branches(monitored_branches, fallback=branch)
+    project.auto_scan_branch = branches[0] if branches else branch
+    project.monitored_branches_json = json.dumps(branches) if branches else None
     if project.auto_scan_on_push and not project.github_repo_full_name:
         raise HTTPException(status_code=400, detail="Auto-scan on push requires a linked GitHub repository.")
     if project.auto_scan_on_push:
@@ -783,6 +863,7 @@ def update_project(
     notify_in_app_default: bool | None = None,
     auto_scan_on_push: bool | None = None,
     auto_scan_branch: str | None = None,
+    monitored_branches: list[str] | None = None,
     scan_options: dict | None = None,
     sla_critical_days: int | None = None,
     sla_high_days: int | None = None,
@@ -815,6 +896,16 @@ def update_project(
         project.auto_scan_on_push = bool(auto_scan_on_push)
     if auto_scan_branch is not None:
         project.auto_scan_branch = auto_scan_branch.strip() or None
+    if monitored_branches is not None:
+        norm_branches = _normalize_branches(monitored_branches, fallback=project.auto_scan_branch or project.github_default_branch)
+        project.monitored_branches_json = json.dumps(norm_branches) if norm_branches else None
+        if norm_branches and auto_scan_branch is None:
+            project.auto_scan_branch = norm_branches[0]
+    elif auto_scan_branch is not None:
+        existing_branches = project_monitored_branches(project)
+        clean_b = auto_scan_branch.strip()
+        if clean_b and clean_b not in existing_branches:
+            project.monitored_branches_json = json.dumps(_normalize_branches([clean_b, *existing_branches]))
     if sla_critical_days is not None:
         project.sla_critical_days = max(1, int(sla_critical_days))
     if sla_high_days is not None:
@@ -913,24 +1004,23 @@ def delete_project(db: Session, user: User, project_id: str) -> None:
     db.commit()
 
 
-def list_scans(db: Session, user: User, *, project_id: str | None = None, limit: int = 50) -> list[tuple[Scan, str]]:
-    member_proj_ids = list(
-        db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all()
+def list_scans(
+    db: Session,
+    user: User,
+    *,
+    project_id: str | None = None,
+    branch: str | None = None,
+    limit: int = 50,
+) -> list[tuple[Scan, str]]:
+    query = (
+        select(Scan, Project.name)
+        .join(Project, Scan.project_id == Project.id)
+        .where(_accessible_project_filter(db, user))
     )
-    if member_proj_ids:
-        query = (
-            select(Scan, Project.name)
-            .join(Project, Scan.project_id == Project.id)
-            .where((Project.owner_user_id == user.id) | (Project.id.in_(member_proj_ids)))
-        )
-    else:
-        query = (
-            select(Scan, Project.name)
-            .join(Project, Scan.project_id == Project.id)
-            .where(Project.owner_user_id == user.id)
-        )
     if project_id:
         query = query.where(Scan.project_id == project_id)
+    if branch and branch.strip() and branch.strip().lower() != "all":
+        query = query.where(Scan.ref == branch.strip())
     rows = db.execute(query.order_by(Scan.created_at.desc()).limit(min(max(limit, 1), 100))).all()
     return [(scan, name) for scan, name in rows]
 
@@ -1219,6 +1309,10 @@ def create_scan(
     db.add(scan)
     db.commit()
     db.refresh(scan)
+    try:
+        notif_svc.notify_scan_started(db, scan, project, user)
+    except Exception as exc:
+        logger.debug("Scan started notification skipped: %s", exc)
     if APP_ENV == "test":
         run_scan_job(scan.id)
         db.refresh(scan)
@@ -1227,8 +1321,50 @@ def create_scan(
     return scan
 
 
+def create_multi_branch_scans(
+    db: Session,
+    user: User,
+    project_id: str,
+    *,
+    refs: list[str],
+    target: str | None = None,
+    security_level: str | None = None,
+    scan_mode: str | None = None,
+    scan_scope: str | None = None,
+    notify_email: bool | None = None,
+    notify_in_app: bool | None = None,
+    engines: list[str] | None = None,
+    path_excludes: list[str] | None = None,
+    fail_severity: str | None = None,
+) -> list[Scan]:
+    clean_refs = _normalize_branches(refs)
+    if not clean_refs:
+        raise HTTPException(status_code=400, detail="Select at least one branch to scan.")
+    clean_refs = clean_refs[:8]
+    scans: list[Scan] = []
+    for ref in clean_refs:
+        s = create_scan(
+            db,
+            user,
+            project_id,
+            target=target,
+            security_level=security_level,
+            scan_mode=scan_mode,
+            scan_scope=scan_scope,
+            notify_email=notify_email,
+            notify_in_app=notify_in_app,
+            ref=ref,
+            engines=engines,
+            path_excludes=path_excludes,
+            fail_severity=fail_severity,
+            enforce_quota=True,
+        )
+        scans.append(s)
+    return scans
+
+
 def handle_github_push_event(db: Session, *, payload: dict, project: Project | None = None) -> dict:
-    """Create a scan for push to the project's configured auto-scan branch."""
+    """Create a scan for push to any of the project's watched branches."""
     repo = payload.get("repository") or {}
     repo_id = repo.get("id")
     if repo_id is None:
@@ -1249,14 +1385,17 @@ def handle_github_push_event(db: Session, *, payload: dict, project: Project | N
     if not project:
         return {"ok": True, "skipped": "no_project"}
 
-    watch = (
+    watched = set(project_monitored_branches(project))
+    primary_watch = (
         getattr(project, "auto_scan_branch", None)
         or project.github_default_branch
         or repo.get("default_branch")
         or "main"
     ).strip()
-    if branch != watch:
-        return {"ok": True, "skipped": "not_watched_branch", "branch": branch, "watched": watch}
+    if primary_watch:
+        watched.add(primary_watch)
+    if branch not in watched:
+        return {"ok": True, "skipped": "not_watched_branch", "branch": branch, "watched": sorted(watched)}
 
     head = payload.get("after") or ((payload.get("head_commit") or {}).get("id"))
     if not head or head == "0000000000000000000000000000000000000000":
@@ -1496,15 +1635,84 @@ def list_project_git_refs(db: Session, user: User, project_id: str) -> dict:
     return github_svc.list_repo_refs(db, user, project.github_repo_full_name)
 
 
+def list_project_branches(db: Session, user: User, project_id: str) -> dict:
+    """Return project branches merged from GitHub refs, monitored branches, and scan history."""
+    project = get_owned_project(db, user, project_id)
+    default_branch = project.github_default_branch or project.auto_scan_branch or "main"
+    monitored = set(project_monitored_branches(project))
+
+    remote_branches: list[str] = []
+    if project.github_repo_full_name:
+        try:
+            refs = github_svc.list_repo_refs(db, user, project.github_repo_full_name)
+            remote_branches = [str(item.get("name") or "").strip() for item in refs.get("branches") or []]
+        except Exception as exc:
+            logger.debug("Remote branch lookup skipped for project %s: %s", project.id, str(exc)[:160])
+
+    scans = list(
+        db.scalars(
+            select(Scan)
+            .where(Scan.project_id == project.id)
+            .order_by(Scan.created_at.desc())
+            .limit(200)
+        ).all()
+    )
+    latest_by_branch: dict[str, Scan] = {}
+    scanned_branches: list[str] = []
+    for s in scans:
+        b = (s.ref or default_branch).strip()
+        if b not in latest_by_branch:
+            latest_by_branch[b] = s
+            scanned_branches.append(b)
+
+    ordered_names = _normalize_branches([default_branch, *monitored, *scanned_branches, *remote_branches])
+    items: list[dict] = []
+    for name in ordered_names:
+        latest = latest_by_branch.get(name)
+        findings_count: int | None = None
+        if latest:
+            summary_raw = None
+            if latest.summary_json:
+                try:
+                    summary_raw = json.loads(latest.summary_json)
+                except Exception:
+                    summary_raw = None
+            if isinstance(summary_raw, dict) and summary_raw.get("findings_count") is not None:
+                findings_count = int(summary_raw["findings_count"])
+            elif latest.correlated_findings_count is not None:
+                findings_count = int(latest.correlated_findings_count)
+        items.append(
+            {
+                "name": name,
+                "is_default": name == default_branch,
+                "watched": name in monitored,
+                "latest_scan_id": latest.id if latest else None,
+                "latest_status": latest.status if latest else None,
+                "latest_commit_short": latest.commit_short if latest else None,
+                "findings_count": findings_count,
+                "last_scanned_at": to_iso_utc(latest.finished_at or latest.created_at) if latest else None,
+            }
+        )
+    return {
+        "project_id": project.id,
+        "default_branch": default_branch,
+        "monitored_branches": sorted(monitored),
+        "branches": items,
+        "total_scans": len(scans),
+    }
+
+
 def workspace_dashboard(db: Session, user: User) -> dict:
-    projects = list_projects(db, user)
+    projects_with_roles = list_projects_with_roles(db, user)
+    projects = [p for p, _role, _st in projects_with_roles]
+    access_filter = _accessible_project_filter(db, user)
     week_ago = utcnow() - timedelta(days=7)
     scans_week = (
         db.scalar(
             select(func.count())
             .select_from(Scan)
             .join(Project, Scan.project_id == Project.id)
-            .where(Project.owner_user_id == user.id, Scan.created_at >= week_ago)
+            .where(access_filter, Scan.created_at >= week_ago)
         )
         or 0
     )
@@ -1514,7 +1722,7 @@ def workspace_dashboard(db: Session, user: User) -> dict:
             .select_from(Finding)
             .join(Scan, Finding.scan_id == Scan.id)
             .join(Project, Scan.project_id == Project.id)
-            .where(Project.owner_user_id == user.id, Finding.status == "open")
+            .where(access_filter, Finding.status == "open")
         )
         or 0
     )
@@ -1528,14 +1736,104 @@ def workspace_dashboard(db: Session, user: User) -> dict:
         },
         "github": github,
         "recent_scans": [public_scan(scan, name) for scan, name in recent],
-        "projects": [public_project(p) for p in projects[:6]],
+        "projects": [public_project(p, my_role=r, my_invite_status=st) for p, r, st in projects_with_roles[:6]],
         "charts": _dashboard_charts(db, user),
     }
 
 
 # ============================================================================
-# Phase 6B: Project Member Management & Suppression Review Services
+# Phase 6B / Extended: GitHub-Style Directory Search, Invites, Live Status, RBAC
 # ============================================================================
+
+
+def _mask_email_hint(email: str) -> str:
+    local, _, domain = (email or "").partition("@")
+    if not domain:
+        return "***"
+    prefix = local[:2] if len(local) > 2 else local[:1]
+    return f"{prefix}***@{domain}"
+
+
+def search_workspace_users(
+    db: Session,
+    actor: User,
+    *,
+    query: str,
+    project_id: str | None = None,
+    limit: int = 8,
+) -> list[dict]:
+    clean_q = (query or "").strip().lstrip("@")
+    if not clean_q:
+        return []
+    limit = min(max(limit, 1), 20)
+    pattern = f"%{clean_q}%"
+    candidates = list(
+        db.scalars(
+            select(User)
+            .where(
+                User.status == "active",
+                User.role != "admin",
+                User.id != actor.id,
+                or_(
+                    User.username.ilike(pattern),
+                    User.display_name.ilike(pattern),
+                    User.email.ilike(pattern),
+                ),
+            )
+            .order_by(User.display_name.asc())
+            .limit(limit * 2)
+        ).all()
+    )
+
+    member_map: dict[str, ProjectMember] = {}
+    owner_id: str | None = None
+    if project_id:
+        proj = get_owned_project(db, actor, project_id)
+        owner_id = proj.owner_user_id
+        for m in db.scalars(select(ProjectMember).where(ProjectMember.project_id == proj.id)).all():
+            member_map[m.user_id] = m
+
+    out: list[dict] = []
+    q_low = clean_q.lower()
+    for u in candidates:
+        if owner_id and u.id == owner_id:
+            continue
+        existing = member_map.get(u.id)
+        exact_email = (u.email or "").lower() == q_low
+        out.append(
+            {
+                "id": u.id,
+                "display_name": u.display_name,
+                "username": getattr(u, "username", None),
+                "avatar": getattr(u, "avatar", "slate") or "slate",
+                "email_hint": u.email if exact_email else _mask_email_hint(u.email),
+                "existing_role": existing.role if existing else None,
+                "existing_invite_status": getattr(existing, "invite_status", None) if existing else None,
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _serialize_project_member(project_id: str, member: ProjectMember, user_row: User) -> dict:
+    return {
+        "id": member.id,
+        "project_id": project_id,
+        "user_id": user_row.id,
+        "email": user_row.email,
+        "username": getattr(user_row, "username", None),
+        "display_name": getattr(user_row, "display_name", None),
+        "avatar": getattr(user_row, "avatar", "slate") or "slate",
+        "role": member.role,
+        "invite_status": getattr(member, "invite_status", "accepted") or "accepted",
+        "added_by_user_id": member.added_by_user_id,
+        "invited_at": to_iso_utc(getattr(member, "invited_at", None) or member.created_at),
+        "responded_at": to_iso_utc(getattr(member, "responded_at", None))
+        if getattr(member, "responded_at", None)
+        else None,
+        "created_at": member.created_at,
+    }
 
 
 def list_project_members(db: Session, user: User, project_id: str) -> list[dict]:
@@ -1551,8 +1849,12 @@ def list_project_members(db: Session, user: User, project_id: str) -> list[dict]
                 "email": owner_user.email,
                 "username": getattr(owner_user, "username", None),
                 "display_name": getattr(owner_user, "display_name", None),
+                "avatar": getattr(owner_user, "avatar", "slate") or "slate",
                 "role": "owner",
+                "invite_status": "accepted",
                 "added_by_user_id": owner_user.id,
+                "invited_at": to_iso_utc(project.created_at),
+                "responded_at": to_iso_utc(project.created_at),
                 "created_at": project.created_at,
             }
         )
@@ -1568,19 +1870,7 @@ def list_project_members(db: Session, user: User, project_id: str) -> list[dict]
         u = db.scalar(select(User).where(User.id == m.user_id))
         if not u or u.id == project.owner_user_id:
             continue
-        items.append(
-            {
-                "id": m.id,
-                "project_id": project.id,
-                "user_id": u.id,
-                "email": u.email,
-                "username": getattr(u, "username", None),
-                "display_name": getattr(u, "display_name", None),
-                "role": m.role,
-                "added_by_user_id": m.added_by_user_id,
-                "created_at": m.created_at,
-            }
-        )
+        items.append(_serialize_project_member(project.id, m, u))
     return items
 
 
@@ -1593,8 +1883,9 @@ def add_or_update_project_member(
     username: str | None = None,
     user_id: str | None = None,
     role: str,
+    require_acceptance: bool = False,
 ) -> dict:
-    project = get_owned_project(
+    project, actor_role = get_project_with_role(
         db,
         actor,
         project_id,
@@ -1607,59 +1898,370 @@ def add_or_update_project_member(
             status_code=400,
             detail=f"Invalid role. Allowed roles: {', '.join(sorted(VALID_MEMBER_ROLES))}",
         )
+    if norm_role == "security_lead" and actor_role != "owner":
+        raise HTTPException(
+            status_code=403,
+            detail="Only the project owner can assign the Security Lead role.",
+        )
 
     target_user: User | None = None
     if user_id:
         target_user = db.scalar(select(User).where(User.id == user_id.strip()))
-    elif email:
+    elif email and "@" in email.strip() and not email.strip().startswith("@"):
         target_user = db.scalar(select(User).where(func.lower(User.email) == email.strip().lower()))
-    elif username:
-        target_user = db.scalar(select(User).where(func.lower(User.username) == username.strip().lower()))
+    elif username or (email and email.strip().startswith("@")):
+        handle = (username or email or "").strip().lstrip("@").lower()
+        if handle:
+            target_user = db.scalar(select(User).where(func.lower(User.username) == handle))
 
     if not target_user:
-        raise HTTPException(status_code=404, detail="Target user not found.")
+        raise HTTPException(status_code=404, detail="Target user not found. Pick an active verified user.")
+    if target_user.status != "active":
+        raise HTTPException(status_code=400, detail="Target user account is not active.")
     if target_user.id == project.owner_user_id:
         raise HTTPException(status_code=400, detail="User is already the project owner.")
 
+    now = utcnow()
     existing = db.scalar(
         select(ProjectMember).where(
             ProjectMember.project_id == project.id,
             ProjectMember.user_id == target_user.id,
         )
     )
+    is_new_or_reinvite = existing is None or getattr(existing, "invite_status", "accepted") == "declined"
+    next_status = (
+        "pending"
+        if (require_acceptance and is_new_or_reinvite)
+        else (getattr(existing, "invite_status", "accepted") if existing and require_acceptance else "accepted")
+    )
+
     if existing is None:
         existing = ProjectMember(
             project_id=project.id,
             user_id=target_user.id,
             role=norm_role,
+            invite_status=next_status,
             added_by_user_id=actor.id,
+            invited_at=now,
+            responded_at=None if next_status == "pending" else now,
         )
         db.add(existing)
     else:
         existing.role = norm_role
+        existing.invite_status = next_status
         existing.added_by_user_id = actor.id
+        if next_status == "pending":
+            existing.invited_at = now
+            existing.responded_at = None
         db.add(existing)
 
     record_audit_event(
         db,
-        action="project.member.added",
+        action="project.member.invited" if next_status == "pending" else "project.member.added",
         actor_user_id=actor.id,
         target_user_id=target_user.id,
-        metadata={"project_id": project.id, "role": norm_role, "member_email": target_user.email},
+        metadata={
+            "project_id": project.id,
+            "role": norm_role,
+            "invite_status": next_status,
+            "member_email": target_user.email,
+        },
     )
     db.commit()
     db.refresh(existing)
 
+    actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
+    role_label = norm_role.replace("_", " ").title()
+    notif_svc.create_notification(
+        db,
+        user_id=target_user.id,
+        category="team_invite",
+        priority="high" if next_status == "pending" else "normal",
+        sender=actor,
+        project_id=project.id,
+        title=f"Team invitation · {project.name}" if next_status == "pending" else f"Added to {project.name}",
+        body=(
+            f"{actor_handle} invited you to collaborate on {project.name} as {role_label}."
+            if next_status == "pending"
+            else f"{actor_handle} assigned you to {project.name} as {role_label}."
+        ),
+        action_url=f"/user/invites/{project.id}" if next_status == "pending" else f"/user/projects/{project.id}",
+        action_label="Review invite" if next_status == "pending" else "Open project",
+        metadata={
+            "project_id": project.id,
+            "project_name": project.name,
+            "project_member_id": existing.id,
+            "role": norm_role,
+            "invite_status": next_status,
+        },
+    )
+    workspace_broadcaster.broadcast_project_members_updated(
+        db, project.id, extra_user_ids={target_user.id, actor.id}
+    )
+
+    return _serialize_project_member(project.id, existing, target_user)
+
+
+def update_project_member_role(
+    db: Session,
+    actor: User,
+    project_id: str,
+    member_user_id: str,
+    *,
+    role: str,
+    resend_invite: bool = False,
+) -> dict:
+    project, actor_role = get_project_with_role(
+        db,
+        actor,
+        project_id,
+        allowed_roles={"owner", "security_lead"},
+        require_write=True,
+    )
+    norm_role = (role or "").strip().lower()
+    if norm_role not in VALID_MEMBER_ROLES:
+        raise HTTPException(status_code=400, detail="Invalid role.")
+    member = db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.user_id == member_user_id,
+        )
+    )
+    if not member:
+        raise HTTPException(status_code=404, detail="Project member not found.")
+    if (norm_role == "security_lead" or member.role == "security_lead") and actor_role != "owner":
+        raise HTTPException(status_code=403, detail="Only the project owner can change Security Lead roles.")
+
+    target_user = db.get(User, member_user_id)
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    member.role = norm_role
+    if resend_invite and getattr(member, "invite_status", "accepted") in {"declined", "pending"}:
+        member.invite_status = "pending"
+        member.invited_at = utcnow()
+        member.responded_at = None
+        member.added_by_user_id = actor.id
+    db.add(member)
+    record_audit_event(
+        db,
+        action="project.member.updated",
+        actor_user_id=actor.id,
+        target_user_id=member_user_id,
+        metadata={"project_id": project.id, "role": norm_role, "invite_status": member.invite_status},
+    )
+    db.commit()
+    db.refresh(member)
+
+    actor_handle = f"@{actor.username}" if getattr(actor, "username", None) else actor.display_name
+    role_label = norm_role.replace("_", " ").title()
+    notif_svc.create_notification(
+        db,
+        user_id=target_user.id,
+        category="team_invite" if resend_invite else "update",
+        priority="normal",
+        sender=actor,
+        project_id=project.id,
+        title=f"Team role updated · {project.name}" if not resend_invite else f"Team invitation · {project.name}",
+        body=f"{actor_handle} set your role on {project.name} to {role_label}.",
+        action_url=(
+            f"/user/projects/{project.id}"
+            if member.invite_status == "accepted"
+            else f"/user/invites/{project.id}"
+        ),
+        action_label="Open project" if member.invite_status == "accepted" else "Review invite",
+        metadata={
+            "project_id": project.id,
+            "project_name": project.name,
+            "project_member_id": member.id,
+            "role": norm_role,
+            "invite_status": member.invite_status,
+        },
+    )
+    workspace_broadcaster.broadcast_project_members_updated(
+        db, project.id, extra_user_ids={target_user.id, actor.id}
+    )
+    return _serialize_project_member(project.id, member, target_user)
+
+
+def respond_to_project_invite(
+    db: Session,
+    user: User,
+    project_id: str,
+    *,
+    decision: str,
+) -> dict:
+    norm = (decision or "").strip().lower()
+    if norm not in {"accepted", "declined"}:
+        raise HTTPException(status_code=400, detail="Decision must be 'accepted' or 'declined'.")
+    project = db.scalar(select(Project).where(Project.id == project_id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project invitation not found.")
+    member = db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.user_id == user.id,
+        )
+    )
+    if not member:
+        raise HTTPException(status_code=404, detail="Project invitation not found.")
+
+    now = utcnow()
+    member.invite_status = norm
+    member.responded_at = now
+    db.add(member)
+
+    # Mark matching invite notifications read and stamp invite_status so UI updates immediately.
+    invite_notifs = list(
+        db.scalars(
+            select(AppNotification).where(
+                AppNotification.user_id == user.id,
+                AppNotification.project_id == project.id,
+                AppNotification.category == "team_invite",
+            )
+        ).all()
+    )
+    for n in invite_notifs:
+        if n.read_at is None:
+            n.read_at = now
+        try:
+            meta = json.loads(n.metadata_json or "{}") if n.metadata_json else {}
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
+        meta["invite_status"] = norm
+        n.metadata_json = json.dumps(meta)
+        db.add(n)
+
+    record_audit_event(
+        db,
+        action=f"project.invite.{norm}",
+        actor_user_id=user.id,
+        target_user_id=member.added_by_user_id or project.owner_user_id,
+        metadata={"project_id": project.id, "role": member.role, "invite_status": norm},
+    )
+    db.commit()
+    db.refresh(member)
+
+    user_handle = f"@{user.username}" if getattr(user, "username", None) else user.display_name
+    inviter_id = member.added_by_user_id or project.owner_user_id
+    role_label = (member.role or "developer").replace("_", " ").title()
+    notif_svc.create_notification(
+        db,
+        user_id=inviter_id,
+        category="update",
+        priority="normal",
+        sender=user,
+        project_id=project.id,
+        title=f"Invite {norm} · {project.name}",
+        body=f"{user_handle} {norm} your invitation to join {project.name} as {role_label}.",
+        action_url=f"/user/projects/{project.id}",
+        action_label="View team",
+        metadata={
+            "event": f"team_invite_{norm}",
+            "project_id": project.id,
+            "project_name": project.name,
+            "member_user_id": user.id,
+            "role": member.role,
+            "invite_status": norm,
+        },
+    )
+    if project.owner_user_id != inviter_id:
+        notif_svc.create_notification(
+            db,
+            user_id=project.owner_user_id,
+            category="update",
+            priority="normal",
+            sender=user,
+            project_id=project.id,
+            title=f"Team update · {project.name}",
+            body=f"{user_handle} {norm} membership as {role_label}.",
+            action_url=f"/user/projects/{project.id}",
+            action_label="View team",
+            metadata={"project_id": project.id, "invite_status": norm, "member_user_id": user.id},
+        )
+
+    workspace_broadcaster.broadcast_project_members_updated(
+        db, project.id, extra_user_ids={user.id, inviter_id, project.owner_user_id}
+    )
+    return _serialize_project_member(project.id, member, user)
+
+
+def list_pending_invites_for_user(db: Session, user: User) -> list[dict]:
+    rows = db.execute(
+        select(ProjectMember, Project)
+        .join(Project, ProjectMember.project_id == Project.id)
+        .where(
+            ProjectMember.user_id == user.id,
+            ProjectMember.invite_status == "pending",
+        )
+        .order_by(ProjectMember.invited_at.desc())
+    ).all()
+    inviter_ids = {m.added_by_user_id or p.owner_user_id for m, p in rows}
+    inviters = (
+        {u.id: u for u in db.scalars(select(User).where(User.id.in_(inviter_ids))).all()}
+        if inviter_ids
+        else {}
+    )
+    out: list[dict] = []
+    for m, p in rows:
+        inviter = inviters.get(m.added_by_user_id or p.owner_user_id)
+        out.append(
+            {
+                "id": m.id,
+                "project_id": p.id,
+                "project_name": p.name,
+                "github_repo_full_name": p.github_repo_full_name,
+                "role": m.role,
+                "invite_status": m.invite_status,
+                "invited_at": to_iso_utc(getattr(m, "invited_at", None) or m.created_at),
+                "inviter": {
+                    "id": inviter.id,
+                    "display_name": inviter.display_name,
+                    "username": getattr(inviter, "username", None),
+                    "avatar": getattr(inviter, "avatar", "slate") or "slate",
+                }
+                if inviter
+                else None,
+            }
+        )
+    return out
+
+
+def get_project_invite_detail(db: Session, user: User, project_id: str) -> dict:
+    project = db.scalar(select(Project).where(Project.id == project_id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project invitation not found.")
+    member = db.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.user_id == user.id,
+        )
+    )
+    if not member:
+        raise HTTPException(status_code=404, detail="Project invitation not found.")
+    inviter = db.get(User, member.added_by_user_id or project.owner_user_id)
     return {
-        "id": existing.id,
+        "id": member.id,
         "project_id": project.id,
-        "user_id": target_user.id,
-        "email": target_user.email,
-        "username": getattr(target_user, "username", None),
-        "display_name": getattr(target_user, "display_name", None),
-        "role": existing.role,
-        "added_by_user_id": existing.added_by_user_id,
-        "created_at": existing.created_at,
+        "project_name": project.name,
+        "project_description": project.description or "",
+        "github_repo_full_name": project.github_repo_full_name,
+        "role": member.role,
+        "invite_status": getattr(member, "invite_status", "accepted") or "accepted",
+        "invited_at": to_iso_utc(getattr(member, "invited_at", None) or member.created_at),
+        "responded_at": to_iso_utc(getattr(member, "responded_at", None))
+        if getattr(member, "responded_at", None)
+        else None,
+        "inviter": {
+            "id": inviter.id,
+            "display_name": inviter.display_name,
+            "username": getattr(inviter, "username", None),
+            "avatar": getattr(inviter, "avatar", "slate") or "slate",
+        }
+        if inviter
+        else None,
     }
 
 
@@ -1688,6 +2290,9 @@ def remove_project_member(
         metadata={"project_id": project.id},
     )
     db.commit()
+    workspace_broadcaster.broadcast_project_members_updated(
+        db, project.id, extra_user_ids={member_user_id, actor.id}
+    )
 
 
 def public_suppression(row: FindingSuppression) -> dict:

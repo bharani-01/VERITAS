@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { AiStreamEventPayload } from "./aiStream";
-import type { Scan } from "./workspace";
+import type { AppNotificationItem, Scan } from "./workspace";
 
 export type WorkspaceWsAiEvent = Extract<
   AiStreamEventPayload,
@@ -10,6 +10,21 @@ export type WorkspaceWsAiEvent = Extract<
   scan_id: string;
 };
 
+export type WorkspaceWsNotificationEvent =
+  | {
+      type: "notification_created";
+      notification: AppNotificationItem;
+      unread_count: number;
+    }
+  | {
+      type: "notifications_unread_count";
+      unread_count: number;
+    }
+  | {
+      type: "project_members_updated";
+      project_id: string;
+    };
+
 export type WorkspaceWsScanEvent =
   | {
       type: "scan_updated";
@@ -17,18 +32,22 @@ export type WorkspaceWsScanEvent =
       scan_id: string;
       scan: Scan;
     }
-  | WorkspaceWsAiEvent;
+  | WorkspaceWsAiEvent
+  | WorkspaceWsNotificationEvent;
 
 export function useWorkspaceWs(
   enabled: boolean,
   onScanUpdate: (scan: Scan) => void,
   onAiEvent?: (event: WorkspaceWsAiEvent) => void,
+  onWorkspaceEvent?: (event: WorkspaceWsNotificationEvent) => void,
 ): void {
   const cbRef = useRef(onScanUpdate);
   const aiCbRef = useRef(onAiEvent);
+  const extraCbRef = useRef(onWorkspaceEvent);
   useEffect(() => {
     cbRef.current = onScanUpdate;
     aiCbRef.current = onAiEvent;
+    extraCbRef.current = onWorkspaceEvent;
   });
 
   useEffect(() => {
@@ -69,6 +88,12 @@ export function useWorkspaceWs(
               msg.type === "ai_summary_done"
             ) {
               aiCbRef.current?.(msg);
+            } else if (
+              msg.type === "notification_created" ||
+              msg.type === "notifications_unread_count" ||
+              msg.type === "project_members_updated"
+            ) {
+              extraCbRef.current?.(msg);
             }
           } catch {
             // ignore non-json

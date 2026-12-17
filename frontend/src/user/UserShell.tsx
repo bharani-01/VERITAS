@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Outlet, useNavigate } from "react-router-dom";
 import { RiMenuLine } from "@remixicon/react";
+import { NotificationBell } from "./NotificationBell";
 import { UserNav } from "./UserNav";
 import { LoadingMark } from "../components/LoadingMark";
 import { api } from "../lib/api";
@@ -99,9 +100,12 @@ export function UserShell() {
                 <span className="text-body-semibold tracking-[0.06em] text-text-primary uppercase">VERITAS</span>
               </Link>
             </div>
+            <NotificationBell variant="inline" />
           </div>
 
-          <div id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+          <NotificationBell variant="floating" />
+
+          <div id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none lg:pe-14">
             <Outlet context={{ user, setUser, onOpenMobileNav: onOpenMobile }} />
           </div>
         </div>

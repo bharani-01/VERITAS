@@ -10,8 +10,8 @@ VERITAS-Infosec/
 ├── docs/
 ├── frontend/                      # React (Vite) source — single-server UI
 │   └── src/
-│       ├── admin/                 # Admin shell, nav, dashboard, directory, profile
-│       ├── user/                  # User shell, home, projects, new-project, scans, profile
+│       ├── admin/                 # Admin shell, nav, dashboard, directory, notifications, security
+│       ├── user/                  # User shell, top-right NotificationBell, projects, BranchSwitcher, notifications, invites
 │       ├── pages/                 # Public auth screens
 │       ├── components/            # Auth-only UI (AuthShell)
 │       └── lib/                   # api client, avatars, workspace types
@@ -56,11 +56,12 @@ Transactional HTML lives in `backend/app/services/email_templates.py` (shared la
 | `audit_events` | Admin/user action trail |
 | `http_request_events` | Metadata-only HTTP telemetry (method/path/status/classification/severity; no bodies) |
 | `email_deliveries` | Outbound email status |
-| `projects` | User-owned workspace projects (Phase 2) + auto_scan_on_push / auto_scan_branch / webhook fields (Phase 5) |
-| `scans` | Scan records + Phase 3/4 async engines (progress, ETA, scope, cancel) |
-| `findings` | Normalized engine findings per scan (status, fingerprint, AI fields) |
+| `projects` | User-owned workspace projects (Phase 2) + push webhook / `monitored_branches_json` (Phase 5/6) |
+| `project_members` | Project RBAC roles and `invite_status` (`pending`/`accepted`/`declined`) |
+| `scans` | Scan records + multi-branch refs & Phase 3/4 async engines (progress, ETA, scope, cancel) |
+| `findings` | Normalized engine findings per scan (status, fingerprint, AI & PR fields) |
 | `finding_suppressions` | Project-scoped fingerprints suppressed across re-scans |
-| `app_notifications` | In-app scan completion notices |
+| `app_notifications` | Categorized in-app notifications (scan, alert, update, promotion, message, team_invite) |
 | `github_connections` | Encrypted GitHub OAuth tokens + `needs_reauth` |
 
 SQLite is default for local development. Production expects PostgreSQL.

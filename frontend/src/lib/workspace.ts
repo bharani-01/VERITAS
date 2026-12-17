@@ -13,6 +13,9 @@ export type Project = {
   notify_in_app_default?: boolean;
   auto_scan_on_push?: boolean;
   auto_scan_branch?: string | null;
+  monitored_branches?: string[];
+  my_role?: "owner" | "security_lead" | "developer" | "auditor" | string;
+  my_invite_status?: "pending" | "accepted" | "declined" | string;
   scan_options?: {
     engines?: string[];
     path_excludes?: string[];
@@ -234,9 +237,131 @@ export type ProjectMember = {
   email: string;
   username?: string | null;
   display_name?: string | null;
+  avatar?: string | null;
   role: "owner" | "security_lead" | "developer" | "auditor" | string;
+  invite_status?: "pending" | "accepted" | "declined" | string;
   added_by_user_id?: string | null;
+  invited_at?: string | null;
+  responded_at?: string | null;
   created_at: string;
+};
+
+export type WorkspaceUserMatch = {
+  id: string;
+  display_name: string;
+  username?: string | null;
+  avatar?: string | null;
+  email_hint: string;
+  existing_role?: string | null;
+  existing_invite_status?: string | null;
+};
+
+export type PendingInviteItem = {
+  id: string;
+  project_id: string;
+  project_name: string;
+  project_description?: string;
+  github_repo_full_name?: string | null;
+  role: string;
+  invite_status: string;
+  invited_at?: string | null;
+  responded_at?: string | null;
+  inviter?: {
+    id: string;
+    display_name: string;
+    username?: string | null;
+    avatar?: string | null;
+  } | null;
+};
+
+export type ProjectBranchInfo = {
+  name: string;
+  is_default: boolean;
+  watched: boolean;
+  latest_scan_id?: string | null;
+  latest_status?: string | null;
+  latest_commit_short?: string | null;
+  findings_count?: number | null;
+  last_scanned_at?: string | null;
+};
+
+export type ProjectBranchesResponse = {
+  project_id: string;
+  default_branch: string;
+  monitored_branches: string[];
+  branches: ProjectBranchInfo[];
+  total_scans: number;
+};
+
+export type NotificationCategory =
+  | "scan"
+  | "alert"
+  | "update"
+  | "promotion"
+  | "message"
+  | "team_invite"
+  | string;
+
+export type AppNotificationItem = {
+  id: string;
+  user_id: string;
+  scan_id?: string | null;
+  project_id?: string | null;
+  sender_user_id?: string | null;
+  sender?: {
+    id: string;
+    display_name: string;
+    username?: string | null;
+    avatar?: string | null;
+    role?: string;
+  } | null;
+  category: NotificationCategory;
+  priority: "low" | "normal" | "high" | "critical" | string;
+  title: string;
+  body: string;
+  action_url?: string | null;
+  action_label?: string | null;
+  metadata?: Record<string, unknown>;
+  read_at?: string | null;
+  archived_at?: string | null;
+  created_at?: string | null;
+};
+
+export type NotificationListResponse = {
+  items: AppNotificationItem[];
+  unread_count: number;
+  category_counts: Record<string, number>;
+  total: number;
+};
+
+export type NotificationPreferences = {
+  notify_on_scan_started: boolean;
+  notify_on_scan_completed: boolean;
+  notify_on_scan_failed: boolean;
+  notify_on_critical_findings: boolean;
+  receive_admin_updates: boolean;
+  receive_admin_promotions: boolean;
+  receive_admin_alerts: boolean;
+};
+
+export type AdminNotificationHistoryItem = {
+  batch_id: string;
+  title: string;
+  body: string;
+  category: string;
+  priority: string;
+  audience: string;
+  action_url?: string | null;
+  sender?: {
+    id: string;
+    display_name: string;
+    username?: string | null;
+    avatar?: string | null;
+    role?: string;
+  } | null;
+  recipient_count: number;
+  read_count: number;
+  created_at?: string | null;
 };
 
 export type FindingSuppressionItem = {

@@ -4,6 +4,7 @@ import { RouteTitle } from "./components/RouteTitle";
 import { LoadingMark } from "./components/LoadingMark";
 import { AdminDashboardPage } from "./admin/AdminDashboardPage";
 import { AdminFilesPage } from "./admin/AdminFilesPage";
+import { AdminNotificationsPage } from "./admin/AdminNotificationsPage";
 import { AdminProfilePage } from "./admin/AdminProfilePage";
 import { AdminSettingsPage } from "./admin/AdminSettingsPage";
 import { AdminShell } from "./admin/AdminShell";
@@ -17,6 +18,8 @@ import { SignupPage } from "./pages/SignupPage";
 import { VerifyPage } from "./pages/VerifyPage";
 import { UserDashboardPage } from "./user/UserDashboardPage";
 import { UserIntegrationsPage } from "./user/UserIntegrationsPage";
+import { UserInvitePage } from "./user/UserInvitePage";
+import { UserNotificationsPage } from "./user/UserNotificationsPage";
 import { UserProfilePage } from "./user/UserProfilePage";
 import { UserNewProjectPage } from "./user/UserNewProjectPage";
 import { UserProjectDetailPage } from "./user/UserProjectDetailPage";
@@ -47,6 +50,7 @@ export default function App() {
         <Route path="/admin/" element={<AdminDashboardPage />} />
         <Route path="/admin/directory" element={<AdminUsersPage />} />
         <Route path="/admin/directory/:userId" element={<AdminUserDetailPage />} />
+        <Route path="/admin/notifications" element={<AdminNotificationsPage />} />
         <Route path="/admin/files" element={<AdminFilesPage />} />
         <Route
           path="/admin/audit"
@@ -76,6 +80,8 @@ export default function App() {
         <Route path="/user/projects/:projectId" element={<UserProjectDetailPage />} />
         <Route path="/user/projects/:projectId/scans/:scanId" element={<UserScanDetailPage />} />
         <Route path="/user/scans" element={<UserScansPage />} />
+        <Route path="/user/notifications" element={<UserNotificationsPage />} />
+        <Route path="/user/invites/:projectId" element={<UserInvitePage />} />
         <Route path="/user/integrations" element={<UserIntegrationsPage />} />
         <Route path="/user/profile" element={<UserProfilePage />} />
         <Route path="/user/settings" element={<UserSettingsPage />} />

@@ -51,3 +51,22 @@ Deliver end-to-end multi-engine vulnerability correlation, real-time threat inte
 - `ScanReportModal.tsx`: Visual matrix filter state and unified diff / PR fix plan modal display.
 - `UserProjectDetailPage.tsx`: DAST live base URL configuration, two-person suppression checkbox, SLA day counters, and team access governance.
 - `AdminSecurityPage.tsx`: Live Quarantined IPs (Active IPS) card with manual block and 1-click unblock.
+
+---
+
+## Phase 6D: Multi-Branch Scanning, Team Invitations & Notification Studio
+
+### 1. Multi-Branch Repository Switching & Batch Scanning
+- **Branch Context Switcher**: `BranchSwitcher.tsx` renders directly beside `ProjectSwitcher` in `UserProjectDetailPage`, synced with `?branch=`, showing watched status, default branch, scan status dots, and per-branch finding totals (`GET /workspace/projects/{id}/branches`).
+- **Batch Multi-Branch Scans & Watch List**: `POST /workspace/projects/{id}/scans` accepts `refs: list[str]` to scan single or multiple branches simultaneously; `GET /workspace/projects/{id}/scans?branch=` filters scans per ref; `monitored_branches` (`projects.monitored_branches_json`) drives multi-branch webhook push triggers.
+
+### 2. GitHub-Style Team Collaboration & Invite Workflow
+- **Active Account Directory Search**: `GET /workspace/users/search?q=` matches active accounts by `@username` or display name while masking emails (`email_hint`) and reporting existing member role/invite status.
+- **Accept/Decline Invites & Live Status**: Owners invite members with `require_acceptance=true` (`project_members.invite_status` = `pending` → `accepted` / `declined`), triggering real-time `team_invite` notifications and WebSocket `project_members_updated` broadcasts.
+- **Dedicated Invite Acceptance View**: `/user/invites/:projectId` (`UserInvitePage.tsx`) displays project metadata, inviter profile, assigned role scope, and Confirm/Deny actions (`POST /workspace/projects/{id}/members/respond`), alongside role edits (`PATCH /workspace/projects/{id}/members/{member_user_id}`).
+- **Strict RBAC Enforcement**: Collaborator access (`project_members`) applies across dashboard metrics, project list, scan triggers, and UI controls (`auditor` read-only vs `developer` / `security_lead` / `owner`).
+
+### 3. Notification Center, Top-Right Hover Bell & Admin Broadcasts
+- **Top-Right Hover Bell**: `NotificationBell.tsx` mounts fixed top-right on `/user/*` (removed from `UserNav` sidebar) with unread badge, live WebSocket updates (`notification_created`, `notifications_unread_count`), hover preview popover (`limit=8`), and smart click routing (`/user/notifications` or `/user/invites/:projectId`).
+- **User Notifications & Scan Rules**: `/user/notifications` (`UserNotificationsPage.tsx`) provides category filtering (`alert`, `update`, `message`, `promotion`, `scan`, `team_invite`), search, single/bulk read & dismiss (`/workspace/notifications*`), and `"Notify on scan"` rule toggles synced with `/user/settings` (`PUT /workspace/notification-preferences`).
+- **Admin Notification Studio**: `/admin/notifications` (`AdminNotificationsPage.tsx`) enables administrators to compose and target Updates, Promotions, Alerts, or Direct Messages to All Active Users or Selected Users (`POST /admin/notifications`, `GET /admin/notifications/history`), respecting per-user opt-out preferences and optional email delivery.
