@@ -141,7 +141,6 @@ def admin_spa_fallback(full_path: str, request: Request):
 @router.get("/user/projects")
 @router.get("/user/projects/new")
 @router.get("/user/scans")
-@router.get("/user/autofix")
 @router.get("/user/pentesting")
 @router.get("/user/notifications")
 @router.get("/user/integrations")

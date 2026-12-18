@@ -1224,10 +1224,6 @@ def run_scan_job(scan_id: str) -> None:
                     ),
                 )
                 _notify(session, scan, project, user, summary)
-                if len(findings_out) > 0:
-                    from app.services.autofix_bot import maybe_run_autofix_after_scan
-
-                    maybe_run_autofix_after_scan(session, user, scan, project)
                 _alert_ops(session, scan, project, user, engine_meta)
                 _log_scan_outcome(
                     scan,

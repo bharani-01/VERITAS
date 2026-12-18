@@ -188,3 +188,9 @@ def autofix_bot_name() -> str:
 def autofix_bot_email() -> str:
     reload_env()
     return (os.getenv("VERITAS_AUTOFIX_BOT_EMAIL") or "autofix[bot]@veritas.trackifyapp.co.in").strip()
+
+
+def github_bot_token() -> str:
+    """Optional dedicated GitHub bot account PAT (`veritas-autofix`) for PRs & contributor attribution."""
+    reload_env()
+    return (os.getenv("GITHUB_BOT_TOKEN") or "").strip()

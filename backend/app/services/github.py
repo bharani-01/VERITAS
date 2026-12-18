@@ -19,6 +19,7 @@ from app.core.config import (
     github_app_id,
     github_app_private_key,
     github_app_slug,
+    github_bot_token,
     github_client_id,
     github_client_secret,
     github_env_file_found,
@@ -54,13 +55,20 @@ def github_app_status() -> dict[str, Any]:
     """Presence-only status for VERITAS AutoFix Bot / GitHub App identity."""
     slug = github_app_slug() or "veritas-autofix"
     configured = github_app_configured()
+    bot_pat_configured = bool(github_bot_token())
+    default_mode = (
+        "github_app_bot"
+        if configured
+        else ("bot_account" if bot_pat_configured else "oauth_bot_identity")
+    )
     return {
         "bot_name": autofix_bot_name(),
         "bot_email": autofix_bot_email(),
         "github_app_configured": configured,
+        "github_bot_token_configured": bot_pat_configured,
         "github_app_slug": slug,
         "install_url": f"https://github.com/apps/{slug}/installations/new" if configured else None,
-        "default_mode": "github_app_bot" if configured else "oauth_bot_identity",
+        "default_mode": default_mode,
     }
 
 
@@ -115,17 +123,40 @@ def _resolve_app_installation_token(owner_repo: str) -> str | None:
     return None
 
 
+def _resolve_bot_account_token(owner_repo: str) -> str | None:
+    bot_pat = github_bot_token()
+    if not bot_pat or not owner_repo:
+        return None
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(
+                f"{GITHUB_API}/repos/{owner_repo}",
+                headers=_github_headers(bot_pat),
+            )
+            if resp.status_code != 200:
+                return None
+            perms = (resp.json() or {}).get("permissions") or {}
+            if perms.get("push") is True:
+                return bot_pat
+    except Exception:
+        return None
+    return None
+
+
 def resolve_bot_token(
     db: Session,
     repo_user: Any,
     *,
     full_name: str,
 ) -> tuple[str, str, GitHubConnView | None]:
-    """Return `(token, actor_mode, oauth_conn)` using GitHub App `[bot]` when installed, else owner OAuth."""
+    """Return `(token, actor_mode, oauth_conn)`: GitHub App `[bot]`, bot account PAT, or owner OAuth."""
     _, _, owner_repo = _parse_owner_repo(full_name)
     app_tok = _resolve_app_installation_token(owner_repo)
     if app_tok:
         return app_tok, "github_app_bot", None
+    bot_pat = _resolve_bot_account_token(owner_repo)
+    if bot_pat:
+        return bot_pat, "bot_account", None
     conn, oauth_tok = _access_token(db, repo_user)
     return oauth_tok, "oauth_bot_identity", conn
 

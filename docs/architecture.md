@@ -84,4 +84,4 @@ Output lands in `backend/app/web/static/spa` and is what uvicorn serves.
 
 3. Correlate/deduplicate + threat intel enrichment (KEV/EPSS) → optional streaming agentic AI summary (`services/ai_report.py` + `services/ai_tools.py` over `/workspace/ws` and `?stream=1` SSE; Groq primary, free tool-capable OpenRouter models fallback, fail-open)
 4. Severity policy gate -> persist summary (`by_severity`, `ai_report`, engine meta)
-5. Optional `veritas-autofix[bot]` post-scan automation (`services/autofix_bot.py`, `services/remediation.py`): batches SCA manifest upgrades (`requirements*.txt`, `package.json`) and individual fix PRs via GitHub App `[bot]` tokens (when `GITHUB_APP_ID` + private key are configured) or repo owner OAuth bot attribution; syncs PR state & `/veritas fix|status` comments over `/webhooks/github`
+5. On explicit Pull Request creation (`POST /workspace/findings/{finding_id}/fix-pr`), `remediation.py` + `github.py` (`resolve_bot_token`) use `veritas-autofix[bot]` GitHub App `[bot]` installation tokens (or optional `GITHUB_BOT_TOKEN` contributor PAT / OAuth bot attribution fallback) and `/webhooks/github` syncs `pull_request` merge/close state

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 import {
   RiAlarmWarningLine,
   RiArrowDownSLine,
@@ -19,7 +18,6 @@ import {
   RiPulseLine,
   RiRadarLine,
   RiRefreshLine,
-  RiRobot2Line,
   RiShareLine,
   RiShieldCheckLine,
   RiSparklingLine,
@@ -67,7 +65,6 @@ import { exportScanReport, sortFindingsByRisk, type ExportFormat } from "../lib/
 import { formatScanDuration, scanTriggerLabel, shortCommit } from "../lib/scanDisplay";
 import { scanProgressLabel } from "../lib/scanProgress";
 import type {
-  AutofixRunResult,
   Finding,
   FindingFixPlan,
   FindingFixPrResult,
@@ -247,9 +244,6 @@ export function ScanReportModal({
   const [prResult, setPrResult] = useState<FindingFixPrResult | null>(null);
   const [prBusy, setPrBusy] = useState(false);
   const [prError, setPrError] = useState<string | null>(null);
-  const [autofixBusy, setAutofixBusy] = useState(false);
-  const [autofixResult, setAutofixResult] = useState<AutofixRunResult | null>(null);
-  const [autofixError, setAutofixError] = useState<{ scanId: string; message: string } | null>(null);
   const [aiReportOverride, setAiReportOverride] = useState<string | null | undefined>(undefined);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -267,35 +261,6 @@ export function ScanReportModal({
   const progressLabel = scanProgressLabel(scan.progress, scan.status);
   const liveLogs = scan.progress?.logs || [];
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
-
-  async function handleRunAutofix() {
-    if (!scan.project_id || autofixBusy) return;
-    setAutofixBusy(true);
-    setAutofixError(null);
-    setAutofixResult(null);
-    try {
-      const res = await api<AutofixRunResult>(`/workspace/projects/${scan.project_id}/autofix/run`, {
-        method: "POST",
-        body: JSON.stringify({ scan_id: scan.id }),
-      });
-      setAutofixResult(res);
-      if (onFindingsChange) {
-        try {
-          const fRes = await api<{ items: Finding[] }>(`/workspace/scans/${scan.id}/findings`);
-          onFindingsChange(fRes.items);
-        } catch {
-          /* findings reload is best-effort */
-        }
-      }
-    } catch (err) {
-      setAutofixError({
-        scanId: scan.id,
-        message: err instanceof Error ? err.message : "AutoFix Bot run failed.",
-      });
-    } finally {
-      setAutofixBusy(false);
-    }
-  }
 
   useEffect(() => {
     aiAbortRef.current?.abort();
@@ -1161,17 +1126,6 @@ export function ScanReportModal({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {githubRepoFullName && canGenerateAi && findings.length > 0 && (
-              <BuiButton
-                type="button"
-                variant="secondary"
-                leadingIcon={RiRobot2Line}
-                disabled={autofixBusy}
-                onClick={() => void handleRunAutofix()}
-              >
-                {autofixBusy ? "Running AutoFix…" : "Run AutoFix Bot"}
-              </BuiButton>
-            )}
             {variant === "page" && (
               <BuiButton
                 type="button"
@@ -1291,58 +1245,6 @@ export function ScanReportModal({
               </BuiButton>
             </div>
           ) : null}
-        </section>
-      ) : null}
-
-      {autofixError && autofixError.scanId === scan.id ? (
-        <div className="notice error !m-0" role="alert">
-          {autofixError.message}
-        </div>
-      ) : null}
-
-      {autofixResult && autofixResult.scan_id === scan.id ? (
-        <section
-          aria-label="AutoFix Bot Summary"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/65 px-4 py-3"
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-accent-600 dark:text-accent-400">
-              <RiRobot2Line className="size-4" aria-hidden />
-            </span>
-            <div className="min-w-0">
-              <p className="m-0 text-body-2-semibold text-text-primary">
-                veritas-autofix[bot]: {autofixResult.prs_opened} opened, {autofixResult.prs_reused} reused,{" "}
-                {autofixResult.patched_findings_count} findings patched
-              </p>
-              <p className="m-0 text-caption-1-regular text-text-secondary">
-                {autofixResult.eligible_count} qualifying findings checked
-                {autofixResult.prs_failed > 0 ? ` · ${autofixResult.prs_failed} failed` : ""}.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {autofixResult.jobs
-              .filter((j) => Boolean(j.pr_url))
-              .map((j) => (
-                <a
-                  key={j.id}
-                  href={j.pr_url!}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 font-mono text-[12px] font-medium text-accent-600 no-underline hover:border-border-button-hover dark:text-accent-400"
-                >
-                  <RiGitPullRequestLine className="size-3.5" aria-hidden />
-                  <span>{j.pr_number ? `PR #${j.pr_number}` : j.target_file || "PR"}</span>
-                  <RiExternalLinkLine className="size-3" aria-hidden />
-                </a>
-              ))}
-            <Link
-              to="/user/autofix"
-              className="inline-flex h-7.5 items-center rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-semibold text-text-primary no-underline hover:border-border-button-hover"
-            >
-              AutoFix Console
-            </Link>
-          </div>
         </section>
       ) : null}
 
@@ -2161,6 +2063,11 @@ export function ScanReportModal({
                             <Chip variant="caption" color="lime" className="capitalize">
                               {selected.remediation_pr_state || prResult?.pr_state || "open"}
                             </Chip>
+                            {prResult?.actor_mode === "github_app_bot" || prResult?.actor_mode === "bot_account" ? (
+                              <Chip variant="caption" color="purple">
+                                veritas-autofix[bot]
+                              </Chip>
+                            ) : null}
                           </div>
                           {(selected.remediation_branch || prResult?.branch_name) && (
                             <span className="truncate font-mono text-[11px] text-text-secondary">

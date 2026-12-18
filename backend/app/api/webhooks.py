@@ -16,7 +16,7 @@ from app.services.store_common import ProjectView
 from app.services.store_projects import find_projects_for_webhook_repo
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
-_HANDLED_EVENTS = {"push", "pull_request", "issue_comment"}
+_HANDLED_EVENTS = {"push", "pull_request"}
 
 
 def _verify_signature(*, secret: str, body: bytes, signature_header: str | None) -> bool:
@@ -35,7 +35,7 @@ async def github_webhook(
     x_github_event: str | None = Header(default=None, alias="X-GitHub-Event"),
     x_github_delivery: str | None = Header(default=None, alias="X-GitHub-Delivery"),
 ):
-    """GitHub webhook handler (`push`, `pull_request`, `issue_comment`) with per-project HMAC verification."""
+    """GitHub webhook handler (`push`, `pull_request`) with per-project HMAC verification."""
     body = await request.body()
     if x_github_event == "ping":
         log_action("WEBHOOK", "github_ping", status=200, extra={"delivery": x_github_delivery})
@@ -95,12 +95,6 @@ async def github_webhook(
         result = autofix_svc.handle_github_pull_request_event(db, payload=payload, project=matched)
         result["delivery"] = x_github_delivery
         log_action("WEBHOOK", "github_pull_request", target=matched.name, status=200, extra=result)
-        return result
-
-    if ev_name == "issue_comment":
-        result = autofix_svc.handle_github_issue_comment_event(db, payload=payload, project=matched)
-        result["delivery"] = x_github_delivery
-        log_action("WEBHOOK", "github_issue_comment", target=matched.name, status=200, extra=result)
         return result
 
     result = project_svc.handle_github_push_event(db, payload=payload, project=matched)

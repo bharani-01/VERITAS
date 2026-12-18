@@ -83,9 +83,10 @@ Deliver end-to-end multi-engine vulnerability correlation, real-time threat inte
 
 ---
 
-## Phase 6F: `veritas-autofix[bot]` Autonomous Remediation & PR Commands
+## Phase 6F: `veritas-autofix[bot]` Pull Request Identity & Merge Sync
 
-- **Hybrid GitHub Bot Identity**: Uses `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PEM` (or `_PATH`) for native `[bot]` installation tokens + GitHub Check Runs (`veritas-autofix`), or seamlessly falls back to repo owner OAuth with `veritas-autofix[bot]` commit author attribution and `veritas-autofix` + `security` PR labels (`github.py`, `remediation.py`).
-- **Batch Manifest Consolidation & Post-Scan Hook**: `autofix_bot.py` (`maybe_run_autofix_after_scan`, `run_autofix_for_scan`) groups multiple SCA CVEs targeting the same `requirements*.txt` or `package.json` into a single consolidated PR, opens individual remediation PRs up to `max_prs_per_scan`, deduplicates existing open PRs, and notifies project members.
-- **GitHub Webhook PR Lifecycle & Maintainer Slash Commands**: `/webhooks/github` syncs `merged`/`closed` PR state on `pull_request` events (`autofix_job_events`, `finding_remediation_prs`) and processes `/veritas fix`, `@veritas-autofix fix`, and `/veritas status` `issue_comment` commands strictly for `OWNER | MEMBER | COLLABORATOR` with HMAC signature verification.
-- **Append-Only AutoFix Ledger & User Console**: Normalized immutable tables (`project_autofix_policies`, `autofix_jobs`, `autofix_job_events`) with `v_project_autofix_policies_current` / `v_autofix_jobs_current`, SHA-256 `entity_state_history`, `/workspace/autofix/*` APIs, and the `/user/autofix` console (`UserAutoFixPage.tsx`) + `ScanReportModal` / `UserProjectDetailPage` integrations.
+- **PR-Only Bot Identity (`POST /workspace/findings/{finding_id}/fix-pr`)**: Runs strictly when opening a Pull Request from a finding (no separate AutoFix UI page or automatic post-scan PR runs). `resolve_bot_token` prioritizes:
+  1. **GitHub App `[bot]`** (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PEM`/`_PATH`) for native `veritas-autofix[bot]` PR authorship, Verified server-signed commits, and `veritas-autofix[bot]` Check Runs.
+  2. **Dedicated Bot Contributor PAT** (`GITHUB_BOT_TOKEN`) when the bot user has push access on the target repository, attributing commits and PR authorship directly to the bot contributor account.
+  3. **Owner OAuth Fallback** (`oauth_bot_identity`) with `veritas-autofix[bot]` commit author attribution and `veritas-autofix` + `security` PR labels.
+- **GitHub Webhook PR Lifecycle Sync**: `/webhooks/github` tracks `pull_request` `closed`/`merged` events in append-only `autofix_job_events` and `finding_remediation_prs` so PR state stays synchronized in findings.
