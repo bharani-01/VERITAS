@@ -23,6 +23,7 @@ import {
   RiSparklingLine,
 } from "@remixicon/react";
 import { cx } from "@/utils/cx";
+import { GitHubBotInstallPrompt } from "./GitHubBotInstallPrompt";
 import { BuiButton } from "./boardui/Button";
 import { Chip, Counter, StatusDot, type ChipColor } from "./boardui/Chip";
 import {
@@ -2038,7 +2039,13 @@ export function ScanReportModal({
                       <p className="m-0 text-caption-1-regular text-text-tertiary">
                         GitHub repository not linked on this project — preview/copy the diff below, or attach a repo to open Pull Requests in 1 click.
                       </p>
-                    ) : null}
+                    ) : (
+                      <GitHubBotInstallPrompt
+                        projectId={scan.project_id}
+                        repoFullName={githubRepoFullName}
+                        variant="inline"
+                      />
+                    )}
 
                     {fixPlanError ? (
                       <p className="notice error m-0" role="alert">

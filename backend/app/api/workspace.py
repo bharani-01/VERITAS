@@ -827,6 +827,21 @@ def github_status(user: UserView = Depends(get_current_user), db: Session = Depe
     return github_svc.connection_status(db, user)
 
 
+@router.get("/github/bot-status")
+def github_bot_status(
+    repo: str | None = None,
+    project_id: str | None = None,
+    user: UserView = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    target_repo = (repo or "").strip() or None
+    if project_id:
+        project, _role = project_svc.get_project_with_role(db, user, project_id)
+        if target_repo is None:
+            target_repo = project.github_repo_full_name
+    return github_svc.bot_installation_status(repo_full_name=target_repo)
+
+
 @router.get("/github/authorize")
 def github_authorize(user: UserView = Depends(get_current_user)):
     url = github_svc.begin_oauth(user)

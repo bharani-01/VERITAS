@@ -19,6 +19,7 @@ import {
   RiShieldCheckLine,
   RiTeamLine,
 } from "@remixicon/react";
+import { GitHubBotInstallPrompt } from "../components/GitHubBotInstallPrompt";
 import { LoadingMark } from "../components/LoadingMark";
 import { OrbitLoader } from "../components/OrbitLoader";
 import { BuiButton } from "../components/boardui/Button";
@@ -943,6 +944,14 @@ export function UserProjectDetailPage() {
           <div className="notice info !m-0" role="status">
             {scanBlockedReason}
           </div>
+        ) : null}
+
+        {isOwner && project.github_repo_full_name ? (
+          <GitHubBotInstallPrompt
+            projectId={project.id}
+            repoFullName={project.github_repo_full_name}
+            variant="banner"
+          />
         ) : null}
 
         {error ? (

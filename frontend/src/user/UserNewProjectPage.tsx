@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { GitHubBotInstallPrompt } from "../components/GitHubBotInstallPrompt";
 import { LoadingMark } from "../components/LoadingMark";
 import { BuiPageHeader } from "../components/boardui/MarketingWidgets";
 import { api } from "../lib/api";
@@ -450,6 +451,12 @@ export function UserNewProjectPage() {
                       </div>
                     </div>
                   </div>
+
+                  <GitHubBotInstallPrompt
+                    repoFullName={selectedRepo.full_name}
+                    variant="inline"
+                    className="mx-4 mb-3"
+                  />
 
                   <div className="rr-row np-config-row">
                     <div className="rr-meta">

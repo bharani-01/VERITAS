@@ -4,6 +4,7 @@ import base64
 from datetime import timedelta
 import json
 import logging
+import re
 import secrets
 import time
 from typing import Any
@@ -87,25 +88,58 @@ def _build_github_app_jwt() -> str:
     return f"{header}.{payload}.{_b64url(sig)}"
 
 
+def _github_app_headers() -> dict[str, str]:
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {_build_github_app_jwt()}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _get_app_installation(
+    owner_repo: str,
+    *,
+    client: httpx.Client | None = None,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return GitHub App installation metadata for ``owner/repo``, or ``None`` if not installed."""
+    if not github_app_configured():
+        return None
+    try:
+        app_headers = headers or _github_app_headers()
+        if client is not None:
+            inst_resp = client.get(f"{GITHUB_API}/repos/{owner_repo}/installation", headers=app_headers)
+        else:
+            with httpx.Client(timeout=12.0) as local_client:
+                inst_resp = local_client.get(f"{GITHUB_API}/repos/{owner_repo}/installation", headers=app_headers)
+        if inst_resp.status_code != 200:
+            return None
+        data = inst_resp.json() or {}
+        inst_id = data.get("id")
+        if not inst_id:
+            return None
+        account = data.get("account") or {}
+        return {
+            "id": int(inst_id),
+            "account_login": account.get("login"),
+            "html_url": data.get("html_url"),
+        }
+    except Exception as exc:
+        logging.getLogger(__name__).debug("GitHub App installation lookup skipped for %s: %s", owner_repo, str(exc)[:160])
+    return None
+
+
 def _resolve_app_installation_token(owner_repo: str) -> str | None:
     if not github_app_configured():
         return None
     try:
-        jwt_tok = _build_github_app_jwt()
-        app_headers = {
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {jwt_tok}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
+        app_headers = _github_app_headers()
         with httpx.Client(timeout=12.0) as client:
-            inst_resp = client.get(f"{GITHUB_API}/repos/{owner_repo}/installation", headers=app_headers)
-            if inst_resp.status_code != 200:
-                return None
-            inst_id = (inst_resp.json() or {}).get("id")
-            if not inst_id:
+            inst = _get_app_installation(owner_repo, client=client, headers=app_headers)
+            if not inst:
                 return None
             tok_resp = client.post(
-                f"{GITHUB_API}/app/installations/{inst_id}/access_tokens",
+                f"{GITHUB_API}/app/installations/{inst['id']}/access_tokens",
                 headers=app_headers,
             )
             if tok_resp.status_code in (200, 201):
@@ -113,6 +147,44 @@ def _resolve_app_installation_token(owner_repo: str) -> str | None:
     except Exception as exc:
         logging.getLogger(__name__).debug("GitHub App installation token unavailable for %s: %s", owner_repo, str(exc)[:160])
     return None
+
+
+def bot_installation_status(*, repo_full_name: str | None = None) -> dict[str, Any]:
+    """Check whether the VERITAS AutoFix GitHub App is installed on ``repo_full_name``."""
+    normalized: str | None = None
+    if repo_full_name is not None:
+        cleaned = repo_full_name.strip().strip("/")
+        if cleaned:
+            if ".." in cleaned or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", cleaned):
+                raise HTTPException(status_code=400, detail="Repository must be in 'owner/name' format.")
+            normalized = cleaned
+
+    app_info = github_app_status()
+    if not app_info["github_app_configured"]:
+        return {
+            "configured": False,
+            "installed": False,
+            "installation_id": None,
+            "account_login": None,
+            "installation_url": None,
+            "bot_name": app_info["bot_name"],
+            "github_app_slug": app_info["github_app_slug"],
+            "install_url": None,
+            "repo_full_name": normalized,
+        }
+
+    inst = _get_app_installation(normalized) if normalized else None
+    return {
+        "configured": True,
+        "installed": bool(inst),
+        "installation_id": inst["id"] if inst else None,
+        "account_login": inst.get("account_login") if inst else None,
+        "installation_url": inst.get("html_url") if inst else None,
+        "bot_name": app_info["bot_name"],
+        "github_app_slug": app_info["github_app_slug"],
+        "install_url": app_info["install_url"],
+        "repo_full_name": normalized,
+    }
 
 
 def resolve_bot_token(
@@ -251,6 +323,7 @@ def connection_status(db: Session, user: Any) -> dict:
         "avatar_url": conn.avatar_url if conn else None,
         "scopes": conn.scopes if conn else None,
         "connected_at": conn.connected_at if conn else None,
+        "autofix_app": github_app_status(),
     }
 
 

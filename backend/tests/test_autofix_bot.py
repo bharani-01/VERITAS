@@ -191,7 +191,14 @@ def _install_github_mock(
             recorded["install_auths"].append(auth)
             if not app_installed:
                 return httpx.Response(404, json={"message": "Not Found"})
-            return httpx.Response(200, json={"id": 777})
+            return httpx.Response(
+                200,
+                json={
+                    "id": 777,
+                    "account": {"login": repo_full_name.split("/")[0]},
+                    "html_url": "https://github.com/settings/installations/777",
+                },
+            )
         if request.method == "POST" and path == "/app/installations/777/access_tokens":
             recorded["install_auths"].append(auth)
             return httpx.Response(201, json={"token": "ghs_mock_installation_token"})
@@ -293,6 +300,49 @@ def test_fix_pr_falls_back_with_bot_noreply_when_app_not_installed(client: TestC
         == "370767269+veritas-autofix[bot]@users.noreply.github.com"
     )
     assert recorded["check_runs"] == []
+
+
+def test_bot_installation_status_and_verify_endpoint(client: TestClient, monkeypatch):
+    ctx = _setup_repo_with_vulns()
+    _set_test_github_app(monkeypatch)
+    _install_github_mock(monkeypatch, app_installed=False)
+
+    _login(client, "bot_owner@example.com")
+    st_resp = client.get("/workspace/github/status")
+    assert st_resp.status_code == 200, st_resp.text
+    autofix_app = st_resp.json()["autofix_app"]
+    assert autofix_app["github_app_configured"] is True
+    assert autofix_app["github_app_slug"] == "veritas-autofix"
+    assert autofix_app["install_url"] == "https://github.com/apps/veritas-autofix/installations/new"
+
+    before_repo = client.get("/workspace/github/bot-status?repo=sec-owner/autofix-app")
+    assert before_repo.status_code == 200, before_repo.text
+    assert before_repo.json()["installed"] is False
+    assert before_repo.json()["installation_id"] is None
+    assert before_repo.json()["install_url"] == "https://github.com/apps/veritas-autofix/installations/new"
+
+    before_proj = client.get(f"/workspace/github/bot-status?project_id={ctx['project_id']}")
+    assert before_proj.status_code == 200, before_proj.text
+    assert before_proj.json()["installed"] is False
+    assert before_proj.json()["repo_full_name"] == "sec-owner/autofix-app"
+
+    bad_repo = client.get("/workspace/github/bot-status?repo=../bad/path")
+    assert bad_repo.status_code == 400
+
+    # Simulate user installing veritas-autofix on GitHub and clicking Verify
+    _install_github_mock(monkeypatch, app_installed=True)
+    after_proj = client.get(f"/workspace/github/bot-status?project_id={ctx['project_id']}")
+    assert after_proj.status_code == 200, after_proj.text
+    verified = after_proj.json()
+    assert verified["installed"] is True
+    assert verified["installation_id"] == 777
+    assert verified["account_login"] == "sec-owner"
+    assert verified["installation_url"] == "https://github.com/settings/installations/777"
+
+    _make_active_user("outsider@example.com")
+    _login(client, "outsider@example.com")
+    denied = client.get(f"/workspace/github/bot-status?project_id={ctx['project_id']}")
+    assert denied.status_code == 404
 
 
 def test_pr_webhook_syncs_merged_status_and_triggers(client: TestClient, monkeypatch):
