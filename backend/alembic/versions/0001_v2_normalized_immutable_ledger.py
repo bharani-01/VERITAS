@@ -16,6 +16,7 @@ depends_on = None
 
 def upgrade() -> None:
     bind = op.get_bind()
+    Base.metadata.create_all(bind=bind, checkfirst=True)
     apply_v2_ledger_ddl(bind)
 
 

@@ -628,6 +628,8 @@ def create_finding_fix_pr(
         pr_title=plan["pr_title"],
         pr_body=final_body,
         verify_owner_repo_id=project.github_repo_id,
+        as_bot=True,
+        labels=["veritas-autofix", "security"],
     )
 
     updated_finding = append_finding_remediation_pr(
@@ -667,6 +669,7 @@ def create_finding_fix_pr(
         "base_branch": pr_result["base_branch"],
         "target_file": commit_target_path,
         "patch_mode": patch_mode,
+        "actor_mode": pr_result.get("actor_mode") or "oauth_bot_identity",
         "reused_existing": bool(pr_result.get("reused_existing")),
         "commit_message": plan["commit_message"],
         "pr_title": plan["pr_title"],

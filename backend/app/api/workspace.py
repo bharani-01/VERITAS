@@ -20,11 +20,13 @@ from app.core.security import token_hash
 from app.core.time import is_expired
 from app.models import AuthSession
 from app.schemas.workspace import (
+    AutofixRunIn,
     FindingFixPrCreate,
     FindingStatusPatch,
     FindingStatusUpdate,
     FindingSuppressCreate,
     NotificationPrefsUpdate,
+    ProjectAutofixPolicyUpdate,
     ProjectCreate,
     ProjectMemberIn,
     ProjectMemberRespondIn,
@@ -33,14 +35,21 @@ from app.schemas.workspace import (
     ScanCreate,
     SuppressionReviewIn,
 )
+from app.services import autofix_bot as autofix_svc
 from app.services import github as github_svc
 from app.services import notifications as notif_svc
 from app.services import projects as project_svc
 from app.services.audit import audit
 from app.services.compliance import evaluate_scan_compliance, render_compliance_certificate_html
+from app.services.store_autofix import (
+    append_project_autofix_policy,
+    get_project_autofix_policy,
+    list_autofix_jobs,
+    record_autofix_job,
+)
 from app.services.store_common import UserView
 from app.services.store_identity import get_user_by_id
-from app.services.store_scans import get_latest_sbom, get_scan as get_scan_v2, list_scan_findings
+from app.services.store_scans import get_latest_sbom, get_scan as get_scan_v2, list_scan_findings, list_scans
 from app.services.ws_hub import workspace_broadcaster
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
@@ -1099,6 +1108,25 @@ def open_finding_fix_pr(
         pr_body=body.pr_body,
         base_branch=body.base_branch,
     )
+    record_autofix_job(
+        db,
+        project_id=res["project_id"],
+        scan_id=res["scan_id"],
+        trigger_source="manual_single",
+        mode=str(res.get("patch_mode") or "single_finding"),
+        target_file=res.get("target_file"),
+        finding_ids=[finding_id],
+        triggered_by_user_id=user.id,
+        status="reused" if res.get("reused_existing") else "opened",
+        pr_url=res.get("pr_url"),
+        pr_number=res.get("pr_number"),
+        branch_name=res.get("branch_name"),
+        base_branch=res.get("base_branch"),
+        actor_mode=str(res.get("actor_mode") or "oauth_bot_identity"),
+        patch_count=1,
+        summary_text=str(res.get("pr_title") or "VERITAS AutoFix PR"),
+        commit=False,
+    )
     audit(
         db,
         request,
@@ -1115,6 +1143,184 @@ def open_finding_fix_pr(
         },
         status_code=200,
     )
+    db.commit()
+    return res
+
+
+# ============================================================================
+# VERITAS AutoFix Bot (`veritas-autofix[bot]`)
+# ============================================================================
+
+
+@router.get("/autofix/status")
+def get_autofix_status(
+    user: UserView = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    rows = project_svc.list_projects_with_roles(db, user)
+    project_ids = [p.id for p, _, _ in rows]
+    name_map = {p.id: p.name for p, _, _ in rows}
+    status = autofix_svc.autofix_bot_status(db, project_ids=project_ids)
+    policies = []
+    for p, role, _ in rows:
+        pol = autofix_svc.public_autofix_policy(get_project_autofix_policy(db, p.id))
+        pol["project_name"] = p.name
+        pol["github_repo_full_name"] = p.github_repo_full_name
+        pol["github_default_branch"] = p.github_default_branch
+        pol["my_role"] = role
+        policies.append(pol)
+    jobs = [
+        autofix_svc.public_autofix_job(j, project_name=name_map.get(j.project_id))
+        for j in list_autofix_jobs(db, project_ids=project_ids, limit=100)
+    ]
+    return {
+        "bot": status,
+        "policies": policies,
+        "jobs": jobs,
+    }
+
+
+@router.get("/autofix/jobs")
+def list_workspace_autofix_jobs(
+    project_id: str | None = Query(default=None),
+    limit: int = Query(default=80, ge=1, le=200),
+    user: UserView = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    rows = project_svc.list_projects_with_roles(db, user)
+    allowed_ids = [p.id for p, _, _ in rows]
+    name_map = {p.id: p.name for p, _, _ in rows}
+    if project_id and project_id not in allowed_ids:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    jobs = list_autofix_jobs(
+        db,
+        project_ids=None if project_id else allowed_ids,
+        project_id=project_id,
+        limit=limit,
+    )
+    return {
+        "items": [autofix_svc.public_autofix_job(j, project_name=name_map.get(j.project_id)) for j in jobs],
+        "total": len(jobs),
+    }
+
+
+@router.get("/projects/{project_id}/autofix")
+def get_project_autofix(
+    project_id: str,
+    user: UserView = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    project, role = project_svc.get_project_with_role(db, user, project_id)
+    pol = autofix_svc.public_autofix_policy(get_project_autofix_policy(db, project.id))
+    pol["my_role"] = role
+    jobs = [
+        autofix_svc.public_autofix_job(j, project_name=project.name)
+        for j in list_autofix_jobs(db, project_id=project.id, limit=50)
+    ]
+    return {
+        "policy": pol,
+        "jobs": jobs,
+        "bot": github_svc.github_app_status(),
+    }
+
+
+@router.patch("/projects/{project_id}/autofix")
+def update_project_autofix(
+    project_id: str,
+    payload: ProjectAutofixPolicyUpdate,
+    request: Request,
+    user: UserView = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    project = project_svc.get_owned_project(
+        db,
+        user,
+        project_id,
+        allowed_roles={"owner"},
+        require_write=True,
+    )
+    before = autofix_svc.public_autofix_policy(get_project_autofix_policy(db, project.id))
+    updated = append_project_autofix_policy(
+        db,
+        project.id,
+        actor_user_id=user.id,
+        **payload.model_dump(exclude_unset=True),
+    )
+    after = autofix_svc.public_autofix_policy(updated)
+    audit(
+        db,
+        request,
+        "project_autofix_policy_updated",
+        actor=user,
+        target=user,
+        before=before,
+        after=after,
+        status_code=200,
+    )
+    db.commit()
+    return {"policy": after}
+
+
+@router.post("/projects/{project_id}/autofix/run")
+def trigger_project_autofix(
+    project_id: str,
+    request: Request,
+    payload: AutofixRunIn | None = None,
+    user: UserView = Depends(get_current_user),
+    db: Session = Depends(db_session),
+):
+    project, _ = project_svc.get_project_with_role(
+        db,
+        user,
+        project_id,
+        allowed_roles={"owner", "security_lead"},
+        require_write=True,
+    )
+    body = payload or AutofixRunIn()
+    scan = None
+    if body.scan_id:
+        scan = get_scan_v2(db, body.scan_id)
+        if not scan or scan.project_id != project.id:
+            raise HTTPException(status_code=404, detail="Scan not found in this project.")
+    else:
+        recent = [
+            s
+            for s in list_scans(db, project_id=project.id, limit=20)
+            if s.status == "completed"
+            or (s.status == "failed" and (s.error_message or "").startswith("Severity policy failed"))
+        ]
+        if not recent:
+            raise HTTPException(
+                status_code=400,
+                detail="No completed scans exist yet for this project. Run a scan first.",
+            )
+        scan = recent[0]
+
+    res = autofix_svc.run_autofix_for_scan(
+        db,
+        user,
+        scan,
+        project,
+        trigger_source="manual_batch",
+        min_severity=body.min_severity,
+        max_prs=body.max_prs,
+    )
+    audit(
+        db,
+        request,
+        "project_autofix_run",
+        actor=user,
+        target=user,
+        after={
+            "project_id": project.id,
+            "scan_id": scan.id,
+            "prs_opened": res["prs_opened"],
+            "prs_reused": res["prs_reused"],
+            "patched_findings_count": res["patched_findings_count"],
+        },
+        status_code=200,
+    )
+    db.commit()
     return res
 
 

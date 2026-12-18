@@ -588,3 +588,75 @@ class NotificationStatusHistory(Base):
     state: Mapped[str] = mapped_column(String(24), nullable=False, default="unread")  # unread | read | archived
     actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users_hub.id"), nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ProjectAutofixPolicy(Base):
+    """Append-only VERITAS AutoFix Bot configuration policy per project."""
+
+    __tablename__ = "project_autofix_policies"
+    __table_args__ = (
+        UniqueConstraint("project_id", "version_seq", name="uq_proj_autofix_policy_ver"),
+        Index("ix_proj_autofix_policy_lookup", "project_id", "version_seq"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects_hub.id"), nullable=False, index=True)
+    version_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_open_pr_on_scan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    batch_manifest_prs: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    min_severity: Mapped[str] = mapped_column(String(16), nullable=False, default="high")
+    max_prs_per_scan: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    include_sca: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    include_sast: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    include_iac: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    pr_commands_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users_hub.id"), nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AutofixJob(Base):
+    """Immutable hub record for each VERITAS AutoFix Bot remediation job."""
+
+    __tablename__ = "autofix_jobs"
+    __table_args__ = (
+        Index("ix_autofix_jobs_project_created", "project_id", "created_at"),
+        Index("ix_autofix_jobs_scan", "scan_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects_hub.id"), nullable=False, index=True)
+    scan_id: Mapped[str | None] = mapped_column(ForeignKey("scans_hub.id"), nullable=True)
+    trigger_source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual_batch")
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="batch_manifest")
+    target_file: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    finding_ids_blob_sha256: Mapped[str | None] = mapped_column(
+        ForeignKey("raw_payload_blobs.sha256_hash"), nullable=True
+    )
+    triggered_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users_hub.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AutofixJobEvent(Base):
+    """Append-only lifecycle state log for veritas-autofix PRs (opened/reused/merged/closed/skipped/failed)."""
+
+    __tablename__ = "autofix_job_events"
+    __table_args__ = (
+        UniqueConstraint("job_id", "version_seq", name="uq_autofix_job_event_ver"),
+        Index("ix_autofix_job_events_lookup", "job_id", "version_seq"),
+        Index("ix_autofix_job_events_pr", "pr_number"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    job_id: Mapped[str] = mapped_column(ForeignKey("autofix_jobs.id"), nullable=False, index=True)
+    version_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="opened", index=True)
+    pr_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    branch_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    base_branch: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    actor_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="oauth_bot_identity")
+    patch_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

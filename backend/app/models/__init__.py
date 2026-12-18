@@ -20,6 +20,8 @@ from app.models.identity_v2 import (
 )
 from app.models.ledger_v2 import EntityStateHistory
 from app.models.workspace_v2 import (
+    AutofixJob,
+    AutofixJobEvent,
     CveIntelVersion,
     FindingAiTriage,
     FindingCountermeasure,
@@ -29,6 +31,7 @@ from app.models.workspace_v2 import (
     FindingWorkflowHistory,
     NotificationHub,
     NotificationStatusHistory,
+    ProjectAutofixPolicy,
     ProjectConfigVersion,
     ProjectHub,
     ProjectMembershipHistory,
@@ -102,6 +105,9 @@ __all__ = [
     "ScanSbomLicenseCount",
     "NotificationHub",
     "NotificationStatusHistory",
+    "ProjectAutofixPolicy",
+    "AutofixJob",
+    "AutofixJobEvent",
 ]
 
 

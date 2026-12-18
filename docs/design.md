@@ -10,7 +10,7 @@
 |------|------|-----------|
 | Auth & Shared Reports | `/`, `/signup`, `/forgot`, `/reset`, `/verify`, `/report/:token` | `frontend/src/components/AuthShell.tsx`, `frontend/src/styles/auth-redesign.css`, `frontend/src/pages/` |
 | Admin | `/admin/`, `/admin/directory`, `/admin/directory/:userId`, `/admin/files`, `/admin/audit`, `/admin/security`, `/admin/profile`, `/admin/settings` | `frontend/src/admin/` (`AdminShell.tsx`, `AdminNav.tsx`) |
-| User | `/user/`, `/user/projects`, `/user/projects/new`, `/user/projects/:projectId`, `/user/projects/:projectId/scans/:scanId`, `/user/pentesting`, `/user/notifications`, `/user/profile`, `/user/settings` | `frontend/src/user/` (`UserShell.tsx`, `UserNav.tsx`) |
+| User | `/user/`, `/user/projects`, `/user/projects/new`, `/user/projects/:projectId`, `/user/projects/:projectId/scans/:scanId`, `/user/autofix`, `/user/pentesting`, `/user/notifications`, `/user/profile`, `/user/settings` | `frontend/src/user/` (`UserShell.tsx`, `UserNav.tsx`) |
 
 - Admin (`/admin/`) and User (`/user/`) maintain separate navigation components (`AdminNav` and `UserNav`) and separate shell layouts (`AdminShell` and `UserShell`).
 - Shared UI building blocks live in `frontend/src/components/` and `frontend/src/components/boardui/` (`Button.tsx`, `Chip.tsx`, `MarketingWidgets.tsx`, `Switch.tsx`, `ThemeToggle.tsx`), along with shared `lib/` helpers.

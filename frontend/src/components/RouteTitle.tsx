@@ -34,6 +34,7 @@ function titleForPath(pathname: string): string {
   if (/^\/user\/projects\/[^/]+\/scans\/[^/]+/.test(pathname)) return "Scan details";
   if (/^\/user\/projects\/[^/]+/.test(pathname)) return "Scans";
   if (pathname.startsWith("/user/projects")) return "Projects";
+  if (pathname.startsWith("/user/autofix")) return "AutoFix Bot";
   if (pathname.startsWith("/user/pentesting")) return "Pentesting";
   if (pathname.startsWith("/user/profile")) return "Profile";
   if (pathname.startsWith("/user/settings")) return "Settings";

@@ -163,15 +163,19 @@ def list_projects(db: Session, *, owner_user_id: str | None = None, ids: list[st
     return [_hydrate_project(db, r) for r in rows]
 
 
-def find_projects_for_webhook_repo(db: Session, repo_id: int) -> list[ProjectView]:
-    rows = db.execute(
-        text(
-            "SELECT * FROM v_projects_current "
-            "WHERE github_repo_id = :rid AND auto_scan_on_push = :t "
-            "ORDER BY created_at DESC"
-        ),
-        {"rid": int(repo_id), "t": True},
-    ).mappings().all()
+def find_projects_for_webhook_repo(
+    db: Session,
+    repo_id: int,
+    *,
+    include_inactive_push: bool = False,
+) -> list[ProjectView]:
+    sql = "SELECT * FROM v_projects_current WHERE github_repo_id = :rid"
+    params: dict[str, Any] = {"rid": int(repo_id)}
+    if not include_inactive_push:
+        sql += " AND auto_scan_on_push = :t"
+        params["t"] = True
+    sql += " ORDER BY created_at DESC"
+    rows = db.execute(text(sql), params).mappings().all()
     return [_hydrate_project(db, r) for r in rows]
 
 

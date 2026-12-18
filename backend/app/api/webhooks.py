@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session
 from app.core.crypto import decrypt_secret
 from app.core.database import db_session
 from app.core.logging import log_action
+from app.services import autofix_bot as autofix_svc
 from app.services import projects as project_svc
 from app.services.store_common import ProjectView
 from app.services.store_projects import find_projects_for_webhook_repo
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+_HANDLED_EVENTS = {"push", "pull_request", "issue_comment"}
 
 
 def _verify_signature(*, secret: str, body: bytes, signature_header: str | None) -> bool:
@@ -33,12 +35,13 @@ async def github_webhook(
     x_github_event: str | None = Header(default=None, alias="X-GitHub-Event"),
     x_github_delivery: str | None = Header(default=None, alias="X-GitHub-Delivery"),
 ):
-    """GitHub push webhook — no session cookie. Verifies HMAC per project secret."""
+    """GitHub webhook handler (`push`, `pull_request`, `issue_comment`) with per-project HMAC verification."""
     body = await request.body()
     if x_github_event == "ping":
         log_action("WEBHOOK", "github_ping", status=200, extra={"delivery": x_github_delivery})
         return {"ok": True, "pong": True}
-    if x_github_event and x_github_event != "push":
+    ev_name = (x_github_event or "push").strip().lower()
+    if x_github_event and ev_name not in _HANDLED_EVENTS:
         log_action(
             "WEBHOOK",
             "github_ignored_event",
@@ -57,8 +60,12 @@ async def github_webhook(
     if repo_id is None:
         return {"ok": True, "skipped": "no_repo"}
 
-    # Match candidate projects that have this repo + auto-scan; verify signature against each secret.
-    candidates = find_projects_for_webhook_repo(db, int(repo_id))
+    # Match candidate projects that have this repo + webhook secret; verify signature against each secret.
+    candidates = find_projects_for_webhook_repo(
+        db,
+        int(repo_id),
+        include_inactive_push=(ev_name in {"pull_request", "issue_comment"}),
+    )
     if not candidates:
         return {"ok": True, "skipped": "no_project"}
 
@@ -80,9 +87,21 @@ async def github_webhook(
             "WEBHOOK",
             "github_invalid_signature",
             status=401,
-            extra={"repo_id": repo_id, "delivery": x_github_delivery},
+            extra={"repo_id": repo_id, "event": ev_name, "delivery": x_github_delivery},
         )
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+
+    if ev_name == "pull_request":
+        result = autofix_svc.handle_github_pull_request_event(db, payload=payload, project=matched)
+        result["delivery"] = x_github_delivery
+        log_action("WEBHOOK", "github_pull_request", target=matched.name, status=200, extra=result)
+        return result
+
+    if ev_name == "issue_comment":
+        result = autofix_svc.handle_github_issue_comment_event(db, payload=payload, project=matched)
+        result["delivery"] = x_github_delivery
+        log_action("WEBHOOK", "github_issue_comment", target=matched.name, status=200, extra=result)
+        return result
 
     result = project_svc.handle_github_push_event(db, payload=payload, project=matched)
     result["delivery"] = x_github_delivery

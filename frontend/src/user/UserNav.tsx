@@ -7,6 +7,7 @@ import {
   RiFolderShield2Line,
   RiHomeLine,
   RiLogoutBoxRLine,
+  RiRobot2Line,
   RiSearchLine,
   RiSettings4Line,
   RiSideBarFill,
@@ -66,6 +67,7 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
   const homeActive = pathname === "/user" || pathname === "/user/";
   const projectsActive =
     pathname.startsWith("/user/projects") || pathname.startsWith("/user/scans");
+  const autofixActive = pathname.startsWith("/user/autofix");
   const pentestingActive = pathname.startsWith("/user/pentesting");
   const profileActive = pathname.startsWith("/user/profile");
   const settingsActive = pathname.startsWith("/user/settings");
@@ -119,6 +121,7 @@ export function UserNav({ user, collapsed, mobileOpen, onCloseMobile, onToggle, 
   const primaryEntries: NavEntry[] = [
     { key: "home", label: "Overview", to: "/user/", active: homeActive, icon: RiHomeLine },
     { key: "projects", label: "Projects", to: "/user/projects", active: projectsActive, icon: RiFolderShield2Line },
+    { key: "autofix", label: "AutoFix Bot", to: "/user/autofix", active: autofixActive, icon: RiRobot2Line },
     {
       key: "pentesting",
       label: "Pentesting",

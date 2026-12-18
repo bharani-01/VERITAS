@@ -63,10 +63,15 @@ IMMUTABLE_TABLES: tuple[str, ...] = (
     "scan_sbom_license_counts",
     "notifications_hub",
     "notification_status_history",
+    "project_autofix_policies",
+    "autofix_jobs",
+    "autofix_job_events",
     "entity_state_history",
 )
 
 V2_VIEWS: tuple[str, ...] = (
+    "v_autofix_jobs_current",
+    "v_project_autofix_policies_current",
     "v_admin_state_timeline",
     "v_notifications_current",
     "v_cve_intel_current",
@@ -358,6 +363,44 @@ def _sqlite_views_sql() -> list[str]:
         LEFT JOIN st ON st.notification_id = n.id AND st.rn = 1
         """,
         """
+        CREATE VIEW IF NOT EXISTS v_project_autofix_policies_current AS
+        WITH ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY version_seq DESC) AS rn
+            FROM project_autofix_policies
+        )
+        SELECT * FROM ranked WHERE rn = 1
+        """,
+        """
+        CREATE VIEW IF NOT EXISTS v_autofix_jobs_current AS
+        WITH ev AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY version_seq DESC) AS rn
+            FROM autofix_job_events
+        )
+        SELECT
+            j.id,
+            j.project_id,
+            j.scan_id,
+            j.trigger_source,
+            j.mode,
+            j.target_file,
+            j.finding_ids_blob_sha256,
+            j.triggered_by_user_id,
+            j.created_at,
+            ev.version_seq,
+            COALESCE(ev.status, 'skipped') AS status,
+            ev.pr_url,
+            ev.pr_number,
+            ev.branch_name,
+            ev.base_branch,
+            COALESCE(ev.actor_mode, 'oauth_bot_identity') AS actor_mode,
+            COALESCE(ev.patch_count, 0) AS patch_count,
+            ev.error_message,
+            ev.summary_text,
+            ev.recorded_at AS updated_at
+        FROM autofix_jobs j
+        LEFT JOIN ev ON ev.job_id = j.id AND ev.rn = 1
+        """,
+        """
         CREATE VIEW IF NOT EXISTS v_admin_state_timeline AS
         SELECT
             h.ledger_seq,
@@ -638,6 +681,38 @@ def _pg_views_sql() -> list[str]:
         FROM entity_state_history h
         LEFT JOIN v_users_current u ON u.id = h.actor_user_id
         """,
+        """
+        CREATE OR REPLACE VIEW v_project_autofix_policies_current AS
+        SELECT DISTINCT ON (project_id) * FROM project_autofix_policies ORDER BY project_id, version_seq DESC
+        """,
+        """
+        CREATE OR REPLACE VIEW v_autofix_jobs_current AS
+        SELECT
+            j.id,
+            j.project_id,
+            j.scan_id,
+            j.trigger_source,
+            j.mode,
+            j.target_file,
+            j.finding_ids_blob_sha256,
+            j.triggered_by_user_id,
+            j.created_at,
+            ev.version_seq,
+            COALESCE(ev.status, 'skipped') AS status,
+            ev.pr_url,
+            ev.pr_number,
+            ev.branch_name,
+            ev.base_branch,
+            COALESCE(ev.actor_mode, 'oauth_bot_identity') AS actor_mode,
+            COALESCE(ev.patch_count, 0) AS patch_count,
+            ev.error_message,
+            ev.summary_text,
+            ev.recorded_at AS updated_at
+        FROM autofix_jobs j
+        LEFT JOIN (
+            SELECT DISTINCT ON (job_id) * FROM autofix_job_events ORDER BY job_id, version_seq DESC
+        ) ev ON ev.job_id = j.id
+        """,
     ]
 
 
@@ -669,6 +744,7 @@ def _apply_ddl_on_conn(conn: Connection, dialect: str) -> None:
             "CREATE INDEX IF NOT EXISTS ix_brin_http_events_created ON http_request_events USING BRIN (created_at)",
             "CREATE INDEX IF NOT EXISTS ix_brin_scan_state_recorded ON scan_state_history USING BRIN (recorded_at)",
             "CREATE INDEX IF NOT EXISTS ix_brin_finding_wf_recorded ON finding_workflow_history USING BRIN (recorded_at)",
+            "CREATE INDEX IF NOT EXISTS ix_brin_autofix_ev_recorded ON autofix_job_events USING BRIN (recorded_at)",
         ):
             conn.exec_driver_sql(stmt)
         for view_sql in _pg_views_sql():

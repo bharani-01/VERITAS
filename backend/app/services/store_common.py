@@ -393,3 +393,44 @@ class SbomView:
     @property
     def sbom_json(self) -> str:
         return json.dumps(self.sbom)
+
+
+@dataclass
+class ProjectAutofixPolicyView:
+    project_id: str
+    version_seq: int
+    enabled: bool
+    auto_open_pr_on_scan: bool
+    batch_manifest_prs: bool
+    min_severity: str
+    max_prs_per_scan: int
+    include_sca: bool
+    include_sast: bool
+    include_iac: bool
+    pr_commands_enabled: bool
+    actor_user_id: str | None
+    updated_at: datetime | None
+
+
+@dataclass
+class AutofixJobView:
+    id: str
+    project_id: str
+    scan_id: str | None
+    trigger_source: str
+    mode: str
+    target_file: str | None
+    finding_ids: list[str]
+    triggered_by_user_id: str | None
+    status: str
+    pr_url: str | None
+    pr_number: int | None
+    branch_name: str | None
+    base_branch: str | None
+    actor_mode: str
+    patch_count: int
+    error_message: str | None
+    summary_text: str | None
+    version_seq: int
+    created_at: datetime
+    updated_at: datetime

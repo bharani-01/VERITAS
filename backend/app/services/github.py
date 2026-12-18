@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 from datetime import timedelta
+import json
 import logging
 import secrets
+import time
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -12,6 +14,11 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.config import (
+    autofix_bot_email,
+    autofix_bot_name,
+    github_app_id,
+    github_app_private_key,
+    github_app_slug,
     github_client_id,
     github_client_secret,
     github_env_file_found,
@@ -37,6 +44,90 @@ _oauth_states: dict[str, str] = {}
 
 def github_configured() -> bool:
     return bool(github_client_id() and github_client_secret() and github_redirect_uri())
+
+
+def github_app_configured() -> bool:
+    return bool(github_app_id() and github_app_private_key())
+
+
+def github_app_status() -> dict[str, Any]:
+    """Presence-only status for VERITAS AutoFix Bot / GitHub App identity."""
+    slug = github_app_slug() or "veritas-autofix"
+    configured = github_app_configured()
+    return {
+        "bot_name": autofix_bot_name(),
+        "bot_email": autofix_bot_email(),
+        "github_app_configured": configured,
+        "github_app_slug": slug,
+        "install_url": f"https://github.com/apps/{slug}/installations/new" if configured else None,
+        "default_mode": "github_app_bot" if configured else "oauth_bot_identity",
+    }
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _build_github_app_jwt() -> str:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    app_id = github_app_id()
+    pem = github_app_private_key()
+    if not app_id or not pem:
+        raise RuntimeError("GitHub App credentials not configured.")
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    payload = _b64url(
+        json.dumps({"iat": now - 60, "exp": now + 540, "iss": app_id}, separators=(",", ":")).encode("utf-8")
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    private_key = serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
+    sig = private_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())  # type: ignore[union-attr]
+    return f"{header}.{payload}.{_b64url(sig)}"
+
+
+def _resolve_app_installation_token(owner_repo: str) -> str | None:
+    if not github_app_configured():
+        return None
+    try:
+        jwt_tok = _build_github_app_jwt()
+        app_headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {jwt_tok}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        with httpx.Client(timeout=12.0) as client:
+            inst_resp = client.get(f"{GITHUB_API}/repos/{owner_repo}/installation", headers=app_headers)
+            if inst_resp.status_code != 200:
+                return None
+            inst_id = (inst_resp.json() or {}).get("id")
+            if not inst_id:
+                return None
+            tok_resp = client.post(
+                f"{GITHUB_API}/app/installations/{inst_id}/access_tokens",
+                headers=app_headers,
+            )
+            if tok_resp.status_code in (200, 201):
+                return (tok_resp.json() or {}).get("token")
+    except Exception as exc:
+        logging.getLogger(__name__).debug("GitHub App installation token unavailable for %s: %s", owner_repo, str(exc)[:160])
+    return None
+
+
+def resolve_bot_token(
+    db: Session,
+    repo_user: Any,
+    *,
+    full_name: str,
+) -> tuple[str, str, GitHubConnView | None]:
+    """Return `(token, actor_mode, oauth_conn)` using GitHub App `[bot]` when installed, else owner OAuth."""
+    _, _, owner_repo = _parse_owner_repo(full_name)
+    app_tok = _resolve_app_installation_token(owner_repo)
+    if app_tok:
+        return app_tok, "github_app_bot", None
+    conn, oauth_tok = _access_token(db, repo_user)
+    return oauth_tok, "oauth_bot_identity", conn
 
 
 def github_config_report() -> dict:
@@ -637,25 +728,49 @@ def create_remediation_pr(
     pr_title: str,
     pr_body: str,
     verify_owner_repo_id: int | None = None,
+    as_bot: bool = False,
+    labels: list[str] | None = None,
 ) -> dict[str, Any]:
     """Create a remediation branch, commit file changes, and open a GitHub Pull Request."""
-    conn, token = _access_token(db, user)
     owner_login, _, owner_repo = _parse_owner_repo(full_name)
+    if as_bot:
+        token, actor_mode, conn = resolve_bot_token(db, user, full_name=owner_repo)
+    else:
+        conn, token = _access_token(db, user)
+        actor_mode = "oauth_bot_identity"
     clean_path = _sanitize_repo_file_path(file_path)
     quoted_path = quote(clean_path, safe="/")
     desired_branch = (branch_name or "").strip().strip("/")
     if not desired_branch or ".." in desired_branch:
         raise HTTPException(status_code=400, detail="Invalid remediation branch name.")
 
+    def _auth_fail():
+        if conn is not None:
+            _raise_github_auth(db, conn)
+        raise HTTPException(status_code=401, detail="GitHub bot installation token rejected by GitHub.")
+
+    def _mark_ok():
+        if conn is not None:
+            _note_github_ok(db, conn)
+
     with httpx.Client(timeout=25.0) as client:
-        repo = _verify_pr_repo_access(
-            client,
-            db,
-            conn,
-            token,
-            owner_repo=owner_repo,
-            verify_owner_repo_id=verify_owner_repo_id,
-        )
+        if conn is not None:
+            repo = _verify_pr_repo_access(
+                client,
+                db,
+                conn,
+                token,
+                owner_repo=owner_repo,
+                verify_owner_repo_id=verify_owner_repo_id,
+            )
+        else:
+            repo_resp = client.get(f"{GITHUB_API}/repos/{owner_repo}", headers=_github_headers(token))
+            if repo_resp.status_code == 401:
+                _auth_fail()
+            if repo_resp.status_code == 403:
+                _raise_github_forbidden()
+            repo_resp.raise_for_status()
+            repo = repo_resp.json()
         default_branch = (repo.get("default_branch") or "main").strip()
         target_base = (base_branch or default_branch).strip()
 
@@ -669,7 +784,7 @@ def create_remediation_pr(
             pulls_list = existing_pulls.json() or []
             if pulls_list:
                 existing = pulls_list[0]
-                _note_github_ok(db, conn)
+                _mark_ok()
                 return {
                     "pr_url": existing["html_url"],
                     "pr_number": int(existing["number"]),
@@ -678,6 +793,7 @@ def create_remediation_pr(
                     "base_branch": (existing.get("base") or {}).get("ref") or target_base,
                     "commit_sha": (existing.get("head") or {}).get("sha"),
                     "reused_existing": True,
+                    "actor_mode": actor_mode,
                 }
 
         # Resolve base branch SHA (fallback to default branch if ref is missing or not a branch).
@@ -692,7 +808,7 @@ def create_remediation_pr(
                 headers=_github_headers(token),
             )
         if ref_resp.status_code == 401:
-            _raise_github_auth(db, conn)
+            _auth_fail()
         if ref_resp.status_code == 403:
             _raise_github_forbidden()
         if ref_resp.status_code == 404:
@@ -717,7 +833,7 @@ def create_remediation_pr(
                 json={"ref": f"refs/heads/{active_branch}", "sha": base_sha},
             )
         if ref_create.status_code == 401:
-            _raise_github_auth(db, conn)
+            _auth_fail()
         if ref_create.status_code == 403:
             _raise_github_forbidden()
         if ref_create.status_code >= 400:
@@ -742,6 +858,11 @@ def create_remediation_pr(
             "content": base64.b64encode((file_content or "").encode("utf-8")).decode("ascii"),
             "branch": active_branch,
         }
+        if as_bot and actor_mode == "oauth_bot_identity":
+            put_payload["author"] = {
+                "name": autofix_bot_name(),
+                "email": autofix_bot_email(),
+            }
         if commit_sha_target:
             put_payload["sha"] = commit_sha_target
 
@@ -751,7 +872,7 @@ def create_remediation_pr(
             json=put_payload,
         )
         if put_resp.status_code == 401:
-            _raise_github_auth(db, conn)
+            _auth_fail()
         if put_resp.status_code == 403:
             _raise_github_forbidden()
         if put_resp.status_code >= 400:
@@ -772,7 +893,7 @@ def create_remediation_pr(
             },
         )
         if pr_resp.status_code == 401:
-            _raise_github_auth(db, conn)
+            _auth_fail()
         if pr_resp.status_code == 403:
             _raise_github_forbidden()
         if pr_resp.status_code == 422:
@@ -784,7 +905,7 @@ def create_remediation_pr(
             )
             if fallback_pulls.status_code == 200 and fallback_pulls.json():
                 existing = fallback_pulls.json()[0]
-                _note_github_ok(db, conn)
+                _mark_ok()
                 return {
                     "pr_url": existing["html_url"],
                     "pr_number": int(existing["number"]),
@@ -793,20 +914,78 @@ def create_remediation_pr(
                     "base_branch": target_base,
                     "commit_sha": commit_sha,
                     "reused_existing": True,
+                    "actor_mode": actor_mode,
                 }
             gh_msg = (pr_resp.json() or {}).get("message") or "validation failed"
             raise HTTPException(status_code=400, detail=f"GitHub could not open Pull Request: {gh_msg}.")
         pr_resp.raise_for_status()
         pr_data = pr_resp.json()
+        pr_num = int(pr_data["number"])
 
-    _note_github_ok(db, conn)
+        if labels:
+            try:
+                client.post(
+                    f"{GITHUB_API}/repos/{owner_repo}/issues/{pr_num}/labels",
+                    headers=_github_headers(token),
+                    json={"labels": [str(lb)[:50] for lb in labels[:6] if lb]},
+                )
+            except Exception:
+                pass
+        if commit_sha and actor_mode == "github_app_bot":
+            try:
+                client.post(
+                    f"{GITHUB_API}/repos/{owner_repo}/check-runs",
+                    headers=_github_headers(token),
+                    json={
+                        "name": autofix_bot_name(),
+                        "head_sha": commit_sha,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "output": {
+                            "title": "VERITAS AutoFix patch generated",
+                            "summary": f"Automated security remediation prepared on `{active_branch}`.",
+                        },
+                    },
+                )
+            except Exception:
+                pass
+
+    _mark_ok()
     return {
         "pr_url": pr_data["html_url"],
-        "pr_number": int(pr_data["number"]),
+        "pr_number": pr_num,
         "pr_state": pr_data.get("state") or "open",
         "branch_name": active_branch,
         "base_branch": target_base,
         "commit_sha": commit_sha,
         "reused_existing": False,
+        "actor_mode": actor_mode,
     }
+
+
+def post_pr_comment(
+    db: Session,
+    user: Any,
+    *,
+    full_name: str,
+    pr_number: int,
+    body: str,
+) -> bool:
+    """Post a bot status or slash-command reply on a GitHub Pull Request (fail-open)."""
+    try:
+        _, _, owner_repo = _parse_owner_repo(full_name)
+        token, _, conn = resolve_bot_token(db, user, full_name=owner_repo)
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                f"{GITHUB_API}/repos/{owner_repo}/issues/{int(pr_number)}/comments",
+                headers=_github_headers(token),
+                json={"body": body[:32000]},
+            )
+        if resp.status_code in (200, 201):
+            if conn is not None:
+                _note_github_ok(db, conn)
+            return True
+    except Exception as exc:
+        logging.getLogger(__name__).debug("PR comment post skipped: %s", str(exc)[:160])
+    return False
 

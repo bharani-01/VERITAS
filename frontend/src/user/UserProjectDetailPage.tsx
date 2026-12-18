@@ -15,6 +15,7 @@ import {
   RiNotification3Line,
   RiPlayFill,
   RiRadarLine,
+  RiRobot2Line,
   RiSearchLine,
   RiShieldCheckLine,
   RiTeamLine,
@@ -1479,6 +1480,33 @@ export function UserProjectDetailPage() {
                           />
                         </label>
                       </div>
+                    </div>
+
+                    {/* AutoFix Bot shortcut */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border pt-3.5">
+                      <div className="flex items-start gap-2.5">
+                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border-button-default bg-background-secondary-default text-accent-600 dark:text-accent-400">
+                          <RiRobot2Line className="size-4" aria-hidden />
+                        </span>
+                        <div className="flex flex-col">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-body-2-semibold text-text-primary">AutoFix Bot</span>
+                            <Chip variant="caption" color="purple">
+                              veritas-autofix[bot]
+                            </Chip>
+                          </div>
+                          <span className="text-caption-1-regular text-text-secondary">
+                            Configure automated fix PRs after scans, batch manifest upgrades, and PR /veritas commands.
+                          </span>
+                        </div>
+                      </div>
+                      <Link
+                        to="/user/autofix"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-semibold text-text-primary no-underline transition-colors hover:border-border-button-hover hover:bg-background-secondary-default"
+                      >
+                        <span>Configure AutoFix Bot</span>
+                        <RiArrowRightSLine className="size-4 text-text-tertiary" aria-hidden />
+                      </Link>
                     </div>
 
                     {/* Danger zone (Owner only) */}

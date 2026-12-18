@@ -152,3 +152,39 @@ def github_env_file_found() -> bool:
 GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "") or ""
 GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET", "") or ""
 GITHUB_REDIRECT_URI = os.getenv("GITHUB_REDIRECT_URI", "") or github_redirect_uri()
+
+
+def github_app_id() -> str:
+    reload_env()
+    return (os.getenv("GITHUB_APP_ID") or "").strip()
+
+
+def github_app_slug() -> str:
+    reload_env()
+    return (os.getenv("GITHUB_APP_SLUG") or "veritas-autofix").strip()
+
+
+def github_app_private_key() -> str:
+    reload_env()
+    pem = (os.getenv("GITHUB_APP_PRIVATE_KEY_PEM") or "").strip()
+    if pem:
+        return pem.replace("\\n", "\n")
+    key_path = (os.getenv("GITHUB_APP_PRIVATE_KEY_PATH") or "").strip()
+    if key_path:
+        p = Path(key_path)
+        if p.is_file():
+            try:
+                return p.read_text(encoding="utf-8").strip()
+            except Exception:
+                return ""
+    return ""
+
+
+def autofix_bot_name() -> str:
+    reload_env()
+    return (os.getenv("VERITAS_AUTOFIX_BOT_NAME") or "veritas-autofix[bot]").strip()
+
+
+def autofix_bot_email() -> str:
+    reload_env()
+    return (os.getenv("VERITAS_AUTOFIX_BOT_EMAIL") or "autofix[bot]@veritas.trackifyapp.co.in").strip()
