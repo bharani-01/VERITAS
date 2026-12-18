@@ -5,130 +5,21 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.time import ensure_utc, utcnow
 from app.models.workspace_v2 import (
     AutofixJob,
     AutofixJobEvent,
-    ProjectAutofixPolicy,
     RawPayloadBlob,
 )
 from app.services.state_history import append_state_history
 from app.services.store_common import (
     AutofixJobView,
-    ProjectAutofixPolicyView,
     ensure_blob,
     next_version,
 )
-
-
-def default_autofix_policy(project_id: str) -> ProjectAutofixPolicyView:
-    return ProjectAutofixPolicyView(
-        project_id=project_id,
-        version_seq=0,
-        enabled=False,
-        auto_open_pr_on_scan=False,
-        batch_manifest_prs=True,
-        min_severity="high",
-        max_prs_per_scan=3,
-        include_sca=True,
-        include_sast=True,
-        include_iac=True,
-        pr_commands_enabled=True,
-        actor_user_id=None,
-        updated_at=None,
-    )
-
-
-def get_project_autofix_policy(db: Session, project_id: str) -> ProjectAutofixPolicyView:
-    row = db.execute(
-        text("SELECT * FROM v_project_autofix_policies_current WHERE project_id = :pid"),
-        {"pid": project_id},
-    ).mappings().first()
-    if not row:
-        return default_autofix_policy(project_id)
-    return ProjectAutofixPolicyView(
-        project_id=row["project_id"],
-        version_seq=int(row["version_seq"] or 1),
-        enabled=bool(row["enabled"]),
-        auto_open_pr_on_scan=bool(row["auto_open_pr_on_scan"]),
-        batch_manifest_prs=bool(row["batch_manifest_prs"]),
-        min_severity=str(row["min_severity"] or "high"),
-        max_prs_per_scan=int(row["max_prs_per_scan"] or 3),
-        include_sca=bool(row["include_sca"]),
-        include_sast=bool(row["include_sast"]),
-        include_iac=bool(row["include_iac"]),
-        pr_commands_enabled=bool(row["pr_commands_enabled"]),
-        actor_user_id=row["actor_user_id"],
-        updated_at=ensure_utc(row["recorded_at"]),
-    )
-
-
-def append_project_autofix_policy(
-    db: Session,
-    project_id: str,
-    *,
-    actor_user_id: str,
-    enabled: bool | None = None,
-    auto_open_pr_on_scan: bool | None = None,
-    batch_manifest_prs: bool | None = None,
-    min_severity: str | None = None,
-    max_prs_per_scan: int | None = None,
-    include_sca: bool | None = None,
-    include_sast: bool | None = None,
-    include_iac: bool | None = None,
-    pr_commands_enabled: bool | None = None,
-    commit: bool = True,
-) -> ProjectAutofixPolicyView:
-    cur = get_project_autofix_policy(db, project_id)
-    seq = next_version(db, ProjectAutofixPolicy.version_seq, ProjectAutofixPolicy.project_id, project_id)
-    now = utcnow()
-    sev = (min_severity or cur.min_severity or "high").strip().lower()
-    if sev not in {"critical", "high", "medium", "low"}:
-        sev = "high"
-    cap = cur.max_prs_per_scan if max_prs_per_scan is None else min(max(int(max_prs_per_scan), 1), 10)
-    next_enabled = cur.enabled if enabled is None else bool(enabled)
-
-    row = ProjectAutofixPolicy(
-        project_id=project_id,
-        version_seq=seq,
-        enabled=next_enabled,
-        auto_open_pr_on_scan=cur.auto_open_pr_on_scan if auto_open_pr_on_scan is None else bool(auto_open_pr_on_scan),
-        batch_manifest_prs=cur.batch_manifest_prs if batch_manifest_prs is None else bool(batch_manifest_prs),
-        min_severity=sev,
-        max_prs_per_scan=cap,
-        include_sca=cur.include_sca if include_sca is None else bool(include_sca),
-        include_sast=cur.include_sast if include_sast is None else bool(include_sast),
-        include_iac=cur.include_iac if include_iac is None else bool(include_iac),
-        pr_commands_enabled=cur.pr_commands_enabled if pr_commands_enabled is None else bool(pr_commands_enabled),
-        actor_user_id=actor_user_id,
-        recorded_at=now,
-    )
-    db.add(row)
-    append_state_history(
-        db,
-        entity_type="project_autofix_policy",
-        entity_id=project_id,
-        version_seq=seq,
-        prev_status=("enabled" if cur.enabled else "disabled") if cur.version_seq > 0 else None,
-        next_status="enabled" if next_enabled else "disabled",
-        changed_fields={
-            "auto_open_pr_on_scan": row.auto_open_pr_on_scan,
-            "batch_manifest_prs": row.batch_manifest_prs,
-            "min_severity": row.min_severity,
-            "max_prs_per_scan": row.max_prs_per_scan,
-        },
-        reason="autofix_policy_updated",
-        actor_user_id=actor_user_id,
-        valid_from=now,
-    )
-    if commit:
-        db.commit()
-    else:
-        db.flush()
-    return get_project_autofix_policy(db, project_id)
 
 
 def _load_finding_ids(db: Session, sha: str | None) -> list[str]:
@@ -171,31 +62,6 @@ def get_autofix_job(db: Session, job_id: str) -> AutofixJobView | None:
         {"jid": job_id},
     ).mappings().first()
     return _row_to_job_view(db, row) if row else None
-
-
-def list_autofix_jobs(
-    db: Session,
-    *,
-    project_ids: list[str] | None = None,
-    project_id: str | None = None,
-    limit: int = 100,
-) -> list[AutofixJobView]:
-    sql = "SELECT * FROM v_autofix_jobs_current WHERE 1=1"
-    params: dict[str, Any] = {}
-    if project_id:
-        sql += " AND project_id = :pid"
-        params["pid"] = project_id
-    if project_ids is not None:
-        if not project_ids:
-            return []
-        phs = ", ".join(f":pid_{i}" for i in range(len(project_ids)))
-        for i, pid in enumerate(project_ids):
-            params[f"pid_{i}"] = pid
-        sql += f" AND project_id IN ({phs})"
-    sql += " ORDER BY created_at DESC LIMIT :lim"
-    params["lim"] = min(max(1, int(limit)), 500)
-    rows = db.execute(text(sql), params).mappings().all()
-    return [_row_to_job_view(db, r) for r in rows]
 
 
 def record_autofix_job(

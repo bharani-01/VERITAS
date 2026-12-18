@@ -2063,10 +2063,20 @@ export function ScanReportModal({
                             <Chip variant="caption" color="lime" className="capitalize">
                               {selected.remediation_pr_state || prResult?.pr_state || "open"}
                             </Chip>
-                            {prResult?.actor_mode === "github_app_bot" || prResult?.actor_mode === "bot_account" ? (
+                            {prResult?.actor_mode === "github_app_bot" ? (
                               <Chip variant="caption" color="purple">
                                 veritas-autofix[bot]
                               </Chip>
+                            ) : prResult?.actor_mode === "oauth_bot_identity" && prResult?.install_url ? (
+                              <a
+                                href={prResult.install_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-500 no-underline hover:underline"
+                              >
+                                <span>Install veritas-autofix[bot]</span>
+                                <RiExternalLinkLine className="size-3" aria-hidden />
+                              </a>
                             ) : null}
                           </div>
                           {(selected.remediation_branch || prResult?.branch_name) && (

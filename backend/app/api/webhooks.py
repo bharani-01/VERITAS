@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 from app.core.crypto import decrypt_secret
 from app.core.database import db_session
 from app.core.logging import log_action
-from app.services import autofix_bot as autofix_svc
 from app.services import projects as project_svc
+from app.services.store_autofix import append_autofix_pr_state_by_number
 from app.services.store_common import ProjectView
 from app.services.store_projects import find_projects_for_webhook_repo
 
@@ -92,7 +92,19 @@ async def github_webhook(
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
 
     if ev_name == "pull_request":
-        result = autofix_svc.handle_github_pull_request_event(db, payload=payload, project=matched)
+        action = (payload.get("action") or "").strip().lower()
+        pr = payload.get("pull_request") or {}
+        pr_number = pr.get("number")
+        if not pr_number:
+            result = {"ok": True, "skipped": "no_pr_number"}
+        elif action == "closed":
+            next_state = "merged" if pr.get("merged") else "closed"
+            updated = append_autofix_pr_state_by_number(
+                db, matched.id, int(pr_number), next_status=next_state, commit=True
+            )
+            result = {"ok": True, "action": action, "pr_number": int(pr_number), "next_state": next_state, "updated": updated}
+        else:
+            result = {"ok": True, "ignored_action": action, "pr_number": int(pr_number)}
         result["delivery"] = x_github_delivery
         log_action("WEBHOOK", "github_pull_request", target=matched.name, status=200, extra=result)
         return result

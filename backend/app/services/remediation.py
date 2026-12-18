@@ -670,6 +670,7 @@ def create_finding_fix_pr(
         "target_file": commit_target_path,
         "patch_mode": patch_mode,
         "actor_mode": pr_result.get("actor_mode") or "oauth_bot_identity",
+        "install_url": pr_result.get("install_url"),
         "reused_existing": bool(pr_result.get("reused_existing")),
         "commit_message": plan["commit_message"],
         "pr_title": plan["pr_title"],

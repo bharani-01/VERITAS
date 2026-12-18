@@ -35,17 +35,9 @@ from app.services import github as github_svc  # noqa: E402
 from app.services.auth import bootstrap_admin_account, ensure_schema, hash_password  # noqa: E402
 from app.services.http_traffic import refresh_blocked_ip_cache  # noqa: E402
 from app.services.state_history import verify_state_history_chain  # noqa: E402
-from app.services.store_autofix import (  # noqa: E402
-    append_project_autofix_policy,
-    get_autofix_job,
-    record_autofix_job,
-)
+from app.services.store_autofix import get_autofix_job, record_autofix_job  # noqa: E402
 from app.services.store_identity import create_user, upsert_github_connection  # noqa: E402
-from app.services.store_projects import (  # noqa: E402
-    append_project_repo_link,
-    create_project,
-    upsert_project_membership,
-)
+from app.services.store_projects import append_project_repo_link, create_project  # noqa: E402
 from app.services.store_scans import create_finding_occurrence, create_scan, get_finding  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -159,7 +151,7 @@ def _install_github_mock(
     *,
     repo_id: int = 7101,
     repo_full_name: str = "sec-owner/autofix-app",
-    bot_push_allowed: bool = True,
+    app_installed: bool = True,
 ):
     recorded: dict[str, list] = {
         "puts": [],
@@ -167,7 +159,6 @@ def _install_github_mock(
         "labels": [],
         "check_runs": [],
         "install_auths": [],
-        "repo_auths": [],
         "pr_auths": [],
     }
     req_txt = "fastapi>=0.115\nrequests==2.31.0\n"
@@ -187,18 +178,19 @@ def _install_github_mock(
                 },
             )
         if request.method == "GET" and path == f"/repos/{repo_full_name}":
-            recorded["repo_auths"].append(auth)
             return httpx.Response(
                 200,
                 json={
                     "id": repo_id,
                     "full_name": repo_full_name,
                     "default_branch": "main",
-                    "permissions": {"admin": False, "push": bot_push_allowed, "pull": True},
+                    "permissions": {"admin": True, "push": True, "pull": True},
                 },
             )
         if request.method == "GET" and path == f"/repos/{repo_full_name}/installation":
             recorded["install_auths"].append(auth)
+            if not app_installed:
+                return httpx.Response(404, json={"message": "Not Found"})
             return httpx.Response(200, json={"id": 777})
         if request.method == "POST" and path == "/app/installations/777/access_tokens":
             recorded["install_auths"].append(auth)
@@ -249,20 +241,22 @@ def _install_github_mock(
     return recorded
 
 
-def test_fix_pr_uses_github_app_bot_when_configured(client: TestClient, monkeypatch):
-    ctx = _setup_repo_with_vulns()
-    recorded = _install_github_mock(monkeypatch)
-
+def _set_test_github_app(monkeypatch) -> None:
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = private_key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     ).decode("utf-8")
-
-    monkeypatch.setenv("GITHUB_APP_ID", "998877")
+    monkeypatch.setenv("GITHUB_APP_ID", "6285587")
     monkeypatch.setenv("GITHUB_APP_SLUG", "veritas-autofix")
     monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY_PEM", pem)
+
+
+def test_fix_pr_uses_github_app_bot_exact_aikido_parity(client: TestClient, monkeypatch):
+    ctx = _setup_repo_with_vulns()
+    recorded = _install_github_mock(monkeypatch, app_installed=True)
+    _set_test_github_app(monkeypatch)
 
     assert len(github_svc._build_github_app_jwt().split(".")) == 3
 
@@ -271,57 +265,47 @@ def test_fix_pr_uses_github_app_bot_when_configured(client: TestClient, monkeypa
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["actor_mode"] == "github_app_bot"
+    assert data["install_url"] is None
     assert data["pr_number"] == 101
     assert recorded["pr_auths"] == ["Bearer ghs_mock_installation_token"]
-    # Omit custom author for GitHub App so commits stay Verified and map to [bot]
+    # Omit author/committer so GitHub signs verified web-flow commit attributed to veritas-autofix[bot]
     assert "author" not in recorded["puts"][0]["body"]
     assert "requests>=2.32.2" in recorded["puts"][0]["decoded"]
     assert recorded["labels"][0]["labels"] == ["veritas-autofix", "security"]
     assert recorded["check_runs"][0]["name"] == "veritas-autofix[bot]"
 
 
-def test_fix_pr_uses_bot_account_pat_for_contributor_and_falls_back(client: TestClient, monkeypatch):
-    ctx = _setup_repo_with_vulns()
-    recorded = _install_github_mock(monkeypatch, bot_push_allowed=True)
-    monkeypatch.delenv("GITHUB_APP_ID", raising=False)
-    monkeypatch.setenv("GITHUB_BOT_TOKEN", "ghp_veritas_bot_pat_123")
+def test_fix_pr_falls_back_with_bot_noreply_when_app_not_installed(client: TestClient, monkeypatch):
+    ctx = _setup_repo_with_vulns(owner_email="no_install@example.com", repo_id=7202, repo_full_name="other/no-install")
+    recorded = _install_github_mock(monkeypatch, repo_id=7202, repo_full_name="other/no-install", app_installed=False)
+    _set_test_github_app(monkeypatch)
 
-    _login(client, "bot_owner@example.com")
+    _login(client, "no_install@example.com")
     resp = client.post(f"/workspace/findings/{ctx['f1']}/fix-pr")
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert data["actor_mode"] == "bot_account"
-    assert recorded["pr_auths"] == ["Bearer ghp_veritas_bot_pat_123"]
-    # Omit author override so GitHub attributes both commit & PR to bot contributor account
-    assert "author" not in recorded["puts"][0]["body"]
-
-    # If bot PAT has no push access on another repo, gracefully fall back to owner OAuth + bot commit author
-    ctx2 = _setup_repo_with_vulns(owner_email="other_owner@example.com", repo_id=7202, repo_full_name="other/no-bot")
-    recorded2 = _install_github_mock(monkeypatch, repo_id=7202, repo_full_name="other/no-bot", bot_push_allowed=False)
-    _login(client, "other_owner@example.com")
-    resp2 = client.post(f"/workspace/findings/{ctx2['f1']}/fix-pr")
-    assert resp2.status_code == 200, resp2.text
-    assert resp2.json()["actor_mode"] == "oauth_bot_identity"
-    assert recorded2["puts"][0]["body"]["author"]["name"] == "veritas-autofix[bot]"
+    assert data["actor_mode"] == "oauth_bot_identity"
+    assert data["install_url"] == "https://github.com/apps/veritas-autofix/installations/new"
+    assert recorded["pr_auths"] == ["Bearer gho_bot_test_oauth_token"]
+    assert recorded["puts"][0]["body"]["author"]["name"] == "veritas-autofix[bot]"
     assert (
-        recorded2["puts"][0]["body"]["author"]["email"]
+        recorded["puts"][0]["body"]["author"]["email"]
         == "370767269+veritas-autofix[bot]@users.noreply.github.com"
     )
+    assert recorded["check_runs"] == []
 
 
-def test_pr_webhook_syncs_merged_status_and_blocks_console_bloat(client: TestClient, monkeypatch):
+def test_pr_webhook_syncs_merged_status_and_triggers(client: TestClient, monkeypatch):
     hook_secret = "autofix-webhook-secret-xyz"
     ctx = _setup_repo_with_vulns(webhook_secret=hook_secret)
-    _install_github_mock(monkeypatch)
+    _install_github_mock(monkeypatch, app_installed=False)
 
     _login(client, "bot_owner@example.com")
-    # Removed standalone AutoFix Bot page/endpoints should not be exposed
     assert client.get("/workspace/autofix/status").status_code == 404
     pr_resp = client.post(f"/workspace/findings/{ctx['f1']}/fix-pr")
     assert pr_resp.status_code == 200
     pr_num = pr_resp.json()["pr_number"]
 
-    # Find recorded job & simulate GitHub PR merge webhook
     payload = {
         "action": "closed",
         "repository": {"id": 7101, "full_name": "sec-owner/autofix-app", "default_branch": "main"},
@@ -342,24 +326,16 @@ def test_pr_webhook_syncs_merged_status_and_blocks_console_bloat(client: TestCli
     assert hook_resp.json()["next_state"] == "merged"
 
     with db.SessionLocal() as session:
-        append_project_autofix_policy(
-            session,
-            ctx["project_id"],
-            actor_user_id=ctx["owner_id"],
-            enabled=False,
-            commit=True,
-        )
         finding = get_finding(session, ctx["f1"])
         assert finding is not None
         assert finding.remediation_pr_state == "merged"
 
-        # SQLite immutability triggers remain active on autofix ledger tables
-        for tbl in ("project_autofix_policies", "autofix_jobs", "autofix_job_events"):
+        for tbl in ("autofix_jobs", "autofix_job_events"):
             with pytest.raises(DBAPIError, match="immutable"):
                 session.execute(
                     text(
                         f"UPDATE {tbl} SET project_id = 'tampered'"
-                        if tbl != "autofix_job_events"
+                        if tbl == "autofix_jobs"
                         else f"UPDATE {tbl} SET status = 'tampered'"
                     )
                 )
@@ -416,7 +392,6 @@ def test_postgres_autofix_alembic_and_immutability():
                 target="org/pg-af",
                 status="completed",
             )
-            append_project_autofix_policy(session, proj.id, actor_user_id=u.id, enabled=True, min_severity="high", commit=True)
             job = record_autofix_job(
                 session,
                 project_id=proj.id,
@@ -440,7 +415,7 @@ def test_postgres_autofix_alembic_and_immutability():
             assert chain["valid"] is True
 
             with pytest.raises(DBAPIError, match="immutable ledger violation"):
-                session.execute(text("UPDATE project_autofix_policies SET enabled = FALSE"))
+                session.execute(text("UPDATE autofix_jobs SET mode = 'tampered'"))
             session.rollback()
             with pytest.raises(DBAPIError, match="immutable ledger violation"):
                 session.execute(text("DELETE FROM autofix_job_events"))

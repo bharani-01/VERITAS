@@ -19,7 +19,6 @@ from app.core.config import (
     github_app_id,
     github_app_private_key,
     github_app_slug,
-    github_bot_token,
     github_client_id,
     github_client_secret,
     github_env_file_found,
@@ -55,20 +54,13 @@ def github_app_status() -> dict[str, Any]:
     """Presence-only status for VERITAS AutoFix Bot / GitHub App identity."""
     slug = github_app_slug() or "veritas-autofix"
     configured = github_app_configured()
-    bot_pat_configured = bool(github_bot_token())
-    default_mode = (
-        "github_app_bot"
-        if configured
-        else ("bot_account" if bot_pat_configured else "oauth_bot_identity")
-    )
     return {
         "bot_name": autofix_bot_name(),
         "bot_email": autofix_bot_email(),
         "github_app_configured": configured,
-        "github_bot_token_configured": bot_pat_configured,
         "github_app_slug": slug,
         "install_url": f"https://github.com/apps/{slug}/installations/new" if configured else None,
-        "default_mode": default_mode,
+        "default_mode": "github_app_bot" if configured else "oauth_bot_identity",
     }
 
 
@@ -123,40 +115,17 @@ def _resolve_app_installation_token(owner_repo: str) -> str | None:
     return None
 
 
-def _resolve_bot_account_token(owner_repo: str) -> str | None:
-    bot_pat = github_bot_token()
-    if not bot_pat or not owner_repo:
-        return None
-    try:
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(
-                f"{GITHUB_API}/repos/{owner_repo}",
-                headers=_github_headers(bot_pat),
-            )
-            if resp.status_code != 200:
-                return None
-            perms = (resp.json() or {}).get("permissions") or {}
-            if perms.get("push") is True:
-                return bot_pat
-    except Exception:
-        return None
-    return None
-
-
 def resolve_bot_token(
     db: Session,
     repo_user: Any,
     *,
     full_name: str,
 ) -> tuple[str, str, GitHubConnView | None]:
-    """Return `(token, actor_mode, oauth_conn)`: GitHub App `[bot]`, bot account PAT, or owner OAuth."""
+    """Return `(token, actor_mode, oauth_conn)`: GitHub App `[bot]` when installed on repo, else owner OAuth."""
     _, _, owner_repo = _parse_owner_repo(full_name)
     app_tok = _resolve_app_installation_token(owner_repo)
     if app_tok:
         return app_tok, "github_app_bot", None
-    bot_pat = _resolve_bot_account_token(owner_repo)
-    if bot_pat:
-        return bot_pat, "bot_account", None
     conn, oauth_tok = _access_token(db, repo_user)
     return oauth_tok, "oauth_bot_identity", conn
 
@@ -745,6 +714,46 @@ def _verify_pr_repo_access(
     return repo
 
 
+def _apply_bot_pr_metadata(
+    client: httpx.Client,
+    *,
+    owner_repo: str,
+    token: str,
+    pr_number: int,
+    commit_sha: str | None,
+    actor_mode: str,
+    labels: list[str] | None,
+) -> None:
+    """Attach bot labels and (when running as GitHub App `[bot]`) a verified Check Run, fail-open."""
+    if labels:
+        try:
+            client.post(
+                f"{GITHUB_API}/repos/{owner_repo}/issues/{pr_number}/labels",
+                headers=_github_headers(token),
+                json={"labels": [str(lb)[:50] for lb in labels[:6] if lb]},
+            )
+        except Exception:
+            pass
+    if commit_sha and actor_mode == "github_app_bot":
+        try:
+            client.post(
+                f"{GITHUB_API}/repos/{owner_repo}/check-runs",
+                headers=_github_headers(token),
+                json={
+                    "name": autofix_bot_name(),
+                    "head_sha": commit_sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "output": {
+                        "title": "VERITAS AutoFix patch generated",
+                        "summary": "Automated security remediation prepared by veritas-autofix[bot].",
+                    },
+                },
+            )
+        except Exception:
+            pass
+
+
 def create_remediation_pr(
     db: Session,
     user: Any,
@@ -783,6 +792,11 @@ def create_remediation_pr(
     def _mark_ok():
         if conn is not None:
             _note_github_ok(db, conn)
+
+    app_status = github_app_status()
+    fallback_install_url = (
+        app_status["install_url"] if actor_mode == "oauth_bot_identity" and app_status.get("install_url") else None
+    )
 
     with httpx.Client(timeout=25.0) as client:
         if conn is not None:
@@ -946,6 +960,7 @@ def create_remediation_pr(
                     "commit_sha": commit_sha,
                     "reused_existing": True,
                     "actor_mode": actor_mode,
+                    "install_url": fallback_install_url,
                 }
             gh_msg = (pr_resp.json() or {}).get("message") or "validation failed"
             raise HTTPException(status_code=400, detail=f"GitHub could not open Pull Request: {gh_msg}.")
@@ -953,33 +968,15 @@ def create_remediation_pr(
         pr_data = pr_resp.json()
         pr_num = int(pr_data["number"])
 
-        if labels:
-            try:
-                client.post(
-                    f"{GITHUB_API}/repos/{owner_repo}/issues/{pr_num}/labels",
-                    headers=_github_headers(token),
-                    json={"labels": [str(lb)[:50] for lb in labels[:6] if lb]},
-                )
-            except Exception:
-                pass
-        if commit_sha and actor_mode == "github_app_bot":
-            try:
-                client.post(
-                    f"{GITHUB_API}/repos/{owner_repo}/check-runs",
-                    headers=_github_headers(token),
-                    json={
-                        "name": autofix_bot_name(),
-                        "head_sha": commit_sha,
-                        "status": "completed",
-                        "conclusion": "success",
-                        "output": {
-                            "title": "VERITAS AutoFix patch generated",
-                            "summary": f"Automated security remediation prepared on `{active_branch}`.",
-                        },
-                    },
-                )
-            except Exception:
-                pass
+        _apply_bot_pr_metadata(
+            client,
+            owner_repo=owner_repo,
+            token=token,
+            pr_number=pr_num,
+            commit_sha=commit_sha,
+            actor_mode=actor_mode,
+            labels=labels,
+        )
 
     _mark_ok()
     return {
@@ -991,32 +988,6 @@ def create_remediation_pr(
         "commit_sha": commit_sha,
         "reused_existing": False,
         "actor_mode": actor_mode,
+        "install_url": fallback_install_url,
     }
-
-
-def post_pr_comment(
-    db: Session,
-    user: Any,
-    *,
-    full_name: str,
-    pr_number: int,
-    body: str,
-) -> bool:
-    """Post a bot status or slash-command reply on a GitHub Pull Request (fail-open)."""
-    try:
-        _, _, owner_repo = _parse_owner_repo(full_name)
-        token, _, conn = resolve_bot_token(db, user, full_name=owner_repo)
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"{GITHUB_API}/repos/{owner_repo}/issues/{int(pr_number)}/comments",
-                headers=_github_headers(token),
-                json={"body": body[:32000]},
-            )
-        if resp.status_code in (200, 201):
-            if conn is not None:
-                _note_github_ok(db, conn)
-            return True
-    except Exception as exc:
-        logging.getLogger(__name__).debug("PR comment post skipped: %s", str(exc)[:160])
-    return False
 

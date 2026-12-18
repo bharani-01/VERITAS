@@ -466,6 +466,7 @@ export type FindingFixPrResult = {
   target_file: string;
   patch_mode: string;
   actor_mode?: string;
+  install_url?: string | null;
   reused_existing?: boolean;
   commit_message: string;
   pr_title: string;

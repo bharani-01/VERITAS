@@ -85,8 +85,7 @@ Deliver end-to-end multi-engine vulnerability correlation, real-time threat inte
 
 ## Phase 6F: `veritas-autofix[bot]` Pull Request Identity & Merge Sync
 
-- **PR-Only Bot Identity (`POST /workspace/findings/{finding_id}/fix-pr`)**: Runs strictly when opening a Pull Request from a finding (no separate AutoFix UI page or automatic post-scan PR runs). `resolve_bot_token` prioritizes:
-  1. **GitHub App `[bot]`** (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PEM`/`_PATH`) for native `veritas-autofix[bot]` PR authorship, Verified server-signed commits, and `veritas-autofix[bot]` Check Runs.
-  2. **Dedicated Bot Contributor PAT** (`GITHUB_BOT_TOKEN`) when the bot user has push access on the target repository, attributing commits and PR authorship directly to the bot contributor account.
-  3. **Owner OAuth Fallback** (`oauth_bot_identity`) with `veritas-autofix[bot]` commit author attribution and `veritas-autofix` + `security` PR labels.
-- **GitHub Webhook PR Lifecycle Sync**: `/webhooks/github` tracks `pull_request` `closed`/`merged` events in append-only `autofix_job_events` and `finding_remediation_prs` so PR state stays synchronized in findings.
+- **PR-Only Bot Identity (`POST /workspace/findings/{finding_id}/fix-pr`)**: Runs strictly when opening a Pull Request from a finding (matching Aikido AutoFix architecture, with no separate AutoFix UI page or automatic post-scan PR runs). `resolve_bot_token` uses:
+  1. **GitHub App `[bot]`** (`GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PEM`/`_PATH`) when installed on the repository for native `veritas-autofix[bot]` PR authorship, Verified `web-flow` commits, `veritas-autofix` + `security` PR labels, and `veritas-autofix[bot]` Check Runs.
+  2. **Owner OAuth Fallback** (`oauth_bot_identity`) with `veritas-autofix[bot] <370767269+veritas-autofix[bot]@users.noreply.github.com>` commit author attribution and a one-click install link (`install_url`) when the App is not yet installed on that repo.
+- **GitHub Webhook PR Lifecycle Sync**: `/webhooks/github` tracks `pull_request` `closed`/`merged` events directly in append-only `autofix_job_events` and `finding_remediation_prs`.

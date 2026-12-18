@@ -130,21 +130,3 @@ class FindingFixPrCreate(BaseModel):
     pr_body: str | None = Field(default=None, max_length=32768)
     base_branch: str | None = Field(default=None, max_length=128)
 
-
-class ProjectAutofixPolicyUpdate(BaseModel):
-    enabled: bool | None = None
-    auto_open_pr_on_scan: bool | None = None
-    batch_manifest_prs: bool | None = None
-    min_severity: str | None = Field(default=None, pattern="^(critical|high|medium|low)$")
-    max_prs_per_scan: int | None = Field(default=None, ge=1, le=10)
-    include_sca: bool | None = None
-    include_sast: bool | None = None
-    include_iac: bool | None = None
-    pr_commands_enabled: bool | None = None
-
-
-class AutofixRunIn(BaseModel):
-    scan_id: str | None = Field(default=None, max_length=64)
-    min_severity: str | None = Field(default=None, pattern="^(critical|high|medium|low)$")
-    max_prs: int | None = Field(default=None, ge=1, le=10)
-
