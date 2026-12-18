@@ -303,6 +303,10 @@ def test_fix_pr_uses_bot_account_pat_for_contributor_and_falls_back(client: Test
     assert resp2.status_code == 200, resp2.text
     assert resp2.json()["actor_mode"] == "oauth_bot_identity"
     assert recorded2["puts"][0]["body"]["author"]["name"] == "veritas-autofix[bot]"
+    assert (
+        recorded2["puts"][0]["body"]["author"]["email"]
+        == "370767269+veritas-autofix[bot]@users.noreply.github.com"
+    )
 
 
 def test_pr_webhook_syncs_merged_status_and_blocks_console_bloat(client: TestClient, monkeypatch):
