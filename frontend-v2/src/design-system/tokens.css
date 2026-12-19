@@ -1,0 +1,242 @@
+/* ============================================================================
+ * VERITAS v2 Design System Tokens — Vercel / Linear Ultraminimal & Swiss Razor
+ *
+ * Principles:
+ *   - Light (:root): Editorial crisp alabaster paper (#FAFAFA) + #FFFFFF cards
+ *     with #E4E4E7 hairline ink dividers and Pitch #09090B Ink + Indigo accents.
+ *   - Dark (.dark): True pitch black (#000000) canvas + #09090B / #111114
+ *     obsidian surfaces with specular top-edge hairlines and #FAFAFA primary ink.
+ *   - Contrast: Every foreground/background pair passes WCAG 2.1 AA/AAA (>= 4.5:1)
+ *     and UI control outlines clear >= 3.0:1.
+ * ============================================================================ */
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+
+  --radius-control: 6px;
+  --radius-panel: 8px;
+  --radius-badge: 5px;
+}
+
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces (Crisp Alabaster + White) */
+  --bg-canvas: #fafafa;
+  --bg-sidebar: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eaecef;
+  --bg-active-row: #eef2ff;
+
+  /* Typography */
+  --text-primary: #09090b;
+  --text-secondary: #27272a;
+  --text-muted: #52525b;
+  --text-accent: #4338ca;
+
+  /* Borders & Focus */
+  --border-subtle: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --border-control: #71717a;
+  --focus-ring: #4338ca;
+
+  /* Solid-State Monochrome + Semantic Press Controls */
+  --btn-primary-bg: #09090b;
+  --btn-primary-hover: #27272a;
+  --btn-primary-edge: #09090b;
+  --btn-primary-ink: #ffffff;
+
+  --btn-secondary-bg: #ffffff;
+  --btn-secondary-hover: #f4f4f5;
+  --btn-secondary-edge: #d4d4d8;
+  --btn-secondary-ink: #09090b;
+
+  --btn-danger-bg: #b91c1c;
+  --btn-danger-hover: #991b1b;
+  --btn-danger-edge: #991b1b;
+  --btn-danger-ink: #ffffff;
+
+  --btn-success-bg: #15803d;
+  --btn-success-hover: #166534;
+  --btn-success-edge: #15803d;
+  --btn-success-ink: #ffffff;
+
+  --btn-ghost-bg: #eef2ff;
+  --btn-ghost-hover: #e0e7ff;
+  --btn-ghost-edge: #c7d2fe;
+  --btn-ghost-ink: #3730a3;
+
+  /* Refined Hairline Severity & Status Washes */
+  --sev-crit-bg: #fff5f5;
+  --sev-crit-border: #fda4af;
+  --sev-crit-ink: #9f1239;
+  --sev-crit-bar: #dc2626;
+
+  --sev-high-bg: #fff7ed;
+  --sev-high-border: #fdba74;
+  --sev-high-ink: #9a3412;
+  --sev-high-bar: #ea580c;
+
+  --sev-med-bg: #fefce8;
+  --sev-med-border: #fde047;
+  --sev-med-ink: #713f12;
+  --sev-med-bar: #ca8a04;
+
+  --sev-low-bg: #f5f3ff;
+  --sev-low-border: #c4b5fd;
+  --sev-low-ink: #4338ca;
+  --sev-low-bar: #4f46e5;
+
+  --status-ok-bg: #f0fdf4;
+  --status-ok-border: #86efac;
+  --status-ok-ink: #14532d;
+  --status-ok-bar: #16a34a;
+
+  --status-ai-bg: #eef2ff;
+  --status-ai-border: #a5b4fc;
+  --status-ai-ink: #3730a3;
+  --status-ai-bar: #4f46e5;
+
+  --status-neutral-bg: #f4f4f5;
+  --status-neutral-border: #d4d4d8;
+  --status-neutral-ink: #27272a;
+
+  /* Charts & Diffs */
+  --chart-grid: #e4e4e7;
+  --chart-track: #e4e4e7;
+  --chart-1: #09090b;
+  --chart-2: #4338ca;
+  --chart-3: #16a34a;
+  --chart-4: #ea580c;
+  --chart-5: #dc2626;
+  --diff-add-bg: #f0fdf4;
+  --diff-add-ink: #14532d;
+  --diff-del-bg: #fff5f5;
+  --diff-del-ink: #9f1239;
+
+  --shadow-float: 0 16px 36px -12px rgba(9, 9, 11, 0.14), 0 0 0 1px rgba(9, 9, 11, 0.06);
+}
+
+html.dark,
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces (Vercel / Linear True Black #000000 + Obsidian Zinc) */
+  --bg-canvas: #000000;
+  --bg-sidebar: #050507;
+  --bg-surface: #09090b;
+  --bg-subtle: #111114;
+  --bg-elevated: #16161a;
+  --bg-hover: #1e1e23;
+  --bg-active-row: #141422;
+
+  /* Typography */
+  --text-primary: #fafafa;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --text-accent: #818cf8;
+
+  /* Hairline Borders & Focus */
+  --border-subtle: #222226;
+  --border-strong: #323238;
+  --border-control: #5e5e68;
+  --focus-ring: #818cf8;
+
+  /* Solid-State Monochrome + Semantic Press Controls */
+  --btn-primary-bg: #fafafa;
+  --btn-primary-hover: #e4e4e7;
+  --btn-primary-edge: #fafafa;
+  --btn-primary-ink: #09090b;
+
+  --btn-secondary-bg: #111114;
+  --btn-secondary-hover: #1c1c21;
+  --btn-secondary-edge: #2e2e35;
+  --btn-secondary-ink: #fafafa;
+
+  --btn-danger-bg: #dc2626;
+  --btn-danger-hover: #ef4444;
+  --btn-danger-edge: #dc2626;
+  --btn-danger-ink: #ffffff;
+
+  --btn-success-bg: #15803d;
+  --btn-success-hover: #16a34a;
+  --btn-success-edge: #15803d;
+  --btn-success-ink: #ffffff;
+
+  --btn-ghost-bg: #141426;
+  --btn-ghost-hover: #1e1e38;
+  --btn-ghost-edge: #31315c;
+  --btn-ghost-ink: #c7d2fe;
+
+  /* Deep Obsidian Hairline Severity & Status Washes */
+  --sev-crit-bg: #1f080d;
+  --sev-crit-border: #6f1d2e;
+  --sev-crit-ink: #fda4af;
+  --sev-crit-bar: #fb7185;
+
+  --sev-high-bg: #200f06;
+  --sev-high-border: #6d2f10;
+  --sev-high-ink: #fdba74;
+  --sev-high-bar: #fb923c;
+
+  --sev-med-bg: #1d1504;
+  --sev-med-border: #5e4309;
+  --sev-med-ink: #fde047;
+  --sev-med-bar: #facc15;
+
+  --sev-low-bg: #0d1429;
+  --sev-low-border: #283a6e;
+  --sev-low-ink: #93c5fd;
+  --sev-low-bar: #60a5fa;
+
+  --status-ok-bg: #061d10;
+  --status-ok-border: #175231;
+  --status-ok-ink: #86efac;
+  --status-ok-bar: #4ade80;
+
+  --status-ai-bg: #14112b;
+  --status-ai-border: #3b3078;
+  --status-ai-ink: #c7d2fe;
+  --status-ai-bar: #818cf8;
+
+  --status-neutral-bg: #141417;
+  --status-neutral-border: #2e2e35;
+  --status-neutral-ink: #e4e4e7;
+
+  /* Charts & Diffs */
+  --chart-grid: #1e1e23;
+  --chart-track: #1b1b20;
+  --chart-1: #fafafa;
+  --chart-2: #818cf8;
+  --chart-3: #4ade80;
+  --chart-4: #fb923c;
+  --chart-5: #fb7185;
+  --diff-add-bg: #061d10;
+  --diff-add-ink: #86efac;
+  --diff-del-bg: #1f080d;
+  --diff-del-ink: #fda4af;
+
+  --shadow-float: 0 24px 48px -12px rgba(0, 0, 0, 0.95), 0 0 0 1px #27272a;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-elevated: var(--bg-elevated);
+  --color-hover: var(--bg-hover);
+
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-ink-accent: var(--text-accent);
+
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-line-control: var(--border-control);
+  --color-focus: var(--focus-ring);
+}

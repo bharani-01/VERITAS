@@ -167,6 +167,11 @@ def shared_report_spa(token: str):
     return spa_or_legacy("")
 
 
+@router.get("/ui-kit")
+def ui_kit_spa():
+    return spa_or_legacy("")
+
+
 @router.get("/signup")
 def signup_page():
     return spa_or_legacy("signup")
