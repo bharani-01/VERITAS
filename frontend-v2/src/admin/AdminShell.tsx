@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { RiMenuLine } from "@remixicon/react";
-import { BrandPrismMark, PageLoader, StatusDot, ThemeToggle } from "@/design-system";
+import { BrandPrismMark, PageLoader } from "@/design-system";
 import { api, type User } from "@/lib/api";
 import {
   readNavCollapsed,
@@ -153,10 +153,7 @@ export function AdminShell() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <StatusDot tone="rose" label="Admin Privilege" className="hidden sm:inline-flex" />
-              <ThemeToggle appearance="segmented" />
-            </div>
+            <div className="flex items-center gap-2" />
           </header>
 
           <div id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">

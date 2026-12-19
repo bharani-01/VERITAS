@@ -38,6 +38,7 @@ import {
   HalfGaugeChart,
   Kbd,
   KpiGrid,
+  LottieLoader,
   Modal,
   Panel,
   PasswordField,
@@ -300,7 +301,7 @@ export function UiKitPage() {
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Top Sticky Architectural Header */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        <div className="flex h-14 w-full items-center justify-between gap-4 px-4 sm:px-6 lg:px-7">
           <div className="flex items-center gap-3">
             <BrandLockup />
             <span className="hidden h-4 w-px bg-[var(--border-subtle)] sm:inline-block" aria-hidden="true" />
@@ -334,12 +335,12 @@ export function UiKitPage() {
               <span className="hidden sm:inline">Palette</span>
               <Kbd>⌘K</Kbd>
             </Button>
-            <ThemeToggle appearance="segmented" />
+            <ThemeToggle appearance="icon" />
           </div>
         </div>
       </header>
 
-      <main className="mx-auto flex max-w-[1440px] flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="flex w-full flex-col gap-6 px-4 py-5 sm:px-6 lg:px-7">
         {/* Swiss Monolith Editorial Masthead */}
         <section className="v-panel-calibrated overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <div className="grid grid-cols-1 lg:grid-cols-12">
@@ -553,6 +554,21 @@ export function UiKitPage() {
                   <Counter tone="primary">12</Counter>
                   <Counter>48</Counter>
                   <Kbd>⌘K</Kbd>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4">
+                <div>
+                  <span className="font-mono text-[10.5px] font-semibold tracking-[0.08em] text-[var(--text-muted)] uppercase">
+                    Lottie Motion Loaders
+                  </span>
+                  <p className="m-0 mt-0.5 text-[12px] text-[var(--text-muted)]">
+                    Default workspace pulse &amp; active scan analyzer loops.
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <LottieLoader size="xs" />
+                  <LottieLoader variant="scan" size="xs" />
                 </div>
               </div>
             </Panel>

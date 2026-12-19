@@ -14,7 +14,6 @@ import {
 } from "@remixicon/react";
 import {
   AlertBanner,
-  Badge,
   Button,
   ButtonLink,
   ChartFrame,
@@ -35,7 +34,6 @@ import {
   StatusDot,
   Tabs,
   TrendAreaChart,
-  type BadgeTone,
   type DonutSegment,
   type KpiItem,
 } from "@/design-system";
@@ -220,7 +218,7 @@ export function UserDashboardPage() {
 
   if (error) {
     return (
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+      <main className="w-full px-4 py-5 sm:px-6 lg:px-7">
         <AlertBanner tone="error" title="Could not load workspace">{error}</AlertBanner>
       </main>
     );
@@ -292,7 +290,7 @@ export function UserDashboardPage() {
   const totalOpenDenom = Math.max(1, openTotals.total);
 
   return (
-    <main className="v-enter mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
+    <main className="v-enter flex w-full flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7">
       <PageHeader
         title="Security Overview"
         subtitle="Cross-repository vulnerability posture, active engine telemetry, and recent scan runs."
@@ -589,8 +587,16 @@ export function UserDashboardPage() {
                 const findings = scan.summary?.findings_count;
                 const href = `/user/projects/${scan.project_id}/scans/${scan.id}`;
                 const active = scan.status === "running" || scan.status === "queued";
-                const findingsToneValue: BadgeTone =
-                  findings === 0 ? "success" : (findings ?? 0) >= 10 ? "critical" : "medium";
+                const sevCrit = scan.summary?.by_severity?.critical ?? 0;
+                const sevHigh = scan.summary?.by_severity?.high ?? 0;
+                const findingsInk =
+                  findings === 0
+                    ? "text-[var(--status-ok-ink)]"
+                    : sevCrit > 0 || (findings ?? 0) >= 10
+                      ? "text-[var(--sev-crit-ink)]"
+                      : sevHigh > 0
+                        ? "text-[var(--sev-high-ink)]"
+                        : "text-[var(--text-primary)]";
 
                 return (
                   <tr
@@ -627,10 +633,10 @@ export function UserDashboardPage() {
                     <td className="hidden md:table-cell" onClick={(e) => e.stopPropagation()}>
                       {sha ? (
                         <span className="inline-flex items-center gap-1.5">
-                          <code className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px]">
-                            <RiGitCommitLine className="size-3" aria-hidden="true" />
+                          <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-secondary)]">
+                            <RiGitCommitLine className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                             {sha}
-                          </code>
+                          </span>
                           <CopyButton value={scan.commit_sha || sha} label="SHA" size="xs" />
                         </span>
                       ) : (
@@ -639,11 +645,11 @@ export function UserDashboardPage() {
                     </td>
                     <td>
                       {typeof findings === "number" ? (
-                        <Badge tone={findingsToneValue} size="sm" mono>
+                        <span className={`font-mono text-[12.5px] font-semibold tabular-nums ${findingsInk}`}>
                           {findings} finding{findings === 1 ? "" : "s"}
-                        </Badge>
+                        </span>
                       ) : (
-                        <Badge tone="neutral" size="sm">—</Badge>
+                        <span className="font-mono text-[12.5px] text-[var(--text-muted)]">—</span>
                       )}
                     </td>
                     <td className="hidden lg:table-cell font-mono text-[12px] text-[var(--text-secondary)] whitespace-nowrap">

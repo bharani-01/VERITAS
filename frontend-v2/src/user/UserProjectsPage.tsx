@@ -479,7 +479,7 @@ export function UserProjectsPage() {
   }, [projects, query, filter, latestByProject]);
 
   return (
-    <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+    <main className="flex w-full flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7">
       <PageHeader
         title="Projects"
         subtitle="Connected repositories, automated push triggers, and live scan posture."
@@ -711,14 +711,14 @@ export function UserProjectsPage() {
                                   {project.name}
                                 </span>
                                 {project.my_role && project.my_role !== "owner" ? (
-                                  <Badge size="sm" tone="ai" className="capitalize">
-                                    {project.my_role.replace(/_/g, " ")}
-                                  </Badge>
+                                  <span className="font-mono text-[11px] font-semibold capitalize text-[var(--badge-ai-ink)]">
+                                    · {project.my_role.replace(/_/g, " ")}
+                                  </span>
                                 ) : null}
                                 {project.auto_scan_on_push ? (
-                                  <Badge size="sm" tone="success">
-                                    Auto · {autoBranch}
-                                  </Badge>
+                                  <span className="font-mono text-[11px] font-medium text-[var(--status-ok-ink)]">
+                                    · auto ({autoBranch})
+                                  </span>
                                 ) : null}
                               </div>
 
@@ -758,10 +758,10 @@ export function UserProjectsPage() {
                               className="inline-flex items-center gap-1.5"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <code className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11.5px] font-medium text-[var(--text-primary)]">
-                                <RiGitCommitLine className="size-3 text-[var(--text-muted)]" aria-hidden="true" />
+                              <span className="inline-flex items-center gap-1 font-mono text-[12px] font-medium text-[var(--text-secondary)]">
+                                <RiGitCommitLine className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                                 {sha}
-                              </code>
+                              </span>
                               <CopyButton value={latest?.commit_sha || sha} label="SHA" />
                             </div>
                           ) : (
@@ -777,11 +777,22 @@ export function UserProjectsPage() {
                           ) : latest?.status === "cancelled" ? (
                             <StatusDot tone="neutral" label="Cancelled" />
                           ) : latest && findingsCount === 0 ? (
-                            <Badge tone="success">0 findings</Badge>
+                            <span className="font-mono text-[12.5px] font-medium text-[var(--status-ok-ink)] tabular-nums">
+                              0 findings
+                            </span>
                           ) : latest && typeof findingsCount === "number" ? (
-                            <Badge tone={projectFindingsTone(latest)}>
+                            <span
+                              className={cx(
+                                "font-mono text-[12.5px] font-semibold tabular-nums",
+                                projectFindingsTone(latest) === "critical"
+                                  ? "text-[var(--sev-crit-ink)]"
+                                  : projectFindingsTone(latest) === "high"
+                                    ? "text-[var(--sev-high-ink)]"
+                                    : "text-[var(--text-primary)]",
+                              )}
+                            >
                               {findingsCount} {findingsCount === 1 ? "finding" : "findings"}
-                            </Badge>
+                            </span>
                           ) : (
                             <StatusDot tone="neutral" label="Not scanned" />
                           )}

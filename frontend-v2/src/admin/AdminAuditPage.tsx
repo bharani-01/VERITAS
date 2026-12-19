@@ -229,7 +229,7 @@ export function AdminAuditPage({ embedded = false }: { embedded?: boolean }) {
   const Wrapper = embedded ? "div" : "main";
   const wrapperCls = embedded
     ? "flex flex-col gap-5"
-    : "mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8";
+    : "flex w-full flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7";
 
   return (
     <Wrapper className={wrapperCls}>

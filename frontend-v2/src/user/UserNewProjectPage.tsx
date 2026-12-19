@@ -10,7 +10,6 @@ import {
   RiGithubFill,
   RiLockLine,
   RiRefreshLine,
-  RiShieldCheckLine,
 } from "@remixicon/react";
 import { GitHubBotInstallPrompt } from "@/components/GitHubBotInstallPrompt";
 import {
@@ -92,7 +91,6 @@ export function UserNewProjectPage() {
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
   const [description, setDescription] = useState("");
-  const [securityLevel, setSecurityLevel] = useState("strict");
   const [autoScanOnPush, setAutoScanOnPush] = useState(true);
   const [autoScanBranch, setAutoScanBranch] = useState("");
   const [allowDeveloperScans, setAllowDeveloperScans] = useState(false);
@@ -228,7 +226,7 @@ export function UserNewProjectPage() {
           name: trimmed,
           description: description.trim(),
           github_repo_id: mode === "github" && selectedRepo ? selectedRepo.id : null,
-          security_level: securityLevel,
+          security_level: "standard",
           auto_scan_on_push: mode === "github" && selectedRepo ? autoScanOnPush : false,
           auto_scan_branch:
             mode === "github" && selectedRepo ? autoScanBranch.trim() || selectedRepo.default_branch || "main" : null,
@@ -250,7 +248,7 @@ export function UserNewProjectPage() {
   const ghReady = Boolean(ghStatus?.connected && !ghStatus.needs_reauth);
 
   return (
-    <main className="mx-auto flex w-full max-w-[1160px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+    <main className="flex w-full flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7">
       <PageHeader
         breadcrumbs={[
           { label: "Projects", to: "/user/projects" },
@@ -488,40 +486,25 @@ export function UserNewProjectPage() {
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">
-                {mode === "github" ? "2. Workspace Policy & Automation" : "Workspace Details"}
+                {mode === "github" ? "2. Project Details & Auto-Scan" : "Workspace Details"}
               </h2>
               <p className="m-0 mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Configure repository identity, scanner strictness, and webhook triggers.
+                Name your project and configure optional push automation.
               </p>
             </div>
-            <Badge tone="neutral">
-              <RiShieldCheckLine className="size-3.5" aria-hidden="true" />
-              Server-validated
-            </Badge>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <TextField
-              label="Workspace name"
-              value={name}
-              onChange={(e) => {
-                setNameEdited(true);
-                setName(e.target.value);
-              }}
-              required
-              maxLength={120}
-              placeholder="e.g. payments-core"
-            />
-            <SelectField
-              label="Security policy strictness"
-              value={securityLevel}
-              onChange={(e) => setSecurityLevel(e.target.value)}
-            >
-              <option value="strict">Strict (Block on Critical/High & secrets)</option>
-              <option value="standard">Standard (Balanced policy threshold)</option>
-              <option value="advisory">Advisory (Report only, zero policy gate)</option>
-            </SelectField>
-          </div>
+          <TextField
+            label="Project name"
+            value={name}
+            onChange={(e) => {
+              setNameEdited(true);
+              setName(e.target.value);
+            }}
+            required
+            maxLength={120}
+            placeholder="e.g. payments-core"
+          />
 
           <TextArea
             label="Description (optional)"

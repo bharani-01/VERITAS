@@ -64,6 +64,7 @@ export function Modal({
                   iconOnly
                   leadingIcon={RiCloseLine}
                   aria-label="Close dialog"
+                  className="shrink-0"
                   onClick={close}
                 />
               </div>

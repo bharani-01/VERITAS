@@ -737,7 +737,7 @@ export function UserProjectDetailPage() {
 
   if (error && !project) {
     return (
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="flex w-full flex-1 flex-col gap-4 px-4 py-5 sm:px-6 lg:px-7">
         <AlertBanner tone="error">{error}</AlertBanner>
         <ButtonLink to="/user/projects" variant="secondary" leadingIcon={RiArrowLeftLine}>
           Back to projects
@@ -841,7 +841,7 @@ export function UserProjectDetailPage() {
   ];
 
   return (
-    <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+    <main className="flex w-full flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7">
       <PageHeader
         breadcrumbs={[
           { label: "Projects", to: "/user/projects" },
@@ -1648,8 +1648,8 @@ export function UserProjectDetailPage() {
                               className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-px font-mono text-[11px] text-[var(--text-secondary)]">
-                                <RiGitBranchLine className="size-3" aria-hidden="true" />
+                              <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-[var(--text-secondary)]">
+                                <RiGitBranchLine className="size-3 text-[var(--text-muted)]" aria-hidden="true" />
                                 {scan.ref || defaultBranch}
                               </span>
                               {sha ? (
@@ -1685,9 +1685,13 @@ export function UserProjectDetailPage() {
                         ) : findingsLabel === "—" || findingsLabel === "…" ? (
                           <span className="text-[var(--text-muted)]">{findingsLabel}</span>
                         ) : findingsLabel === "0" ? (
-                          <Badge tone="success">0 findings</Badge>
+                          <span className="font-mono text-[12.5px] font-medium text-[var(--status-ok-ink)] tabular-nums">
+                            0 findings
+                          </span>
                         ) : (
-                          <Badge tone="critical">{findingsLabel} findings</Badge>
+                          <span className="font-mono text-[12.5px] font-semibold text-[var(--sev-crit-ink)] tabular-nums">
+                            {findingsLabel} findings
+                          </span>
                         )}
                       </td>
                       <td className="hidden sm:table-cell text-[12.5px] text-[var(--text-secondary)] tabular-nums">

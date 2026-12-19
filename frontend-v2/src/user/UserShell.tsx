@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { RiMenuLine } from "@remixicon/react";
-import { BrandPrismMark, PageLoader, StatusDot, ThemeToggle } from "@/design-system";
+import { BrandPrismMark, PageLoader } from "@/design-system";
 import { api, type User } from "@/lib/api";
 import {
   readNavCollapsed,
@@ -157,8 +157,6 @@ export function UserShell() {
             </div>
 
             <div className="flex items-center gap-2">
-              <StatusDot tone="green" pulse label="Live" className="hidden sm:inline-flex" />
-              <ThemeToggle appearance="segmented" />
               <NotificationBell />
             </div>
           </header>

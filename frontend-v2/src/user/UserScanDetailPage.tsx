@@ -96,7 +96,7 @@ export function UserScanDetailPage() {
 
   if (error && !scan) {
     return (
-      <main className="mx-auto flex w-full max-w-[1160px] flex-1 flex-col gap-4 px-4 py-6 sm:px-6">
+      <main className="flex w-full flex-1 flex-col gap-4 px-4 py-5 sm:px-6 lg:px-7">
         <AlertBanner tone="error">{error}</AlertBanner>
         <ButtonLink
           to={projectId ? `/user/projects/${projectId}` : "/user/projects"}

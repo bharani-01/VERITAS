@@ -80,7 +80,7 @@ export function AdminDashboardPage() {
 
   if (error) {
     return (
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="flex w-full flex-1 flex-col gap-4 px-4 py-5 sm:px-6 lg:px-7">
         <AlertBanner tone="error">{error}</AlertBanner>
       </main>
     );
@@ -146,7 +146,7 @@ export function AdminDashboardPage() {
   const scanSuccessPct = totals.scans > 0 ? Math.round((scanCompleted / totals.scans) * 100) : 100;
 
   return (
-    <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+    <main className="flex w-full flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7">
       <PageHeader
         title="Platform Control Plane"
         subtitle="Identity governance, scanner workload analytics, active IPS rules, and system audit telemetry."

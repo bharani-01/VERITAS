@@ -1,12 +1,31 @@
 import type { ReactNode } from "react";
 import { cx } from "@/utils/cx";
-import { Badge, type BadgeTone } from "../primitives/Badge";
+import type { BadgeTone } from "../primitives/Badge";
 
 export type ChartTile = {
   label: string;
   value: string | number;
   color: string;
 };
+
+function deltaToneClass(tone: BadgeTone): string {
+  switch (tone) {
+    case "critical":
+      return "text-[var(--sev-crit-ink)]";
+    case "high":
+      return "text-[var(--sev-high-ink)]";
+    case "medium":
+      return "text-[var(--sev-med-ink)]";
+    case "low":
+      return "text-[var(--sev-low-ink)]";
+    case "success":
+      return "text-[var(--status-ok-ink)]";
+    case "ai":
+      return "text-[var(--badge-ai-ink)]";
+    default:
+      return "text-[var(--text-muted)]";
+  }
+}
 
 export function ChartFrame({
   title,
@@ -41,26 +60,26 @@ export function ChartFrame({
         className,
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h2 className="m-0 truncate text-[14px] font-semibold text-[var(--text-primary)]">{title}</h2>
-          {subtitle ? (
-            <p className="m-0 truncate text-[12px] text-[var(--text-muted)]">{subtitle}</p>
-          ) : null}
-          {headline !== undefined ? (
-            <div className="mt-0.5 flex flex-wrap items-center gap-2">
-              <span className="text-[22px] leading-tight font-bold tracking-[-0.02em] text-[var(--text-primary)] tabular-nums">
-                {typeof headline === "number" ? headline.toLocaleString() : headline}
-              </span>
-              {delta ? (
-                <Badge size="sm" tone={deltaTone}>
-                  {delta}
-                </Badge>
-              ) : null}
-            </div>
-          ) : null}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="m-0 min-w-0 truncate text-[14px] font-semibold text-[var(--text-primary)]">{title}</h2>
+          {controls ? <div className="flex shrink-0 flex-wrap items-center gap-2">{controls}</div> : null}
         </div>
-        {controls ? <div className="flex shrink-0 flex-wrap items-center gap-2">{controls}</div> : null}
+        {subtitle ? (
+          <p className="m-0 text-[12px] text-[var(--text-muted)]">{subtitle}</p>
+        ) : null}
+        {headline !== undefined ? (
+          <div className="mt-0.5 flex flex-wrap items-baseline gap-2.5">
+            <span className="text-[22px] leading-tight font-bold tracking-[-0.02em] text-[var(--text-primary)] tabular-nums">
+              {typeof headline === "number" ? headline.toLocaleString() : headline}
+            </span>
+            {delta ? (
+              <span className={cx("text-[12px] font-semibold tabular-nums", deltaToneClass(deltaTone))}>
+                {delta}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="min-h-0 w-full flex-1">{children}</div>

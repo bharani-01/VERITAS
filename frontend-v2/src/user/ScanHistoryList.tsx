@@ -1,7 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { RiArrowRightSLine, RiGitCommitLine, RiRadarLine } from "@remixicon/react";
 import {
-  Badge,
   Button,
   ConfirmButton,
   CopyButton,
@@ -43,12 +42,11 @@ function scanStatusTone(status: string): "green" | "yellow" | "blue" | "rose" | 
   return "blue";
 }
 
-function findingsTone(scan: Scan): "critical" | "high" | "medium" {
+function findingsTextTone(scan: Scan): string {
   const bySev = scan.summary?.by_severity;
-  if (scan.summary?.policy_failed) return "critical";
-  if ((bySev?.critical ?? 0) > 0) return "critical";
-  if ((bySev?.high ?? 0) > 0) return "high";
-  return "medium";
+  if (scan.summary?.policy_failed || (bySev?.critical ?? 0) > 0) return "text-[var(--sev-crit-ink)]";
+  if ((bySev?.high ?? 0) > 0) return "text-[var(--sev-high-ink)]";
+  return "text-[var(--text-primary)]";
 }
 
 export function ScanHistoryList({
@@ -142,10 +140,10 @@ export function ScanHistoryList({
                               className="inline-flex items-center gap-1"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <code className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]">
-                                <RiGitCommitLine className="size-3" aria-hidden="true" />
+                              <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-[var(--text-secondary)]">
+                                <RiGitCommitLine className="size-3 text-[var(--text-muted)]" aria-hidden="true" />
                                 {sha}
-                              </code>
+                              </span>
                               <CopyButton value={scan.commit_sha || sha} label="SHA" size="xs" />
                             </span>
                           ) : null}
@@ -187,18 +185,20 @@ export function ScanHistoryList({
 
                   <td>
                     {scanning ? (
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-accent)]">
+                      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-accent)]">
                         <Spinner size="xs" />
-                        Running
+                        running
                       </span>
                     ) : findingsLabel === "—" || findingsLabel === "…" ? (
                       <span className="text-[var(--text-muted)]">{findingsLabel}</span>
                     ) : findingsLabel === "0" ? (
-                      <Badge tone="success" size="sm">0 findings</Badge>
+                      <span className="font-mono text-[12.5px] font-medium text-[var(--status-ok-ink)] tabular-nums">
+                        0 findings
+                      </span>
                     ) : (
-                      <Badge tone={findingsTone(scan)} size="sm" mono>
+                      <span className={cx("font-mono text-[12.5px] font-semibold tabular-nums", findingsTextTone(scan))}>
                         {findingsLabel} {findingsLabel === "1" ? "finding" : "findings"}
-                      </Badge>
+                      </span>
                     )}
                   </td>
 

@@ -120,7 +120,7 @@ export function FindingsToolbar({
                 className={cx(
                   "inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border px-2.5 text-[12px] font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]",
                   active
-                    ? "border-[var(--btn-primary-edge)] bg-[var(--btn-primary-bg)] text-white"
+                    ? "border-[var(--btn-primary-edge)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-ink)]"
                     : "border-[var(--border-control)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
                 )}
               >

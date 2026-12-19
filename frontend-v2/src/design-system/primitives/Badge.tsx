@@ -170,12 +170,12 @@ export function StatusDot({
   pulse?: boolean;
   className?: string;
 }) {
-  const toneStyles: Record<typeof tone, string> = {
-    green: "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]",
-    yellow: "border-[var(--sev-med-border)] bg-[var(--sev-med-bg)] text-[var(--sev-med-ink)]",
-    blue: "border-[var(--sev-low-border)] bg-[var(--sev-low-bg)] text-[var(--sev-low-ink)]",
-    rose: "border-[var(--sev-crit-border)] bg-[var(--sev-crit-bg)] text-[var(--sev-crit-ink)]",
-    neutral: "border-[var(--status-neutral-border)] bg-[var(--status-neutral-bg)] text-[var(--status-neutral-ink)]",
+  const labelTones: Record<typeof tone, string> = {
+    green: "text-[var(--status-ok-ink)]",
+    yellow: "text-[var(--sev-med-ink)]",
+    blue: "text-[var(--sev-low-ink)]",
+    rose: "text-[var(--sev-crit-ink)]",
+    neutral: "text-[var(--text-secondary)]",
   };
   const dotColors: Record<typeof tone, string> = {
     green: "bg-[var(--status-ok-border)] text-[var(--status-ok-border)]",
@@ -188,8 +188,8 @@ export function StatusDot({
   return (
     <span
       className={cx(
-        "inline-flex items-center gap-2 rounded-[6px] border px-2.5 py-1 text-[12px] font-semibold whitespace-nowrap",
-        toneStyles[tone],
+        "inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap",
+        labelTones[tone],
         className,
       )}
     >

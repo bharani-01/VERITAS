@@ -48,6 +48,7 @@ import {
   DonutDistributionChart,
   EmptyState,
   KpiGrid,
+  LottieLoader,
   MarkdownReport,
   Modal,
   PageHeader,
@@ -208,9 +209,14 @@ export function ScanReportModal({
   const [distributionMode, setDistributionMode] = useState<"flow" | "severity" | "layers">("flow");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
-  const initialShareUrl = (scan as unknown as { share_url?: string | null }).share_url || "";
+  const scanShareUrl = (scan as unknown as { share_url?: string | null }).share_url || "";
+  const resolvedInitialShareUrl =
+    scanShareUrl ||
+    (scan.share_token && typeof window !== "undefined"
+      ? `${window.location.origin}/report/${scan.share_token}`
+      : "");
   const [shareOpen, setShareOpen] = useState(false);
-  const [shareUrl, setShareUrl] = useState(initialShareUrl);
+  const [shareUrl, setShareUrl] = useState(resolvedInitialShareUrl);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
 
@@ -254,8 +260,13 @@ export function ScanReportModal({
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
 
   useEffect(() => {
-    setShareUrl((scan as unknown as { share_url?: string | null }).share_url || "");
-  }, [scan, scan.id]);
+    const nextUrl =
+      scanShareUrl ||
+      (scan.share_token && typeof window !== "undefined"
+        ? `${window.location.origin}/report/${scan.share_token}`
+        : "");
+    setShareUrl(nextUrl);
+  }, [scan.id, scanShareUrl, scan.share_token]);
 
   useEffect(() => {
     aiAbortRef.current?.abort();
@@ -469,16 +480,30 @@ export function ScanReportModal({
     setMatrixCell(null);
   }
 
-  async function openShare() {
+  async function openShare(forceCreate = false) {
     setShareOpen(true);
     setShareError(null);
-    if (shareUrl) return;
+    if (shareUrl && !forceCreate) return;
     setShareBusy(true);
     try {
-      const res = await api<{ share_url: string; scan: Scan }>(`/workspace/scans/${scan.id}/share`, {
-        method: "POST",
-      });
-      setShareUrl(res.share_url);
+      const res = await api<{ share_url?: string; share_token?: string; scan: Scan }>(
+        `/workspace/scans/${scan.id}/share`,
+        {
+          method: "POST",
+        },
+      );
+      const nextUrl =
+        res.share_url ||
+        (res.share_token && typeof window !== "undefined"
+          ? `${window.location.origin}/report/${res.share_token}`
+          : res.scan?.share_token && typeof window !== "undefined"
+            ? `${window.location.origin}/report/${res.scan.share_token}`
+            : "");
+      if (nextUrl) {
+        setShareUrl(nextUrl);
+      } else {
+        setShareError("Share link response did not include a URL.");
+      }
       onShared?.(res.scan);
     } catch (err) {
       setShareError((err as Error).message || "Could not create share link.");
@@ -778,8 +803,8 @@ export function ScanReportModal({
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             {scan.ref ? (
-              <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)]">
-                <RiGitBranchLine className="size-3" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-secondary)]">
+                <RiGitBranchLine className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                 {scan.ref}
               </span>
             ) : null}
@@ -852,7 +877,7 @@ export function ScanReportModal({
         <Panel calibrated>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <Spinner size="md" />
+              <LottieLoader variant="scan" size="xs" />
               <div>
                 <h2 className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">
                   {progressLabel || "Scanning repository…"}
@@ -1639,22 +1664,36 @@ export function ScanReportModal({
       >
         <div className="flex flex-col gap-3">
           {shareBusy && !shareUrl ? (
-            <div className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
+            <div className="flex items-center gap-2 py-1 text-[13px] text-[var(--text-muted)]">
               <Spinner size="sm" /> Generating read-only share link…
             </div>
           ) : null}
           {shareError ? <AlertBanner tone="error">{shareError}</AlertBanner> : null}
           {shareUrl ? (
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                readOnly
-                value={shareUrl}
-                aria-label="Share link"
-                onFocus={(e) => e.currentTarget.select()}
-                className="h-9 min-w-0 flex-1 rounded-[6px] border border-[var(--border-control)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12px] text-[var(--text-primary)] outline-none"
-              />
-              <CopyButton value={shareUrl} label="Copy URL" size="sm" />
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={shareUrl}
+                  aria-label="Share link"
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-9 min-w-0 flex-1 rounded-[6px] border border-[var(--border-control)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12px] text-[var(--text-primary)] outline-none"
+                />
+                <CopyButton value={shareUrl} label="Copy URL" size="sm" />
+              </div>
+              <p className="m-0 text-[12px] text-[var(--text-muted)]">
+                Anyone with this signed token link can inspect findings in read-only mode.
+              </p>
+            </div>
+          ) : !shareBusy && !shareError ? (
+            <div className="flex items-center justify-between gap-3 py-1">
+              <span className="text-[13px] text-[var(--text-secondary)]">
+                Create a signed public URL for this scan report.
+              </span>
+              <Button type="button" variant="primary" size="sm" onClick={() => void openShare(true)}>
+                Generate link
+              </Button>
             </div>
           ) : null}
         </div>
@@ -1664,7 +1703,7 @@ export function ScanReportModal({
 
   if (variant === "page") {
     return (
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col px-4 py-6 sm:px-6 lg:px-8">
+      <main className="flex w-full flex-1 flex-col px-4 py-5 sm:px-6 lg:px-7">
         {reportBody}
       </main>
     );
@@ -1737,9 +1776,19 @@ function FindingsTableRows({
               {f.risk_score.toFixed(1)}
             </td>
             <td>
-              <Badge size="sm" tone={statusBadgeTone(f.status)} className="capitalize">
-                {f.status.replace(/_/g, " ")}
-              </Badge>
+              <StatusDot
+                tone={
+                  f.status === "fixed"
+                    ? "green"
+                    : f.status === "triage"
+                      ? "yellow"
+                      : f.status === "false_positive"
+                        ? "neutral"
+                        : "rose"
+                }
+                label={f.status.replace(/_/g, " ")}
+                className="capitalize"
+              />
             </td>
             <td className="text-right">
               <span className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold text-[var(--text-accent)]">

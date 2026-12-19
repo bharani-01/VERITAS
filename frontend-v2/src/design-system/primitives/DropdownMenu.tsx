@@ -1,4 +1,4 @@
-import type { Key, ReactNode } from "react";
+import { useRef, useState, type Key, type ReactNode } from "react";
 import { Menu, MenuItem, MenuTrigger, Popover, Separator } from "react-aria-components";
 import { cx } from "@/utils/cx";
 import type { IconComponent } from "./Button";
@@ -17,7 +17,7 @@ export type ActionMenuItem =
       id: string;
     };
 
-/** Accessible React Aria dropdown action menu with keyboard navigation and viewport flipping. */
+/** Accessible React Aria dropdown action menu supporting custom Button triggers cleanly. */
 export function ActionMenu({
   trigger,
   items,
@@ -31,16 +31,42 @@ export function ActionMenu({
   placement?: "bottom end" | "bottom start" | "top end" | "top start";
   ariaLabel?: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const triggerWrapRef = useRef<HTMLSpanElement>(null);
+
   return (
-    <MenuTrigger>
-      {trigger}
+    <MenuTrigger isOpen={open} onOpenChange={setOpen}>
+      <span
+        ref={triggerWrapRef}
+        className="inline-flex"
+        onClick={(e) => {
+          const btn = (e.target as HTMLElement | null)?.closest("button");
+          if (btn && (btn as HTMLButtonElement).disabled) return;
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        {trigger}
+      </span>
       <Popover
+        triggerRef={triggerWrapRef}
+        isOpen={open}
+        onOpenChange={setOpen}
         placement={placement}
         className="z-50 min-w-[190px] rounded-[8px] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-float)] outline-none"
       >
         <Menu
           aria-label={ariaLabel}
-          onAction={(key: Key) => onAction(String(key))}
+          onAction={(key: Key) => {
+            setOpen(false);
+            onAction(String(key));
+          }}
           className="flex flex-col gap-0.5 outline-none"
         >
           {items.map((item) => {

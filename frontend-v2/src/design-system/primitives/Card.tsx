@@ -9,7 +9,7 @@ import {
 } from "@remixicon/react";
 import { useCountUp } from "@/hooks/use-count-up";
 import { cx } from "@/utils/cx";
-import { Badge, type BadgeTone } from "./Badge";
+import type { BadgeTone } from "./Badge";
 import type { IconComponent } from "./Button";
 
 export function Panel({
@@ -89,7 +89,7 @@ export function PageHeader({
           </ol>
         </nav>
       ) : null}
-      <div className="flex w-full flex-wrap items-center justify-between gap-4">
+      <div className="flex w-full flex-wrap items-start justify-between gap-4 sm:items-center">
         <div className="flex min-w-0 items-center gap-3.5">
           {leading}
           <div className="flex min-w-0 flex-col gap-1">
@@ -101,7 +101,7 @@ export function PageHeader({
             ) : null}
           </div>
         </div>
-        {actions ? <div className="flex flex-wrap items-center justify-end gap-2.5">{actions}</div> : null}
+        {actions ? <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div> : null}
       </div>
     </header>
   );
@@ -117,6 +117,25 @@ export type KpiItem = {
   subtitle?: string;
 };
 
+function deltaTextTone(tone?: BadgeTone): string {
+  switch (tone) {
+    case "critical":
+      return "text-[var(--sev-crit-ink)]";
+    case "high":
+      return "text-[var(--sev-high-ink)]";
+    case "medium":
+      return "text-[var(--sev-med-ink)]";
+    case "low":
+      return "text-[var(--sev-low-ink)]";
+    case "success":
+      return "text-[var(--status-ok-ink)]";
+    case "ai":
+      return "text-[var(--badge-ai-ink)]";
+    default:
+      return "text-[var(--text-muted)]";
+  }
+}
+
 export function KpiCard({ item }: { item: KpiItem }) {
   const numeric = typeof item.value === "number" ? item.value : null;
   const animated = useCountUp(numeric ?? 0);
@@ -124,7 +143,7 @@ export function KpiCard({ item }: { item: KpiItem }) {
   const card = (
     <article
       className={cx(
-        "group flex min-h-[96px] flex-col justify-between gap-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 transition-colors",
+        "group flex min-h-[92px] flex-col justify-between gap-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 transition-colors",
         item.to && "hover:border-[var(--border-control)] hover:bg-[var(--bg-subtle)]/65",
       )}
     >
@@ -139,9 +158,9 @@ export function KpiCard({ item }: { item: KpiItem }) {
           {numeric !== null ? animated.toLocaleString() : item.value}
         </span>
         {item.delta ? (
-          <Badge size="sm" tone={item.deltaTone ?? "neutral"}>
+          <span className={cx("text-[12px] font-semibold whitespace-nowrap tabular-nums", deltaTextTone(item.deltaTone))}>
             {item.delta}
-          </Badge>
+          </span>
         ) : item.subtitle ? (
           <span className="text-[11.5px] font-medium text-[var(--text-muted)]">{item.subtitle}</span>
         ) : null}
