@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import os
@@ -363,6 +364,317 @@ def _context_window_from_file(content: str, line_start: int | None) -> str:
     return "\n".join(lines[lo:hi])
 
 
+def _diff_change_counts(diff_text: str) -> int:
+    count = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+++ ") or line.startswith("--- "):
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            count += 1
+    return count
+
+
+def _is_major_semver_bump(old_ver: str | None, new_ver: str | None) -> bool:
+    if not old_ver or not new_ver or new_ver == "latest-patched":
+        return False
+    m_old = re.match(r"^[~^v=<> ]*(\d+)", str(old_ver).strip())
+    m_new = re.match(r"^[~^v=<> ]*(\d+)", str(new_ver).strip())
+    if not m_old or not m_new:
+        return False
+    return int(m_new.group(1)) > int(m_old.group(1))
+
+
+def _check_patched_syntax(target_path: str | None, patched_text: str) -> bool:
+    path_lower = (target_path or "").lower()
+    if path_lower.endswith(".py"):
+        try:
+            ast.parse(patched_text)
+        except SyntaxError:
+            return False
+    elif path_lower.endswith(".json"):
+        try:
+            json.loads(patched_text)
+        except ValueError:
+            return False
+    return True
+
+
+def _build_todo_checklist(finding: Any, *, target_path: str | None) -> list[str]:
+    loc = target_path or finding.file_path or "affected component"
+    if finding.line_start:
+        loc = f"{loc}:{finding.line_start}"
+
+    if getattr(finding, "countermeasures_json", None):
+        try:
+            cms = json.loads(finding.countermeasures_json)
+            if isinstance(cms, list):
+                extracted: list[str] = []
+                for item in cms:
+                    if isinstance(item, dict):
+                        for step in item.get("steps") or []:
+                            if isinstance(step, str) and step.strip():
+                                extracted.append(step.strip())
+                if extracted:
+                    return extracted[:5]
+        except Exception:
+            pass
+
+    pkg, installed_ver, fixed_ver = _extract_sca_metadata(finding)
+    family = (finding.vuln_family or "").lower()
+
+    if family in ("secret", "secrets"):
+        return [
+            "Revoke and rotate the exposed credential immediately in the issuing service dashboard.",
+            f"Replace the literal credential in {loc} with a runtime secret/environment lookup.",
+            "Audit repository callers and deployment configs to ensure no fallback copies remain.",
+            "If the secret reached shared Git history, purge history (git filter-repo) and re-scan in VERITAS.",
+        ]
+    if finding.engine == "veritas_dast":
+        return [
+            f"Inspect the live HTTP exposure flagged at {finding.file_path or loc}.",
+            "Enforce strict security headers, CORS origin allowlists, or route guards in server middleware / reverse proxy.",
+            "Verify the response headers and access control against staging with a VERITAS DAST re-scan.",
+        ]
+    if family in ("sca", "dependency", "license") or pkg:
+        pkg_label = pkg or "the vulnerable package"
+        target_ver = fixed_ver or "a non-vulnerable release"
+        old_label = f" (currently {installed_ver})" if installed_ver else ""
+        return [
+            f"Upgrade {pkg_label}{old_label} to {target_ver} in {loc}.",
+            "Regenerate lockfiles so transitive dependency hashes stay consistent.",
+            "Run your build and unit/integration test suite to verify API compatibility, then re-scan.",
+        ]
+    rule_ref = finding.cwe or finding.rule_id or finding.engine
+    return [
+        f"Trace untrusted inputs and callers reaching {loc} ({rule_ref}).",
+        f"Refactor the vulnerable pattern ({finding.title}) using safe parameterized or allowlisted APIs across all affected call sites.",
+        "Add or update a targeted regression test covering the security edge case.",
+        "Run tests/linters and re-run VERITAS to confirm closure.",
+    ]
+
+
+def _build_ai_fix_prompt(
+    finding: Any,
+    *,
+    project_name: str,
+    target_path: str | None,
+    code_ctx: str | None,
+    unified_diff: str,
+    todo_steps: list[str],
+    remediation_kind: str,
+) -> str:
+    loc = target_path or finding.file_path or "repository target"
+    if finding.line_start:
+        end_part = f"-{finding.line_end}" if finding.line_end and finding.line_end != finding.line_start else ""
+        loc = f"{loc}:{finding.line_start}{end_part}"
+    taxonomy = " · ".join(
+        x for x in (finding.cwe, finding.cve_id, finding.owasp_category, finding.rule_id) if x
+    ) or finding.engine
+    snippet_block = (code_ctx or finding.snippet or "").strip()
+    steps_md = "\n".join(f"- {step}" for step in todo_steps)
+    parts = [
+        f"Fix the following security vulnerability in `{project_name}`:",
+        "",
+        f"- **Finding:** {finding.title}",
+        f"- **Severity:** {str(finding.severity).upper()} ({taxonomy})",
+        f"- **Location:** `{loc}`",
+    ]
+    if finding.message:
+        parts.append(f"- **Details:** {str(finding.message).strip()[:600]}")
+    if snippet_block:
+        parts.extend(["", "Relevant code context:", "```", snippet_block[:2500], "```"])
+    parts.extend(["", "Required remediation checklist:", steps_md])
+    if remediation_kind == "code_fix" and unified_diff.strip():
+        parts.extend(["", "Candidate patch for reference:", "```diff", unified_diff.strip()[:2500], "```"])
+    parts.extend(
+        [
+            "",
+            "Constraints:",
+            "- Preserve existing public behavior and unrelated code.",
+            "- Do not bypass, weaken, or suppress security rules; fix the root cause.",
+            "- Add or update a regression test verifying the fix, and run tests to confirm everything passes.",
+        ]
+    )
+    return "\n".join(parts)
+
+
+def _assess_remediation(
+    finding: Any,
+    *,
+    project_name: str,
+    file_info: dict[str, Any] | None,
+    target_path: str | None,
+    code_ctx: str | None,
+    unified_diff: str,
+    det_applicable: bool,
+    ai_generated: bool,
+) -> dict[str, Any]:
+    pkg, installed_ver, fixed_ver = _extract_sca_metadata(finding)
+    family = (finding.vuln_family or "").lower()
+    is_secret = family in ("secret", "secrets")
+    is_dast = finding.engine == "veritas_dast"
+    is_sca = family in ("sca", "dependency", "license") or bool(pkg)
+    allow_direct_diff = (
+        (ai_generated or det_applicable)
+        and not is_secret
+        and not is_dast
+        and "# remediated per VERITAS" not in unified_diff
+        and "# Loaded securely from environment" not in unified_diff
+    )
+    changed_lines = _diff_change_counts(unified_diff)
+
+    dry_run_ok = False
+    patch_method = "none"
+    syntax_ok = True
+    if file_info and target_path:
+        if is_sca:
+            sca_patched = _apply_sca_update(
+                file_info["content"],
+                target_file=target_path,
+                pkg=pkg,
+                fixed_ver=fixed_ver,
+            )
+            if sca_patched:
+                syntax_ok = _check_patched_syntax(target_path, sca_patched)
+                if syntax_ok:
+                    dry_run_ok = True
+                    patch_method = "sca_manifest"
+                else:
+                    patch_method = "syntax_error"
+        if not dry_run_ok and allow_direct_diff:
+            diff_patched = _apply_unified_diff(
+                file_info["content"],
+                unified_diff,
+                hint_line=finding.line_start,
+            )
+            if diff_patched:
+                syntax_ok = _check_patched_syntax(target_path, diff_patched)
+                if syntax_ok:
+                    dry_run_ok = True
+                    patch_method = "diff_dry_run"
+                else:
+                    patch_method = "syntax_error"
+            elif patch_method == "none":
+                patch_method = "unmatched"
+
+    if is_secret:
+        remediation_kind = "guided_todo"
+        confidence = "low"
+        confidence_score = 35
+        confidence_reason = (
+            "Exposed secrets require credential rotation, environment/vault wiring across references, "
+            "and optional Git history cleanup rather than a single-line patch."
+        )
+    elif is_dast:
+        remediation_kind = "guided_todo"
+        confidence = "low"
+        confidence_score = 40
+        confidence_reason = (
+            "DAST findings require server middleware or reverse-proxy configuration changes "
+            "rather than an isolated file diff."
+        )
+    elif (patch_method == "sca_manifest" and syntax_ok) or (is_sca and det_applicable and file_info is None):
+        major_bump = _is_major_semver_bump(installed_ver, fixed_ver)
+        remediation_kind = "code_fix"
+        if major_bump:
+            confidence = "medium"
+            confidence_score = 72
+            confidence_reason = (
+                f"Dependency bump ({pkg}: {installed_ver or '?'} -> {fixed_ver}) crosses a major version — "
+                "check breaking API changes before merging."
+            )
+        elif dry_run_ok:
+            confidence = "high"
+            confidence_score = 95
+            confidence_reason = (
+                f"Verified non-breaking manifest upgrade ({pkg} -> {fixed_ver}) matched cleanly in {target_path}."
+            )
+        else:
+            confidence = "high"
+            confidence_score = 88
+            confidence_reason = f"Deterministic manifest upgrade ready ({pkg} -> {fixed_ver})."
+    elif patch_method == "diff_dry_run" and syntax_ok:
+        if changed_lines <= 16:
+            remediation_kind = "code_fix"
+            confidence = "high"
+            confidence_score = 88
+            confidence_reason = (
+                f"Localized {changed_lines}-line patch verified cleanly against {target_path}."
+            )
+        elif changed_lines <= 32:
+            remediation_kind = "code_fix"
+            confidence = "medium"
+            confidence_score = 70
+            confidence_reason = (
+                f"Moderate {changed_lines}-line patch matched {target_path}; review edge cases before merging."
+            )
+        else:
+            remediation_kind = "guided_todo"
+            confidence = "low"
+            confidence_score = 45
+            confidence_reason = (
+                f"Large change ({changed_lines} modified lines) exceeds safe single-PR auto-patch scope — "
+                "use the TODO checklist and AI prompt in your editor."
+            )
+    elif ai_generated and allow_direct_diff and file_info is None:
+        if changed_lines <= 20:
+            remediation_kind = "code_fix"
+            confidence = "medium"
+            confidence_score = 68
+            confidence_reason = (
+                "AI-generated localized patch ready for review (live file check skipped without linked repo content)."
+            )
+        else:
+            remediation_kind = "guided_todo"
+            confidence = "low"
+            confidence_score = 40
+            confidence_reason = (
+                "Broad code change without live file verification; follow the TODO steps or paste the AI prompt."
+            )
+    elif patch_method == "syntax_error":
+        remediation_kind = "guided_todo"
+        confidence = "low"
+        confidence_score = 25
+        confidence_reason = (
+            f"Candidate patch failed syntax validation on {target_path or 'target file'}; use the guided TODO and AI prompt instead."
+        )
+    elif patch_method == "unmatched":
+        remediation_kind = "guided_todo"
+        confidence = "low"
+        confidence_score = 35
+        confidence_reason = (
+            f"Candidate diff hunks did not match {target_path or 'target file'} cleanly; follow the TODO checklist or paste the AI prompt in your IDE."
+        )
+    else:
+        remediation_kind = "guided_todo"
+        confidence = "low"
+        confidence_score = 35
+        confidence_reason = (
+            "Multi-file context or manual architecture changes are required to safely remediate this finding."
+        )
+
+    todo_steps = _build_todo_checklist(finding, target_path=target_path)
+    ai_fix_prompt = _build_ai_fix_prompt(
+        finding,
+        project_name=project_name,
+        target_path=target_path,
+        code_ctx=code_ctx,
+        unified_diff=unified_diff,
+        todo_steps=todo_steps,
+        remediation_kind=remediation_kind,
+    )
+    return {
+        "remediation_kind": remediation_kind,
+        "confidence": confidence,
+        "confidence_score": confidence_score,
+        "confidence_reason": confidence_reason,
+        "diff_verified": dry_run_ok,
+        "allow_direct_diff": allow_direct_diff,
+        "todo_steps": todo_steps,
+        "ai_fix_prompt": ai_fix_prompt,
+    }
+
+
 def _resolve_target_repo_file(
     db: Session,
     user: Any,
@@ -434,20 +746,32 @@ def _build_plan_core(
     epss_str = f"{(finding.epss_score * 100):.1f}%" if finding.epss_score is not None else "N/A"
     kev_badge = "YES (CISA KEV Active Exploit)" if getattr(finding, "is_kev", False) else "No"
 
+    assessment = _assess_remediation(
+        finding,
+        project_name=project.name,
+        file_info=file_info,
+        target_path=target_path,
+        code_ctx=code_ctx,
+        unified_diff=unified_diff,
+        det_applicable=det_applicable,
+        ai_generated=ai_generated,
+    )
+
     pr_title = f"[VERITAS Security Fix] {finding.title[:72]}"
     pr_body = (
         f"## Automated Security Remediation Plan\n\n"
         f"- **Project:** {project.name}\n"
         f"- **Finding:** {finding.title}\n"
         f"- **Severity / Priority:** `{finding.severity.upper()}` (Priority `{getattr(finding, 'effective_priority_score', finding.risk_score):.1f}/10`)\n"
+        f"- **AutoFix Confidence:** `{assessment['confidence'].upper()} ({assessment['confidence_score']}%)` — {assessment['confidence_reason']}\n"
         f"- **Taxonomy:** `{finding.cwe or 'N/A'}` · `{finding.owasp_category or 'N/A'}` · `{finding.cve_id or 'N/A'}`\n"
         f"- **CISA KEV Status:** {kev_badge} · **FIRST EPSS:** `{epss_str}`\n"
         f"- **Location:** `{finding.file_path or scan.target}{':' + str(finding.line_start) if finding.line_start else ''}`\n\n"
         f"### Proposed Patch\n"
         f"```diff\n{unified_diff.strip()}\n```\n\n"
         f"### Verification Checklist\n"
-        f"- [ ] Apply unified diff on branch `{branch_name}`\n"
-        f"- [ ] Re-run VERITAS scan to verify finding closure\n"
+        + "\n".join(f"- [ ] {step}" for step in assessment["todo_steps"])
+        + "\n"
     )
 
     plan = {
@@ -460,12 +784,20 @@ def _build_plan_core(
         "pr_body": pr_body,
         "unified_diff": unified_diff,
         "can_open_pr": bool(project.github_repo_full_name),
+        "remediation_kind": assessment["remediation_kind"],
+        "confidence": assessment["confidence"],
+        "confidence_score": assessment["confidence_score"],
+        "confidence_reason": assessment["confidence_reason"],
+        "diff_verified": assessment["diff_verified"],
+        "target_file": target_path,
+        "todo_steps": assessment["todo_steps"],
+        "ai_fix_prompt": assessment["ai_fix_prompt"],
         "remediation_pr_url": getattr(finding, "remediation_pr_url", None),
         "remediation_pr_number": getattr(finding, "remediation_pr_number", None),
         "remediation_pr_state": getattr(finding, "remediation_pr_state", None),
         "remediation_branch": getattr(finding, "remediation_branch", None),
     }
-    return plan, file_info, target_path, (ai_generated or det_applicable)
+    return plan, file_info, target_path, assessment["allow_direct_diff"]
 
 
 def generate_finding_fix_plan(
@@ -498,6 +830,7 @@ def create_finding_fix_pr(
     pr_title: str | None = None,
     pr_body: str | None = None,
     base_branch: str | None = None,
+    allow_spec_pr: bool = True,
 ) -> dict[str, Any]:
     """Create a branch, commit remediation changes, and open a real Pull Request on GitHub."""
     finding = get_finding(db, finding_id)
@@ -563,6 +896,19 @@ def create_finding_fix_pr(
         except Exception as exc:
             logger.debug("Target repo file fetch skipped for %s: %s", target_path, str(exc)[:160])
 
+    code_ctx = _context_window_from_file(file_info["content"], finding.line_start) if file_info else None
+    _, det_applicable = _build_deterministic_diff(finding)
+    assessment = _assess_remediation(
+        finding,
+        project_name=project.name,
+        file_info=file_info,
+        target_path=target_path,
+        code_ctx=code_ctx,
+        unified_diff=plan["unified_diff"],
+        det_applicable=det_applicable,
+        ai_generated=allow_direct_diff and not det_applicable,
+    )
+
     patch_mode = "remediation_plan"
     commit_target_path: str | None = None
     commit_content: str | None = None
@@ -576,7 +922,7 @@ def create_finding_fix_pr(
             pkg=pkg,
             fixed_ver=fixed_ver,
         )
-        if sca_patched:
+        if sca_patched and _check_patched_syntax(target_path, sca_patched):
             commit_target_path = target_path
             commit_content = sca_patched
             commit_file_sha = file_info.get("sha")
@@ -587,13 +933,18 @@ def create_finding_fix_pr(
                 plan["unified_diff"],
                 hint_line=finding.line_start,
             )
-            if diff_patched:
+            if diff_patched and _check_patched_syntax(target_path, diff_patched):
                 commit_target_path = target_path
                 commit_content = diff_patched
                 commit_file_sha = file_info.get("sha")
                 patch_mode = "source_patch"
 
     if not commit_target_path or commit_content is None:
+        if not allow_spec_pr:
+            raise HTTPException(
+                status_code=422,
+                detail="Automated code patch could not be safely applied; follow the guided TODO checklist or use Copy AI Fix Prompt.",
+            )
         slug = _sanitize_branch_slug(finding.cwe or finding.cve_id or finding.rule_id or finding.title)
         commit_target_path = f".veritas/remediations/{slug}-{finding.id[:8]}.md"
         commit_content = (
@@ -676,5 +1027,16 @@ def create_finding_fix_pr(
         "pr_title": plan["pr_title"],
         "pr_body": final_body,
         "unified_diff": plan["unified_diff"],
+        "remediation_kind": "code_fix" if patch_mode == "source_patch" else assessment["remediation_kind"],
+        "confidence": assessment["confidence"] if patch_mode == "source_patch" else "low",
+        "confidence_score": assessment["confidence_score"] if patch_mode == "source_patch" else min(assessment["confidence_score"], 45),
+        "confidence_reason": (
+            assessment["confidence_reason"]
+            if patch_mode == "source_patch"
+            else "Fallback tracking spec created because source file could not be safely auto-patched."
+        ),
+        "diff_verified": patch_mode == "source_patch",
+        "todo_steps": assessment["todo_steps"],
+        "ai_fix_prompt": assessment["ai_fix_prompt"],
         "finding": public_finding(updated_finding),
     }

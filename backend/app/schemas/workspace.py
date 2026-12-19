@@ -129,4 +129,5 @@ class FindingFixPrCreate(BaseModel):
     pr_title: str | None = Field(default=None, max_length=256)
     pr_body: str | None = Field(default=None, max_length=32768)
     base_branch: str | None = Field(default=None, max_length=128)
+    allow_spec_pr: bool = True
 

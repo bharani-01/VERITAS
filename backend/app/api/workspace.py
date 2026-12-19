@@ -1114,6 +1114,7 @@ def open_finding_fix_pr(
         pr_title=body.pr_title,
         pr_body=body.pr_body,
         base_branch=body.base_branch,
+        allow_spec_pr=body.allow_spec_pr,
     )
     record_autofix_job(
         db,

@@ -448,6 +448,14 @@ export type FindingFixPlan = {
   pr_body: string;
   unified_diff: string;
   can_open_pr?: boolean;
+  remediation_kind?: "code_fix" | "guided_todo";
+  confidence?: "high" | "medium" | "low";
+  confidence_score?: number;
+  confidence_reason?: string;
+  diff_verified?: boolean;
+  target_file?: string | null;
+  todo_steps?: string[];
+  ai_fix_prompt?: string;
   remediation_pr_url?: string | null;
   remediation_pr_number?: number | null;
   remediation_pr_state?: string | null;
@@ -472,6 +480,13 @@ export type FindingFixPrResult = {
   pr_title: string;
   pr_body: string;
   unified_diff: string;
+  remediation_kind?: "code_fix" | "guided_todo";
+  confidence?: "high" | "medium" | "low";
+  confidence_score?: number;
+  confidence_reason?: string;
+  diff_verified?: boolean;
+  todo_steps?: string[];
+  ai_fix_prompt?: string;
   finding?: Finding;
 };
 

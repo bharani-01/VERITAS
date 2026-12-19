@@ -242,6 +242,8 @@ export function ScanReportModal({
   const [fixPlan, setFixPlan] = useState<FindingFixPlan | null>(null);
   const [fixPlanBusy, setFixPlanBusy] = useState(false);
   const [fixPlanError, setFixPlanError] = useState<string | null>(null);
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [todoChecked, setTodoChecked] = useState<Record<number, boolean>>({});
   const [prResult, setPrResult] = useState<FindingFixPrResult | null>(null);
   const [prBusy, setPrBusy] = useState(false);
   const [prError, setPrError] = useState<string | null>(null);
@@ -739,6 +741,8 @@ export function ScanReportModal({
     setPrResult(null);
     setPrError(null);
     setDiffCopied(false);
+    setPromptCopied(false);
+    setTodoChecked({});
   }
 
   function applyUpdatedFinding(updated: Finding) {
@@ -752,6 +756,8 @@ export function ScanReportModal({
     setFixPlanBusy(true);
     setFixPlanError(null);
     setDiffCopied(false);
+    setPromptCopied(false);
+    setTodoChecked({});
     try {
       const plan = await api<FindingFixPlan>(`/workspace/findings/${findingId}/fix-plan`, {
         method: "POST",
@@ -768,6 +774,7 @@ export function ScanReportModal({
     setPrBusy(true);
     setPrError(null);
     setDiffCopied(false);
+    setPromptCopied(false);
     try {
       const payload = fixPlan
         ? {
@@ -793,6 +800,14 @@ export function ScanReportModal({
         pr_body: res.pr_body,
         unified_diff: res.unified_diff,
         can_open_pr: true,
+        remediation_kind: res.remediation_kind,
+        confidence: res.confidence,
+        confidence_score: res.confidence_score,
+        confidence_reason: res.confidence_reason,
+        diff_verified: res.diff_verified,
+        target_file: res.target_file,
+        todo_steps: res.todo_steps,
+        ai_fix_prompt: res.ai_fix_prompt,
         remediation_pr_url: res.pr_url,
         remediation_pr_number: res.pr_number,
         remediation_pr_state: res.pr_state,
@@ -1999,7 +2014,7 @@ export function ScanReportModal({
                       <div>
                         <h3 className="m-0 text-body-2-semibold text-text-primary">Remediation patch &amp; Pull Request</h3>
                         <p className="m-0 text-caption-1-regular text-text-tertiary">
-                          Preview a targeted patch or create a branch and open a live Pull Request on GitHub.
+                          Small verified fixes patch code with a confidence score; complex work shows TODOs and a copyable AI prompt.
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -2011,17 +2026,33 @@ export function ScanReportModal({
                           disabled={fixPlanBusy || prBusy}
                           onClick={() => void handleGenerateFixPlan(selected.id)}
                         >
-                          {fixPlanBusy ? "Generating Patch…" : "Preview Fix Patch"}
+                          {fixPlanBusy ? "Analyzing Fix…" : fixPlan ? "Re-analyze Fix" : "Analyze & Preview Fix"}
                         </BuiButton>
+                        {fixPlan?.remediation_kind === "guided_todo" && fixPlan.ai_fix_prompt ? (
+                          <BuiButton
+                            type="button"
+                            variant="primary"
+                            size="small"
+                            leadingIcon={promptCopied ? RiCheckLine : RiSparklingLine}
+                            onClick={() => {
+                              void navigator.clipboard.writeText(fixPlan.ai_fix_prompt || "");
+                              setPromptCopied(true);
+                            }}
+                          >
+                            {promptCopied ? "Prompt Copied" : "Copy AI Fix Prompt"}
+                          </BuiButton>
+                        ) : null}
                         <BuiButton
                           type="button"
-                          variant="primary"
+                          variant={fixPlan?.remediation_kind === "guided_todo" ? "secondary" : "primary"}
                           size="small"
                           leadingIcon={RiGitPullRequestLine}
                           disabled={prBusy || fixPlanBusy || !githubRepoFullName}
                           title={
                             githubRepoFullName
-                              ? `Create branch & open PR in ${githubRepoFullName}`
+                              ? fixPlan?.remediation_kind === "guided_todo"
+                                ? `Open tracking remediation spec PR in ${githubRepoFullName}`
+                                : `Create branch & open PR in ${githubRepoFullName}`
                               : "Link a GitHub repository on this project to open Pull Requests"
                           }
                           onClick={() => void handleOpenPullRequest(selected.id)}
@@ -2030,7 +2061,9 @@ export function ScanReportModal({
                             ? "Opening PR on GitHub…"
                             : selected.remediation_pr_url
                               ? "Re-open / Refresh PR"
-                              : "Open Pull Request"}
+                              : fixPlan?.remediation_kind === "guided_todo"
+                                ? "Open Spec PR (.md)"
+                                : "Open Pull Request"}
                         </BuiButton>
                       </div>
                     </div>
@@ -2107,34 +2140,148 @@ export function ScanReportModal({
 
                     {fixPlan ? (
                       <div className="overflow-hidden rounded-xl border border-separator-border bg-background-secondary-default/45">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border px-3.5 py-2.5">
-                          <div className="flex min-w-0 flex-col gap-0.5">
-                            <span className="truncate text-caption-1-semibold text-text-primary">
-                              {fixPlan.pr_title}
-                            </span>
+                        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-separator-border px-3.5 py-2.5">
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-caption-1-semibold text-text-primary">
+                                {fixPlan.pr_title}
+                              </span>
+                              <Chip
+                                variant="caption"
+                                color={
+                                  fixPlan.remediation_kind === "guided_todo"
+                                    ? "orange"
+                                    : fixPlan.confidence === "high"
+                                      ? "lime"
+                                      : fixPlan.confidence === "medium"
+                                        ? "yellow"
+                                        : "neutral"
+                                }
+                              >
+                                {fixPlan.remediation_kind === "guided_todo"
+                                  ? `Guided TODO${fixPlan.confidence_score != null ? ` · ${fixPlan.confidence_score}%` : ""}`
+                                  : `${fixPlan.confidence === "high" ? "High" : fixPlan.confidence === "medium" ? "Medium" : "Low"} confidence${fixPlan.confidence_score != null ? ` · ${fixPlan.confidence_score}%` : ""}`}
+                              </Chip>
+                              {fixPlan.diff_verified ? (
+                                <Chip variant="caption" color="cyan" className="gap-1">
+                                  <RiShieldCheckLine className="size-3" aria-hidden />
+                                  Dry-run verified
+                                </Chip>
+                              ) : null}
+                            </div>
+                            {fixPlan.confidence_reason ? (
+                              <span className="text-caption-1-regular text-text-secondary">
+                                {fixPlan.confidence_reason}
+                              </span>
+                            ) : null}
                             <span className="text-caption-1-medium text-text-secondary">
+                              {fixPlan.target_file ? (
+                                <>
+                                  Target: <code className="font-mono text-text-primary">{fixPlan.target_file}</code> ·{" "}
+                                </>
+                              ) : null}
                               Branch: <code className="font-mono text-accent-500">{fixPlan.branch_name}</code>
                             </span>
-                            <span className="truncate font-mono text-[11px] text-text-tertiary">
-                              Commit: {fixPlan.commit_message}
-                            </span>
+                            {fixPlan.remediation_kind !== "guided_todo" ? (
+                              <span className="truncate font-mono text-[11px] text-text-tertiary">
+                                Commit: {fixPlan.commit_message}
+                              </span>
+                            ) : null}
                           </div>
-                          <BuiButton
-                            type="button"
-                            variant="secondary"
-                            size="xs"
-                            leadingIcon={diffCopied ? RiCheckLine : RiFileCopyLine}
-                            onClick={() => {
-                              void navigator.clipboard.writeText(fixPlan.unified_diff);
-                              setDiffCopied(true);
-                            }}
-                          >
-                            {diffCopied ? "Copied" : "Copy Unified Diff"}
-                          </BuiButton>
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            {fixPlan.ai_fix_prompt ? (
+                              <BuiButton
+                                type="button"
+                                variant={fixPlan.remediation_kind === "guided_todo" ? "primary" : "secondary"}
+                                size="xs"
+                                leadingIcon={promptCopied ? RiCheckLine : RiSparklingLine}
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(fixPlan.ai_fix_prompt || "");
+                                  setPromptCopied(true);
+                                }}
+                              >
+                                {promptCopied ? "Prompt Copied" : "Copy AI Prompt"}
+                              </BuiButton>
+                            ) : null}
+                            {fixPlan.remediation_kind !== "guided_todo" ? (
+                              <BuiButton
+                                type="button"
+                                variant="secondary"
+                                size="xs"
+                                leadingIcon={diffCopied ? RiCheckLine : RiFileCopyLine}
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(fixPlan.unified_diff);
+                                  setDiffCopied(true);
+                                }}
+                              >
+                                {diffCopied ? "Copied" : "Copy Unified Diff"}
+                              </BuiButton>
+                            ) : null}
+                          </div>
                         </div>
-                        <pre className="m-0 overflow-x-auto bg-background-primary-default p-3.5 font-mono text-caption-1-regular leading-relaxed text-text-primary whitespace-pre-wrap">
-                          {fixPlan.unified_diff}
-                        </pre>
+
+                        {fixPlan.remediation_kind === "guided_todo" ? (
+                          <div className="flex flex-col gap-3 bg-background-primary-default p-3.5">
+                            {fixPlan.todo_steps && fixPlan.todo_steps.length > 0 ? (
+                              <div className="flex flex-col gap-1.5">
+                                <span className="text-caption-1-semibold text-text-primary">
+                                  Remediation TODO Checklist
+                                </span>
+                                <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                                  {fixPlan.todo_steps.map((step, idx) => {
+                                    const checked = Boolean(todoChecked[idx]);
+                                    return (
+                                      <li key={`${idx}-${step.slice(0, 24)}`}>
+                                        <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-separator-border bg-background-secondary-default/45 px-2.5 py-2 text-caption-1-regular text-text-primary transition-colors hover:bg-background-secondary-default/80">
+                                          <input
+                                            type="checkbox"
+                                            className="mt-0.5 size-3.5 shrink-0 accent-accent-500"
+                                            checked={checked}
+                                            onChange={() =>
+                                              setTodoChecked((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                            }
+                                          />
+                                          <span className={checked ? "line-through text-text-tertiary" : ""}>
+                                            {step}
+                                          </span>
+                                        </label>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </div>
+                            ) : null}
+
+                            {fixPlan.ai_fix_prompt ? (
+                              <div className="flex flex-col gap-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-caption-1-semibold text-text-primary">
+                                    Prompt for Cursor / Claude Code / Copilot
+                                  </span>
+                                  <BuiButton
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    leadingIcon={promptCopied ? RiCheckLine : RiFileCopyLine}
+                                    onClick={() => {
+                                      void navigator.clipboard.writeText(fixPlan.ai_fix_prompt || "");
+                                      setPromptCopied(true);
+                                    }}
+                                  >
+                                    {promptCopied ? "Copied" : "Copy prompt"}
+                                  </BuiButton>
+                                </div>
+                                <pre className="m-0 max-h-56 overflow-y-auto rounded-lg border border-separator-border bg-background-secondary-default/65 p-3 font-mono text-[11px] leading-relaxed text-text-primary whitespace-pre-wrap">
+                                  {fixPlan.ai_fix_prompt}
+                                </pre>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <pre className="m-0 overflow-x-auto bg-background-primary-default p-3.5 font-mono text-caption-1-regular leading-relaxed text-text-primary whitespace-pre-wrap">
+                            {fixPlan.unified_diff}
+                          </pre>
+                        )}
                       </div>
                     ) : null}
                   </div>

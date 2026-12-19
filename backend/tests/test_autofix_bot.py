@@ -476,3 +476,136 @@ def test_postgres_autofix_alembic_and_immutability():
         else:
             os.environ.pop("DATABASE_URL", None)
         db.reload_engine(orig_url)
+
+
+def test_remediation_confidence_guided_todo_and_ai_prompt(client: TestClient):
+    from app.services import remediation as remediation_svc
+
+    ctx = _setup_repo_with_vulns()
+    with db.SessionLocal() as session:
+        major_sca = create_finding_occurrence(
+            session,
+            scan_id=ctx["scan_id"],
+            engine="osv",
+            rule_id="CVE-2026-20001",
+            vuln_family="sca",
+            cwe="CWE-1321",
+            severity="high",
+            title="CVE-2026-20001 in lodash",
+            file_path="package.json",
+            line_start=5,
+            cve_id="CVE-2026-20001",
+            raw_payload={"package_name": "lodash", "installed_version": "3.10.1", "fixed_version": "4.17.21"},
+            commit=False,
+        )
+        secret_finding = create_finding_occurrence(
+            session,
+            scan_id=ctx["scan_id"],
+            engine="gitleaks",
+            rule_id="generic-api-key",
+            vuln_family="secret",
+            cwe="CWE-798",
+            severity="high",
+            title="Exposed Generic API Key",
+            file_path="backend/app/settings.py",
+            line_start=12,
+            snippet='API_KEY = "sk_live_example_secret_12345"',
+            commit=False,
+        )
+        sast_finding = create_finding_occurrence(
+            session,
+            scan_id=ctx["scan_id"],
+            engine="semgrep",
+            rule_id="python.lang.security.audit.exec-detected",
+            vuln_family="sast",
+            cwe="CWE-78",
+            severity="high",
+            title="Command injection risk via shell=True",
+            file_path="backend/runner.py",
+            line_start=3,
+            snippet="subprocess.run(cmd, shell=True)",
+            commit=True,
+        )
+        session.commit()
+        major_id, secret_id = major_sca.id, secret_finding.id
+
+        # Direct unit verification of live-file dry-run + Python AST syntax check
+        live_py = {
+            "content": "import subprocess\n\ndef run_it(cmd):\n    return subprocess.run(cmd, shell=True)\n"
+        }
+        good_diff = (
+            "--- a/backend/runner.py\n+++ b/backend/runner.py\n"
+            "@@ -3,2 +3,2 @@\n def run_it(cmd):\n"
+            "-    return subprocess.run(cmd, shell=True)\n"
+            "+    return subprocess.run(cmd, shell=False)\n"
+        )
+        good_assess = remediation_svc._assess_remediation(
+            sast_finding,
+            project_name="AutoFix Demo App",
+            file_info=live_py,
+            target_path="backend/runner.py",
+            code_ctx=live_py["content"],
+            unified_diff=good_diff,
+            det_applicable=False,
+            ai_generated=True,
+        )
+        assert good_assess["remediation_kind"] == "code_fix"
+        assert good_assess["confidence"] == "high"
+        assert good_assess["confidence_score"] >= 85
+        assert good_assess["diff_verified"] is True
+
+        broken_diff = (
+            "--- a/backend/runner.py\n+++ b/backend/runner.py\n"
+            "@@ -3,2 +3,2 @@\n def run_it(cmd):\n"
+            "-    return subprocess.run(cmd, shell=True)\n"
+            "+    return subprocess.run(cmd, shell=False\n"
+        )
+        bad_assess = remediation_svc._assess_remediation(
+            sast_finding,
+            project_name="AutoFix Demo App",
+            file_info=live_py,
+            target_path="backend/runner.py",
+            code_ctx=live_py["content"],
+            unified_diff=broken_diff,
+            det_applicable=False,
+            ai_generated=True,
+        )
+        assert bad_assess["remediation_kind"] == "guided_todo"
+        assert bad_assess["confidence"] == "low"
+        assert bad_assess["confidence_score"] == 25
+        assert bad_assess["diff_verified"] is False
+
+    _login(client, "bot_owner@example.com")
+
+    # Small non-major SCA bump -> code_fix + high confidence
+    small_resp = client.post(f"/workspace/findings/{ctx['f1']}/fix-plan")
+    assert small_resp.status_code == 200, small_resp.text
+    small_plan = small_resp.json()
+    assert small_plan["remediation_kind"] == "code_fix"
+    assert small_plan["confidence"] == "high"
+    assert small_plan["confidence_score"] >= 85
+    assert "requirements.txt" in small_plan["ai_fix_prompt"]
+    assert len(small_plan["todo_steps"]) >= 3
+
+    # Major SCA version bump -> code_fix + medium confidence warning
+    major_resp = client.post(f"/workspace/findings/{major_id}/fix-plan")
+    assert major_resp.status_code == 200, major_resp.text
+    major_plan = major_resp.json()
+    assert major_plan["remediation_kind"] == "code_fix"
+    assert major_plan["confidence"] == "medium"
+    assert major_plan["confidence_score"] == 72
+
+    # Exposed secret -> guided_todo + actionable TODO checklist + AI prompt
+    sec_resp = client.post(f"/workspace/findings/{secret_id}/fix-plan")
+    assert sec_resp.status_code == 200, sec_resp.text
+    sec_plan = sec_resp.json()
+    assert sec_plan["remediation_kind"] == "guided_todo"
+    assert sec_plan["confidence"] == "low"
+    assert sec_plan["confidence_score"] <= 45
+    assert any("Revoke and rotate" in step for step in sec_plan["todo_steps"])
+    assert "backend/app/settings.py:12" in sec_plan["ai_fix_prompt"]
+    assert "sk_live_example_secret_12345" in sec_plan["ai_fix_prompt"]
+
+    # Strict code-only PR guard rejects guided_todo spec fallback cleanly
+    strict_pr = client.post(f"/workspace/findings/{secret_id}/fix-pr", json={"allow_spec_pr": False})
+    assert strict_pr.status_code == 422
