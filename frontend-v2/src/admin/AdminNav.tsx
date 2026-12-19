@@ -190,7 +190,7 @@ export function AdminNav({
       <div
         className={cx(
           "lg:sticky lg:top-0 lg:z-30 lg:h-screen lg:shrink-0",
-          navMode === "hover" ? "lg:relative lg:w-[58px]" : collapsed && navMode === "manual" ? "lg:w-[58px]" : "lg:w-[232px]",
+          navMode === "hover" ? "lg:relative lg:w-[62px]" : collapsed && navMode === "manual" ? "lg:w-[62px]" : "lg:w-[244px]",
         )}
       >
       <aside
@@ -201,7 +201,7 @@ export function AdminNav({
           "v-sidebar-rail fixed inset-y-0 left-0 z-40 flex h-screen shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] transition-[width,transform,box-shadow] duration-200",
           navMode === "hover" ? "lg:absolute" : "lg:relative",
           isFloatingHover && "shadow-[var(--shadow-float)]",
-          isRail ? "w-[58px]" : "w-[232px]",
+          isRail ? "w-[62px]" : "w-[244px]",
           mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
         )}
       >
@@ -307,14 +307,14 @@ export function AdminNav({
           )}
         </div>
 
-        <nav className="flex flex-1 flex-col gap-5 overflow-y-auto px-2.5 py-2">
+        <nav className="flex flex-1 flex-col gap-6 overflow-y-auto px-3 py-3">
           <div>
             {!isRail ? (
-              <div className="mb-1 px-2 text-[10.5px] font-bold tracking-[0.08em] text-[var(--text-muted)] uppercase">
+              <div className="mb-1.5 px-2.5 text-[10.5px] font-bold tracking-[0.08em] text-[var(--text-muted)] uppercase">
                 Console
               </div>
             ) : null}
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+            <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
               {primaryEntries.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -324,8 +324,8 @@ export function AdminNav({
                       title={isRail ? item.label : undefined}
                       aria-current={item.active ? "page" : undefined}
                       className={cx(
-                        "group flex h-9 items-center rounded-[6px] text-[13px] font-semibold no-underline transition-colors",
-                        isRail ? "justify-center px-0" : "gap-2.5 px-2.5",
+                        "group flex h-10 items-center rounded-[6px] text-[13px] font-semibold no-underline transition-colors",
+                        isRail ? "justify-center px-0" : "gap-3 px-3",
                         item.active
                           ? "v-nav-active bg-[var(--bg-subtle)] text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
@@ -348,11 +348,11 @@ export function AdminNav({
 
           <div>
             {!isRail ? (
-              <div className="mb-1 px-2 text-[10.5px] font-bold tracking-[0.08em] text-[var(--text-muted)] uppercase">
+              <div className="mb-1.5 px-2.5 text-[10.5px] font-bold tracking-[0.08em] text-[var(--text-muted)] uppercase">
                 Preferences
               </div>
             ) : null}
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+            <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
               {preferenceEntries.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -362,8 +362,8 @@ export function AdminNav({
                       title={isRail ? item.label : undefined}
                       aria-current={item.active ? "page" : undefined}
                       className={cx(
-                        "group flex h-9 items-center rounded-[6px] text-[13px] font-semibold no-underline transition-colors",
-                        isRail ? "justify-center px-0" : "gap-2.5 px-2.5",
+                        "group flex h-10 items-center rounded-[6px] text-[13px] font-semibold no-underline transition-colors",
+                        isRail ? "justify-center px-0" : "gap-3 px-3",
                         item.active
                           ? "v-nav-active bg-[var(--bg-subtle)] text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",

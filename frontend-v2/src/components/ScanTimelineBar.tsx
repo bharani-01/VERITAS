@@ -104,7 +104,15 @@ function severitySummaryText(bySev?: Record<string, number>): string {
   return parts.join(" · ");
 }
 
-export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: string }) {
+export function ScanTimelineBar({
+  scan,
+  closingSoon = false,
+  className,
+}: {
+  scan: Scan;
+  closingSoon?: boolean;
+  className?: string;
+}) {
   const steps = useMemo(() => buildStepsForScan(scan), [scan]);
   const scanning = scan.status === "queued" || scan.status === "running";
   const progressPct = Math.max(0, Math.min(100, Number(scan.progress?.percent ?? (scanning ? 4 : 100))));
@@ -138,23 +146,27 @@ export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: s
     : 100;
 
   return (
-    <Panel calibrated className={cx("flex flex-col gap-4", className)}>
+    <Panel calibrated className={cx("flex flex-col gap-5 p-5 sm:p-6", className)}>
       {/* Top Timeline Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3.5">
           {scanning ? <LottieLoader variant="scan" size="xs" /> : null}
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">
-                {progressLabel || (scanning ? "Executing security pipeline…" : "Scan pipeline timeline")}
+                {progressLabel || (scanning ? "Executing security pipeline…" : "Scan completed")}
               </h2>
-              {scanning && typeof etaRemaining === "number" && etaRemaining > 0 ? (
+              {closingSoon ? (
+                <span className="font-mono text-[11.5px] text-[var(--status-ok-ink)]">
+                  · hiding shortly
+                </span>
+              ) : scanning && typeof etaRemaining === "number" && etaRemaining > 0 ? (
                 <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">
                   ~{etaRemaining}s left
                 </span>
               ) : null}
             </div>
-            <p className="m-0 mt-0.5 text-[12px] text-[var(--text-muted)]">
+            <p className="m-0 mt-1 text-[12px] text-[var(--text-muted)]">
               {completedStepsCount} of {steps.length} stages processed · Elapsed {formatScanDuration(scan)}
             </p>
           </div>
@@ -176,10 +188,10 @@ export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: s
       </div>
 
       {/* Horizontal Step-by-Step Timeline Chart */}
-      <div className="overflow-x-auto pb-1">
-        <div className="relative min-w-[740px]">
+      <div className="overflow-x-auto pb-1.5">
+        <div className="relative min-w-[820px]">
           {/* Progress connector track behind nodes */}
-          <div className="pointer-events-none absolute top-[15px] right-[5.5%] left-[5.5%] h-[2px] bg-[var(--border-subtle)]">
+          <div className="pointer-events-none absolute top-[20px] right-[5.5%] left-[5.5%] h-[2px] bg-[var(--border-subtle)]">
             <div
               className="h-full bg-[var(--accent)] transition-[width] duration-300"
               style={{ width: `${Math.min(100, Math.max(2, trackPct))}%` }}
@@ -187,7 +199,7 @@ export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: s
           </div>
 
           <div
-            className="relative grid gap-1.5"
+            className="relative grid gap-2.5"
             style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
           >
             {steps.map((step) => {
@@ -204,7 +216,7 @@ export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: s
                   type="button"
                   onClick={() => setManualStepId(step.id)}
                   className={cx(
-                    "group flex cursor-pointer flex-col items-center gap-1.5 rounded-[6px] border px-1.5 py-1.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]",
+                    "group flex cursor-pointer flex-col items-center gap-2 rounded-[7px] border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]",
                     selected
                       ? "border-[var(--border-control)] bg-[var(--bg-subtle)]"
                       : "border-transparent bg-transparent hover:bg-[var(--bg-subtle)]/55",
@@ -212,7 +224,7 @@ export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: s
                 >
                   <span
                     className={cx(
-                      "relative z-10 flex size-7 items-center justify-center rounded-full border text-[11px] font-bold transition-colors",
+                      "relative z-10 flex size-8 items-center justify-center rounded-full border text-[11px] font-bold transition-colors",
                       completed
                         ? "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]"
                         : running
@@ -277,7 +289,7 @@ export function ScanTimelineBar({ scan, className }: { scan: Scan; className?: s
 
       {/* Selected Step Live Details & Findings Preview */}
       {selectedStep ? (
-        <div className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+        <div className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 sm:p-4.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="text-[13px] font-semibold text-[var(--text-primary)]">{selectedStep.label}</span>

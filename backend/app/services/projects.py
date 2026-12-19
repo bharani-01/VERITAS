@@ -146,6 +146,27 @@ def project_monitored_branches(project: ProjectView | Any) -> list[str]:
     return _normalize_branches([fallback] if fallback else None)
 
 
+def _latest_finished_scan_ids(db: Session, proj_ids: list[str]) -> list[str]:
+    """Return the most recent completed or failed scan ID for each accessible project."""
+    if not proj_ids:
+        return []
+    scans = list_scans_v2(db, project_ids=proj_ids, limit=max(120, len(proj_ids) * 30))
+    latest_by_project: dict[str, Any] = {}
+    for scan in scans:
+        if (scan.status or "").lower() not in ("completed", "failed"):
+            continue
+        pid = str(scan.project_id)
+        prev = latest_by_project.get(pid)
+        if prev is None:
+            latest_by_project[pid] = scan
+            continue
+        scan_ts = scan.finished_at or scan.created_at
+        prev_ts = prev.finished_at or prev.created_at
+        if scan_ts and prev_ts and scan_ts > prev_ts:
+            latest_by_project[pid] = scan
+    return [s.id for s in latest_by_project.values()]
+
+
 def _dashboard_charts(db: Session, user: Any) -> dict:
     """Compare previous scan runs + open-finding distributions for the user dashboard."""
     proj_ids = _accessible_project_ids(db, user)
@@ -244,51 +265,55 @@ def _dashboard_charts(db: Session, user: Any) -> dict:
             }
         )
 
+    latest_scan_ids = _latest_finished_scan_ids(db, proj_ids)
+
     open_by_severity = _empty_severity()
-    for severity, count in db.execute(
-        select(column("severity"), func.count())
-        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
-        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
-        .group_by(column("severity"))
-    ).all():
-        key = str(severity or "info").lower()
-        if key in open_by_severity:
-            open_by_severity[key] = int(count)
-
     open_by_severity_by_project: dict[str, dict[str, int]] = {}
-    for project_id, severity, count in db.execute(
-        select(v_scans.c.project_id, v_find.c.severity, func.count())
-        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
-        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
-        .group_by(v_scans.c.project_id, v_find.c.severity)
-    ).all():
-        pid = str(project_id)
-        bucket = open_by_severity_by_project.setdefault(pid, _empty_severity())
-        key = str(severity or "info").lower()
-        if key in bucket:
-            bucket[key] = int(count)
-
     open_by_family: dict[str, int] = {}
-    for family, count in db.execute(
-        select(v_find.c.vuln_family, func.count())
-        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
-        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
-        .group_by(v_find.c.vuln_family)
-        .order_by(func.count().desc())
-        .limit(8)
-    ).all():
-        open_by_family[str(family or "other")] = int(count)
-
     open_by_engine: dict[str, int] = {}
-    for engine, count in db.execute(
-        select(v_find.c.engine, func.count())
-        .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
-        .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
-        .group_by(v_find.c.engine)
-        .order_by(func.count().desc())
-        .limit(8)
-    ).all():
-        open_by_engine[str(engine or "other")] = int(count)
+
+    if latest_scan_ids:
+        for severity, count in db.execute(
+            select(column("severity"), func.count())
+            .select_from(v_find)
+            .where(v_find.c.scan_id.in_(latest_scan_ids), v_find.c.status == "open")
+            .group_by(column("severity"))
+        ).all():
+            key = str(severity or "info").lower()
+            if key in open_by_severity:
+                open_by_severity[key] = int(count)
+
+        for project_id, severity, count in db.execute(
+            select(v_scans.c.project_id, v_find.c.severity, func.count())
+            .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
+            .where(v_find.c.scan_id.in_(latest_scan_ids), v_find.c.status == "open")
+            .group_by(v_scans.c.project_id, v_find.c.severity)
+        ).all():
+            pid = str(project_id)
+            bucket = open_by_severity_by_project.setdefault(pid, _empty_severity())
+            key = str(severity or "info").lower()
+            if key in bucket:
+                bucket[key] = int(count)
+
+        for family, count in db.execute(
+            select(v_find.c.vuln_family, func.count())
+            .select_from(v_find)
+            .where(v_find.c.scan_id.in_(latest_scan_ids), v_find.c.status == "open")
+            .group_by(v_find.c.vuln_family)
+            .order_by(func.count().desc())
+            .limit(8)
+        ).all():
+            open_by_family[str(family or "other")] = int(count)
+
+        for engine, count in db.execute(
+            select(v_find.c.engine, func.count())
+            .select_from(v_find)
+            .where(v_find.c.scan_id.in_(latest_scan_ids), v_find.c.status == "open")
+            .group_by(v_find.c.engine)
+            .order_by(func.count().desc())
+            .limit(8)
+        ).all():
+            open_by_engine[str(engine or "other")] = int(count)
 
     outcomes = {"completed": 0, "failed": 0, "cancelled": 0, "running": 0, "queued": 0}
     for status, count in db.execute(
@@ -1976,14 +2001,16 @@ def workspace_dashboard(db: Session, user: Any) -> dict:
             )
             or 0
         )
-        findings_open = int(
-            db.scalar(
-                select(func.count())
-                .select_from(v_find.join(v_scans, v_find.c.scan_id == v_scans.c.id))
-                .where(v_scans.c.project_id.in_(proj_ids), v_find.c.status == "open")
+        latest_scan_ids = _latest_finished_scan_ids(db, proj_ids)
+        if latest_scan_ids:
+            findings_open = int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(v_find)
+                    .where(v_find.c.scan_id.in_(latest_scan_ids), v_find.c.status == "open")
+                )
+                or 0
             )
-            or 0
-        )
 
     recent = list_scans(db, user, limit=15)
     github = github_svc.connection_status(db, user)

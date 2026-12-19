@@ -248,10 +248,32 @@ export function ScanReportModal({
   const [sseAiState, setSseAiState] = useState<AiLiveStreamState | null>(null);
 
   const aiAbortRef = useRef<AbortController | null>(null);
+  const wasScanningRef = useRef(false);
 
   const scanning = scan.status === "queued" || scan.status === "running";
   const canGenerateAi = !scanning && scan.status !== "cancelled";
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
+  const [lingerTimeline, setLingerTimeline] = useState(false);
+
+  useEffect(() => {
+    wasScanningRef.current = false;
+    setLingerTimeline(false);
+  }, [scan.id]);
+
+  useEffect(() => {
+    if (scanning) {
+      wasScanningRef.current = true;
+      setLingerTimeline(true);
+      return;
+    }
+    if (wasScanningRef.current) {
+      const timer = window.setTimeout(() => {
+        setLingerTimeline(false);
+        wasScanningRef.current = false;
+      }, 3500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [scanning, scan.id]);
 
   useEffect(() => {
     const nextUrl =
@@ -861,9 +883,9 @@ export function ScanReportModal({
 
       <KpiGrid items={kpiItems} />
 
-      {/* Live Step-by-Step Scan Execution Timeline */}
-      {scanning || (scan.progress?.steps && scan.progress.steps.length > 0) ? (
-        <ScanTimelineBar scan={scan} />
+      {/* Live Step-by-Step Scan Execution Timeline (auto-hides ~3.5s after completion) */}
+      {scanning || lingerTimeline ? (
+        <ScanTimelineBar scan={scan} closingSoon={!scanning && lingerTimeline} />
       ) : null}
 
       {/* Top Report Tabs */}

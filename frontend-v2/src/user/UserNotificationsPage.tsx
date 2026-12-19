@@ -22,7 +22,6 @@ import {
   ConfirmButton,
   Counter,
   EmptyState,
-  KpiGrid,
   PageHeader,
   PageLoader,
   Panel,
@@ -32,7 +31,6 @@ import {
   Tabs,
   useToast,
   type BadgeTone,
-  type KpiItem,
 } from "@/design-system";
 import { api } from "@/lib/api";
 import { avatarUrl } from "@/lib/avatars";
@@ -256,15 +254,6 @@ export function UserNotificationsPage() {
     return map;
   }, [items]);
 
-  const alertsCount = categoryCounts.alert || 0;
-  const pendingInvitesCount = useMemo(
-    () =>
-      items.filter(
-        (n) => n.category === "team_invite" && String(n.metadata?.invite_status || "") === "pending",
-      ).length,
-    [items],
-  );
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
@@ -278,30 +267,6 @@ export function UserNotificationsPage() {
       );
     });
   }, [items, tab, query]);
-
-  const statItems: KpiItem[] = [
-    { label: "Total notifications", value: data?.total ?? 0, icon: RiNotification3Line },
-    {
-      label: "Unread inbox",
-      value: unreadCount,
-      delta: unreadCount > 0 ? "Needs review" : "All caught up",
-      deltaTone: unreadCount > 0 ? "high" : "success",
-      icon: RiChat3Line,
-    },
-    {
-      label: "Security alerts",
-      value: alertsCount,
-      deltaTone: alertsCount > 0 ? "critical" : "neutral",
-      icon: RiAlarmWarningLine,
-    },
-    {
-      label: "Pending invites",
-      value: pendingInvitesCount,
-      delta: pendingInvitesCount > 0 ? "Action required" : undefined,
-      deltaTone: pendingInvitesCount > 0 ? "ai" : "neutral",
-      icon: RiTeamLine,
-    },
-  ];
 
   if (loading) {
     return <PageLoader label="Loading notifications…" />;
@@ -343,8 +308,6 @@ export function UserNotificationsPage() {
       />
 
       {error ? <AlertBanner tone="error">{error}</AlertBanner> : null}
-
-      <KpiGrid items={statItems} />
 
       {showPrefs ? (
         <Panel calibrated>

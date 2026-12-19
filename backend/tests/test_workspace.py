@@ -1,3 +1,4 @@
+from datetime import timedelta
 import json
 import os
 from unittest.mock import MagicMock, patch
@@ -72,7 +73,7 @@ def _activate_student(client: TestClient) -> str:
 
 def test_project_crud_and_scan_lifecycle():
     with fresh_client() as client:
-        _activate_student(client)
+        owner_id = _activate_student(client)
         created = client.post("/workspace/projects", json={"name": "Alpha", "description": "First project"})
         assert created.status_code == 201
         project_id = created.json()["project"]["id"]
@@ -100,6 +101,81 @@ def test_project_crud_and_scan_lifecycle():
         assert "runs" in charts
         assert "open_by_severity" in charts
         assert "scan_outcomes" in charts
+
+        # Verify Open Findings reflects ONLY the latest finished scan per project, not historical sums.
+        from app.services.store_scans import (
+            append_scan_state,
+            create_finding_occurrence,
+            create_scan as create_scan_v2,
+        )
+
+        with db.SessionLocal() as session:
+            old_scan = create_scan_v2(
+                session,
+                project_id=project_id,
+                created_by_user_id=owner_id,
+                target="example.test",
+                source="manual",
+                status="completed",
+                security_level="strict",
+                scan_mode="rules_only",
+                eta_seconds=0,
+            )
+            append_scan_state(
+                session,
+                old_scan.id,
+                status="completed",
+                finished_at=old_scan.created_at,
+                findings_count=3,
+                commit=False,
+            )
+            for i in range(3):
+                create_finding_occurrence(
+                    session,
+                    scan_id=old_scan.id,
+                    engine="semgrep",
+                    vuln_family="sqli",
+                    severity="high",
+                    title=f"Older finding {i}",
+                    risk_score=7.5,
+                    status="open",
+                    fingerprint=f"old-{i}",
+                )
+            new_scan = create_scan_v2(
+                session,
+                project_id=project_id,
+                created_by_user_id=owner_id,
+                target="example.test",
+                source="manual",
+                status="completed",
+                security_level="strict",
+                scan_mode="rules_only",
+                eta_seconds=0,
+            )
+            append_scan_state(
+                session,
+                new_scan.id,
+                status="completed",
+                finished_at=new_scan.created_at + timedelta(seconds=10),
+                findings_count=1,
+                commit=False,
+            )
+            create_finding_occurrence(
+                session,
+                scan_id=new_scan.id,
+                engine="semgrep",
+                vuln_family="sqli",
+                severity="critical",
+                title="Latest open finding",
+                risk_score=9.5,
+                status="open",
+                fingerprint="latest-0",
+            )
+            session.commit()
+
+        dash_after = client.get("/workspace/dashboard").json()
+        assert dash_after["totals"]["open_findings"] == 1
+        assert sum((dash_after.get("charts") or {}).get("open_by_severity", {}).values()) == 1
 
         client.post("/auth/logout")
         assert client.post("/auth/login", json={"email": "admin@veritas.example", "password": "bootstrap-password-123"}).status_code == 200

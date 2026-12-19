@@ -8,13 +8,12 @@ import {
   RiFolderShield2Line,
   RiHomeLine,
   RiLogoutBoxRLine,
-  RiNotification3Line,
   RiSearchLine,
   RiSettings4Line,
   RiSideBarLine,
   RiUserSmileLine,
 } from "@remixicon/react";
-import { Badge, BrandPrismMark, Kbd } from "@/design-system";
+import { BrandPrismMark, Kbd } from "@/design-system";
 import type { User } from "@/lib/api";
 import { avatarUrl } from "@/lib/avatars";
 import { writeNavCollapsed, type NavSidebarMode } from "@/lib/navPreference";
@@ -57,7 +56,6 @@ export function UserNav({
   const projectsActive =
     pathname.startsWith("/user/projects") || pathname.startsWith("/user/scans");
   const pentestingActive = pathname.startsWith("/user/pentesting");
-  const notificationsActive = pathname.startsWith("/user/notifications");
   const profileActive = pathname.startsWith("/user/profile");
   const settingsActive = pathname.startsWith("/user/settings");
 
@@ -156,13 +154,6 @@ export function UserNav({
       icon: RiCrosshair2Line,
       badge: "Soon",
     },
-    {
-      key: "notifications",
-      label: "Alerts & Invites",
-      to: "/user/notifications",
-      active: notificationsActive,
-      icon: RiNotification3Line,
-    },
   ];
 
   const searchableEntries: NavEntry[] = [
@@ -195,15 +186,15 @@ export function UserNav({
         onMouseEnter={!isMobile ? handleMouseEnter : undefined}
         onMouseLeave={!isMobile ? handleMouseLeave : undefined}
         className={cx(
-          "v-sidebar-rail flex h-full shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-3.5",
+          "v-sidebar-rail flex h-full shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-4",
           isFloatingHover && "absolute inset-y-0 left-0 z-40 shadow-[var(--shadow-float)]",
-          isRail ? "w-[64px]" : "w-[244px]",
+          isRail ? "w-[66px]" : "w-[252px]",
         )}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-width:none]">
           <div
             className={cx(
-              "flex items-center px-1.5 pb-3",
+              "flex items-center px-1.5 pb-4",
               isRail ? "flex-col gap-2.5" : "justify-between gap-2",
             )}
           >
@@ -232,7 +223,7 @@ export function UserNav({
             ) : null}
           </div>
 
-          <div className="pb-3">
+          <div className="pb-4">
             {searchOpen && !isRail ? (
               <div className="flex h-9 items-center gap-2 rounded-[6px] border border-[var(--focus-ring)] bg-[var(--bg-subtle)] px-2.5 ring-2 ring-[var(--focus-ring)]/20">
                 <RiSearchLine className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
@@ -284,12 +275,12 @@ export function UserNav({
           </div>
 
           {!isRail ? (
-            <span className="px-2 pb-1.5 text-[10.5px] font-bold tracking-[0.08em] text-[var(--text-muted)] uppercase">
+            <span className="px-2 pb-2 text-[10.5px] font-bold tracking-[0.08em] text-[var(--text-muted)] uppercase">
               Workspace
             </span>
           ) : null}
 
-          <nav className="flex flex-col gap-1">
+          <nav className="flex flex-col gap-1.5">
             {visibleEntries.length === 0 ? (
               <p className="m-0 px-2 py-2 text-[12px] text-[var(--text-muted)]">No matches</p>
             ) : (
@@ -303,8 +294,8 @@ export function UserNav({
                     aria-current={item.active ? "page" : undefined}
                     title={isRail ? item.label : undefined}
                     className={cx(
-                      "flex h-9 items-center rounded-[6px] border no-underline transition-all",
-                      isRail ? "justify-center px-0" : "justify-between px-2.5",
+                      "flex h-10 items-center rounded-[6px] border no-underline transition-all",
+                      isRail ? "justify-center px-0" : "justify-between px-3",
                       item.active
                         ? "v-nav-active font-semibold"
                         : "border-transparent font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]",
@@ -315,12 +306,9 @@ export function UserNav({
                       {!isRail ? <span className="truncate text-[13px]">{item.label}</span> : null}
                     </span>
                     {!isRail && item.badge ? (
-                      <Badge
-                        size="sm"
-                        tone="neutral"
-                      >
+                      <span className="font-mono text-[11px] font-medium text-[var(--text-muted)]">
                         {item.badge}
-                      </Badge>
+                      </span>
                     ) : null}
                   </Link>
                 );
@@ -513,7 +501,7 @@ export function UserNav({
       <div
         className={cx(
           "sticky top-0 z-30 hidden h-screen shrink-0 lg:block",
-          navMode === "hover" ? "relative w-[64px]" : collapsed && navMode === "manual" ? "w-[64px]" : "w-[244px]",
+          navMode === "hover" ? "relative w-[66px]" : collapsed && navMode === "manual" ? "w-[66px]" : "w-[252px]",
         )}
       >
         {renderSidebarBody(false)}

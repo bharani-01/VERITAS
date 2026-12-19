@@ -13,13 +13,10 @@ import {
   RiDeleteBinLine,
   RiExternalLinkLine,
   RiFolderShield2Line,
-  RiGitBranchLine,
   RiGitCommitLine,
   RiGithubFill,
   RiMore2Fill,
   RiPencilLine,
-  RiRadarLine,
-  RiShieldCheckLine,
 } from "@remixicon/react";
 import {
   ActionMenu,
@@ -31,7 +28,6 @@ import {
   CopyButton,
   DataTableCard,
   EmptyState,
-  KpiGrid,
   Modal,
   PageHeader,
   PageLoader,
@@ -42,7 +38,6 @@ import {
   Tabs,
   TextField,
   useToast,
-  type KpiItem,
 } from "@/design-system";
 import { api } from "@/lib/api";
 import { useDocumentTitle } from "@/lib/documentTitle";
@@ -348,99 +343,6 @@ export function UserProjectsPage() {
     return map;
   }, [recentScans]);
 
-  const metrics = useMemo(() => {
-    let githubCount = 0;
-    let autoCount = 0;
-    let totalFindings = 0;
-    let cleanRepos = 0;
-    let criticalHighRepos = 0;
-    let evaluatedRepos = 0;
-
-    for (const p of projects) {
-      if (p.github_repo_full_name) githubCount += 1;
-      if (p.auto_scan_on_push) autoCount += 1;
-      const latest = latestByProject.get(p.id);
-      const count = latest?.summary?.findings_count;
-      if (latest && latest.status !== "queued" && latest.status !== "running" && typeof count === "number") {
-        evaluatedRepos += 1;
-        totalFindings += count;
-        if (count === 0) cleanRepos += 1;
-        const bySev = latest.summary?.by_severity;
-        if ((bySev?.critical ?? 0) > 0 || (bySev?.high ?? 0) > 0 || latest.summary?.policy_failed) {
-          criticalHighRepos += 1;
-        }
-      }
-    }
-
-    const activeScans = recentScans.filter(
-      (s) => s.status === "queued" || s.status === "running",
-    ).length;
-
-    return {
-      githubCount,
-      autoCount,
-      totalFindings,
-      cleanRepos,
-      criticalHighRepos,
-      evaluatedRepos,
-      activeScans,
-    };
-  }, [projects, recentScans, latestByProject]);
-
-  const statItems: KpiItem[] = useMemo(() => {
-    const latestScan = recentScans[0];
-    const latestWhen = latestScan ? relativeTime(latestScan.finished_at || latestScan.created_at) : "";
-    return [
-      {
-        label: "Repositories",
-        value: projects.length,
-        icon: RiFolderShield2Line,
-        delta: metrics.githubCount > 0 ? `${metrics.githubCount} GitHub` : "Manual",
-        deltaTone: metrics.githubCount > 0 ? "low" : "neutral",
-        subtitle: projects.length === 1 ? "1 workspace tracked" : `${projects.length} workspaces tracked`,
-      },
-      {
-        label: "Push monitoring",
-        value: metrics.autoCount,
-        icon: RiGitBranchLine,
-        delta: projects.length > 0 ? `${metrics.autoCount}/${projects.length} auto` : undefined,
-        deltaTone: metrics.autoCount > 0 ? "success" : "neutral",
-        subtitle: "Webhook auto-scan rules",
-      },
-      {
-        label: "Latest findings",
-        value: metrics.totalFindings,
-        icon: RiShieldCheckLine,
-        delta:
-          metrics.evaluatedRepos === 0
-            ? "Pending"
-            : metrics.totalFindings === 0
-              ? "All clean"
-              : `${metrics.cleanRepos} clean`,
-        deltaTone:
-          metrics.evaluatedRepos === 0
-            ? "neutral"
-            : metrics.totalFindings === 0
-              ? "success"
-              : metrics.criticalHighRepos > 0
-                ? "critical"
-                : "medium",
-        subtitle:
-          metrics.evaluatedRepos > 0
-            ? `Across ${metrics.evaluatedRepos} scanned ${metrics.evaluatedRepos === 1 ? "repo" : "repos"}`
-            : "Run a scan to inspect",
-      },
-      {
-        label: "Recent scans",
-        value: recentScans.length,
-        icon: RiRadarLine,
-        delta: metrics.activeScans > 0 ? `${metrics.activeScans} active` : latestWhen || "Idle",
-        deltaTone: metrics.activeScans > 0 ? "medium" : "neutral",
-        subtitle: metrics.activeScans > 0 ? "Live scanner updates" : "Last 40 workspace runs",
-      },
-    ];
-  }, [projects.length, recentScans, metrics]);
-
   const filterCounts = useMemo(() => {
     let auto = 0;
     let findings = 0;
@@ -574,8 +476,6 @@ export function UserProjectsPage() {
               </ul>
             </Panel>
           ) : null}
-
-          {projects.length > 0 ? <KpiGrid items={statItems} /> : null}
 
           <DataTableCard
             kicker="Repositories"
