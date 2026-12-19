@@ -188,18 +188,18 @@ export function AdminNav({
       ) : null}
 
       <div
+        aria-hidden="true"
         className={cx(
-          "lg:sticky lg:top-0 lg:z-30 lg:h-screen lg:shrink-0",
-          navMode === "hover" ? "lg:relative lg:w-[62px]" : collapsed && navMode === "manual" ? "lg:w-[62px]" : "lg:w-[244px]",
+          "hidden shrink-0 transition-[width] duration-200 lg:block",
+          navMode === "hover" || (navMode === "manual" && collapsed) ? "w-[62px]" : "w-[244px]",
         )}
-      >
+      />
       <aside
         aria-label="Admin navigation"
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         className={cx(
           "v-sidebar-rail fixed inset-y-0 left-0 z-40 flex h-screen shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] transition-[width,transform,box-shadow] duration-200",
-          navMode === "hover" ? "lg:absolute" : "lg:relative",
           isFloatingHover && "shadow-[var(--shadow-float)]",
           isRail ? "w-[62px]" : "w-[244px]",
           mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
@@ -532,7 +532,6 @@ export function AdminNav({
           </button>
         </div>
       </aside>
-      </div>
     </>
   );
 }

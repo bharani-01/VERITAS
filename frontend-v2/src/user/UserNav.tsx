@@ -186,8 +186,9 @@ export function UserNav({
         onMouseEnter={!isMobile ? handleMouseEnter : undefined}
         onMouseLeave={!isMobile ? handleMouseLeave : undefined}
         className={cx(
-          "v-sidebar-rail flex h-full shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-4",
-          isFloatingHover && "absolute inset-y-0 left-0 z-40 shadow-[var(--shadow-float)]",
+          "v-sidebar-rail flex shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-4",
+          isMobile ? "h-full" : "fixed inset-y-0 left-0 z-40 h-screen",
+          isFloatingHover && "shadow-[var(--shadow-float)]",
           isRail ? "w-[66px]" : "w-[252px]",
         )}
       >
@@ -499,13 +500,13 @@ export function UserNav({
   return (
     <>
       <div
+        aria-hidden="true"
         className={cx(
-          "sticky top-0 z-30 hidden h-screen shrink-0 lg:block",
-          navMode === "hover" ? "relative w-[66px]" : collapsed && navMode === "manual" ? "w-[66px]" : "w-[252px]",
+          "hidden shrink-0 transition-[width] duration-200 lg:block",
+          navMode === "hover" || (navMode === "manual" && collapsed) ? "w-[66px]" : "w-[252px]",
         )}
-      >
-        {renderSidebarBody(false)}
-      </div>
+      />
+      <div className="hidden lg:block">{renderSidebarBody(false)}</div>
 
       {mobileOpen ? (
         <div

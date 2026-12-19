@@ -770,6 +770,17 @@ def test_admin_notifications_and_user_inbox_prefs(client: TestClient, monkeypatc
 
     # Verify Alice received both, can mark single read, mark all read, and archive/delete
     _login(client, "notif_alice@example.com")
+
+    # Verify pagination (limit/offset/has_more) for scroll-based notification feed
+    page_1 = client.get("/workspace/notifications?limit=1&offset=0").json()
+    assert len(page_1["items"]) == 1
+    assert page_1["filtered_total"] == 2
+    assert page_1["has_more"] is True
+    page_2 = client.get("/workspace/notifications?limit=1&offset=1").json()
+    assert len(page_2["items"]) == 1
+    assert page_2["has_more"] is False
+    assert page_2["items"][0]["id"] != page_1["items"][0]["id"]
+
     alice_inbox = client.get("/workspace/notifications").json()
     assert alice_inbox["unread_count"] == 2
     first_id = alice_inbox["items"][0]["id"]

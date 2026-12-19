@@ -742,14 +742,16 @@ def get_notification(db: Session, notification_id: str) -> NotificationView | No
     )
 
 
-def list_user_notifications_rows(
+def list_user_notifications_page(
     db: Session,
     user_id: str,
     *,
     category: str | None = None,
     unread_only: bool = False,
+    search: str | None = None,
     limit: int = 80,
-) -> tuple[list[NotificationView], int, dict[str, int]]:
+    offset: int = 0,
+) -> tuple[list[NotificationView], int, dict[str, int], int]:
     rows = db.execute(
         text(
             "SELECT vn.*, "
@@ -758,14 +760,15 @@ def list_user_notifications_rows(
             "   ORDER BY h.version_seq DESC LIMIT 1) AS read_ts "
             "FROM v_notifications_current vn "
             "WHERE vn.user_id = :uid AND vn.state <> 'archived' "
-            "ORDER BY vn.created_at DESC LIMIT 300"
+            "ORDER BY vn.created_at DESC, vn.id DESC"
         ),
         {"uid": user_id},
     ).mappings().all()
 
+    q = (search or "").strip().lower()
     unread_count = 0
     cat_counts: dict[str, int] = {}
-    views: list[NotificationView] = []
+    matched: list[Any] = []
     for r in rows:
         is_read = r["state"] == "read"
         if not is_read:
@@ -776,8 +779,19 @@ def list_user_notifications_rows(
             continue
         if unread_only and is_read:
             continue
-        if len(views) >= limit:
-            continue
+        if q:
+            hay = f"{r['title'] or ''} {r['body'] or ''}".lower()
+            if q not in hay:
+                continue
+        matched.append(r)
+
+    filtered_total = len(matched)
+    start = max(0, int(offset))
+    page_rows = matched[start : start + max(1, int(limit))]
+
+    views: list[NotificationView] = []
+    for r in page_rows:
+        cat = r["category"] or "scan"
         meta: dict[str, Any] = {}
         if r["metadata_blob_sha256"]:
             blob = db.get(RawPayloadBlob, r["metadata_blob_sha256"])
@@ -802,6 +816,25 @@ def list_user_notifications_rows(
                 created_at=ensure_utc(r["created_at"]) or utcnow(),
             )
         )
+    return views, unread_count, cat_counts, filtered_total
+
+
+def list_user_notifications_rows(
+    db: Session,
+    user_id: str,
+    *,
+    category: str | None = None,
+    unread_only: bool = False,
+    limit: int = 80,
+) -> tuple[list[NotificationView], int, dict[str, int]]:
+    views, unread_count, cat_counts, _ = list_user_notifications_page(
+        db,
+        user_id,
+        category=category,
+        unread_only=unread_only,
+        limit=limit,
+        offset=0,
+    )
     return views, unread_count, cat_counts
 
 

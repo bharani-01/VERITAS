@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   RiAlarmWarningLine,
@@ -8,7 +8,6 @@ import {
   RiChat3Line,
   RiCheckDoubleLine,
   RiCheckLine,
-  RiDeleteBinLine,
   RiEqualizerLine,
   RiFolderShield2Line,
   RiGiftLine,
@@ -22,7 +21,6 @@ import {
   AlertBanner,
   Badge,
   Button,
-  ConfirmButton,
   Counter,
   EmptyState,
   PageHeader,
@@ -65,6 +63,8 @@ type InviteStatusDetail = PendingInviteItem & {
 };
 
 type FilterTab = "all" | "unread" | "alert" | "update" | "message" | "promotion" | "scan" | "team_invite";
+
+const PAGE_SIZE = 20;
 
 const DEFAULT_PREFS: UserNotificationPrefs = {
   notify_on_scan_started: true,
@@ -151,12 +151,22 @@ export function UserNotificationsPage() {
   useDocumentTitle("Notifications · VERITAS");
   const { push } = useToast();
 
-  const [data, setData] = useState<NotificationListResponse | null>(null);
+  const [items, setItems] = useState<AppNotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
+  const [filteredTotal, setFilteredTotal] = useState(0);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
+  const [hasMore, setHasMore] = useState(false);
+
   const [prefs, setPrefs] = useState<UserNotificationPrefs>(DEFAULT_PREFS);
   const [prefsSaving, setPrefsSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [listLoading, setListLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+
   const [tab, setTab] = useState<FilterTab>("all");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [showPrefs, setShowPrefs] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -167,35 +177,147 @@ export function UserNotificationsPage() {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [notifRes, prefRes] = await Promise.all([
-        api<NotificationListResponse>("/workspace/notifications?limit=150"),
-        api<{ preferences: UserNotificationPrefs }>("/workspace/notification-preferences").catch(
-          () => ({ preferences: DEFAULT_PREFS }),
-        ),
-      ]);
-      setData(notifRes);
-      setPrefs(prefRes.preferences || DEFAULT_PREFS);
-      setError(null);
-    } catch (err) {
-      setError((err as Error).message || "Could not load notifications.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadingMoreRef = useRef(false);
+  const itemsLengthRef = useRef(0);
+  itemsLengthRef.current = items.length;
+  const prefsLoadedRef = useRef(false);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 220);
+    return () => window.clearTimeout(t);
+  }, [query]);
+
+  const buildQueryString = useCallback(
+    (offset: number) => {
+      const sp = new URLSearchParams();
+      sp.set("limit", String(PAGE_SIZE));
+      sp.set("offset", String(offset));
+      if (tab === "unread") {
+        sp.set("unread_only", "true");
+      } else if (tab !== "all") {
+        sp.set("category", tab);
+      }
+      if (debouncedQuery) {
+        sp.set("q", debouncedQuery);
+      }
+      return sp.toString();
+    },
+    [tab, debouncedQuery],
+  );
+
+  const fetchPage = useCallback(
+    async (offset: number, append: boolean) => {
+      if (append) {
+        if (loadingMoreRef.current) return;
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+      } else if (prefsLoadedRef.current) {
+        setListLoading(true);
+      }
+
+      try {
+        const notifPromise = api<NotificationListResponse>(
+          `/workspace/notifications?${buildQueryString(offset)}`,
+        );
+        if (!prefsLoadedRef.current) {
+          const [notifRes, prefRes] = await Promise.all([
+            notifPromise,
+            api<{ preferences: UserNotificationPrefs }>("/workspace/notification-preferences").catch(
+              () => ({ preferences: DEFAULT_PREFS }),
+            ),
+          ]);
+          prefsLoadedRef.current = true;
+          setPrefs(prefRes.preferences || DEFAULT_PREFS);
+          setItems(notifRes.items || []);
+          setUnreadCount(notifRes.unread_count || 0);
+          setTotalCount(notifRes.total || 0);
+          setFilteredTotal(notifRes.filtered_total ?? (notifRes.items?.length || 0));
+          setCategoryCounts(notifRes.category_counts || {});
+          setHasMore(Boolean(notifRes.has_more));
+        } else {
+          const notifRes = await notifPromise;
+          if (append) {
+            setItems((prev) => {
+              const seen = new Set(prev.map((x) => x.id));
+              return [...prev, ...(notifRes.items || []).filter((x) => !seen.has(x.id))];
+            });
+          } else {
+            setItems(notifRes.items || []);
+          }
+          setUnreadCount(notifRes.unread_count || 0);
+          setTotalCount(notifRes.total || 0);
+          setFilteredTotal(notifRes.filtered_total ?? (notifRes.items?.length || 0));
+          setCategoryCounts(notifRes.category_counts || {});
+          setHasMore(Boolean(notifRes.has_more));
+        }
+        setError(null);
+      } catch (err) {
+        setError((err as Error).message || "Could not load notifications.");
+      } finally {
+        setLoading(false);
+        setListLoading(false);
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
+      }
+    },
+    [buildQueryString],
+  );
+
+  useEffect(() => {
+    void fetchPage(0, false);
+  }, [fetchPage]);
+
+  const loadMore = useCallback(() => {
+    if (!hasMore || loadingMoreRef.current || listLoading || loading) return;
+    void fetchPage(itemsLengthRef.current, true);
+  }, [hasMore, listLoading, loading, fetchPage]);
+
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node || !hasMore) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMore();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, loadMore, items.length]);
 
   useWorkspaceWs(
     true,
     () => {},
     undefined,
     (ev) => {
-      if (ev.type === "notification_created" || ev.type === "notifications_unread_count" || ev.type === "project_members_updated") {
-        void load();
+      if (ev.type === "notification_created") {
+        const created = ev.notification;
+        setUnreadCount(ev.unread_count);
+        setTotalCount((c) => c + 1);
+        setCategoryCounts((prev) => ({
+          ...prev,
+          [created.category]: (prev[created.category] || 0) + 1,
+        }));
+        const matchesTab =
+          tab === "all" ||
+          (tab === "unread" && !created.read_at) ||
+          tab === created.category;
+        const q = debouncedQuery.toLowerCase();
+        const matchesQuery =
+          !q ||
+          created.title.toLowerCase().includes(q) ||
+          (created.body || "").toLowerCase().includes(q);
+        if (matchesTab && matchesQuery) {
+          setFilteredTotal((c) => c + 1);
+          setItems((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+        }
+      } else if (ev.type === "notifications_unread_count") {
+        setUnreadCount(ev.unread_count);
+      } else if (ev.type === "project_members_updated") {
+        void fetchPage(0, false);
       }
     },
   );
@@ -224,17 +346,16 @@ export function UserNotificationsPage() {
     try {
       await api(`/workspace/notifications/${item.id}/read`, { method: "PATCH" });
       window.dispatchEvent(new CustomEvent("veritas:notifications-changed"));
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              unread_count: Math.max(0, (prev.unread_count || 0) - 1),
-              items: prev.items.map((x) =>
-                x.id === item.id ? { ...x, read_at: new Date().toISOString() } : x,
-              ),
-            }
-          : prev,
+      const nowIso = new Date().toISOString();
+      setUnreadCount((c) => Math.max(0, c - 1));
+      setItems((prev) =>
+        tab === "unread"
+          ? prev.filter((x) => x.id !== item.id)
+          : prev.map((x) => (x.id === item.id ? { ...x, read_at: nowIso } : x)),
       );
+      if (tab === "unread") {
+        setFilteredTotal((c) => Math.max(0, c - 1));
+      }
     } catch (err) {
       setError((err as Error).message || "Could not mark notification read.");
     } finally {
@@ -249,7 +370,7 @@ export function UserNotificationsPage() {
       await api("/workspace/notifications/read-all", { method: "POST" });
       window.dispatchEvent(new CustomEvent("veritas:notifications-changed", { detail: { unread_count: 0 } }));
       push("All notifications marked as read", "success");
-      await load();
+      await fetchPage(0, false);
     } catch (err) {
       setError((err as Error).message || "Could not mark all notifications as read.");
     } finally {
@@ -257,32 +378,6 @@ export function UserNotificationsPage() {
     }
   }
 
-  async function dismissNotification(notificationId: string) {
-    setBusyId(notificationId);
-    setError(null);
-    try {
-      await api(`/workspace/notifications/${notificationId}`, { method: "DELETE" });
-      if (selectedId === notificationId) setSelectedId(null);
-      window.dispatchEvent(new CustomEvent("veritas:notifications-changed"));
-      push("Notification dismissed", "info");
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              items: prev.items.filter((x) => x.id !== notificationId),
-              total: Math.max(0, (prev.total || 0) - 1),
-            }
-          : prev,
-      );
-    } catch (err) {
-      setError((err as Error).message || "Could not dismiss notification.");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  const items = useMemo(() => data?.items || [], [data?.items]);
-  const unreadCount = data?.unread_count || 0;
   const selected = useMemo(
     () => (selectedId ? items.find((item) => item.id === selectedId) ?? null : null),
     [items, selectedId],
@@ -328,28 +423,6 @@ export function UserNotificationsPage() {
       void markRead(item);
     }
   }
-
-  const categoryCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const item of items) {
-      map[item.category] = (map[item.category] || 0) + 1;
-    }
-    return map;
-  }, [items]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((item) => {
-      if (tab === "unread" && item.read_at) return false;
-      if (tab !== "all" && tab !== "unread" && item.category !== tab) return false;
-      if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        (item.body || "").toLowerCase().includes(q) ||
-        (item.sender?.display_name || "").toLowerCase().includes(q)
-      );
-    });
-  }, [items, tab, query]);
 
   if (loading) {
     return <PageLoader label="Loading notifications…" />;
@@ -511,7 +584,7 @@ export function UserNotificationsPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { id: "all", label: "All", count: items.length },
+            { id: "all", label: "All", count: totalCount },
             { id: "unread", label: "Unread", count: unreadCount },
             { id: "alert", label: "Alerts", count: categoryCounts.alert || 0 },
             { id: "update", label: "Updates", count: categoryCounts.update || 0 },
@@ -530,7 +603,12 @@ export function UserNotificationsPage() {
       </div>
 
       <Panel className="overflow-hidden p-0">
-        {filtered.length === 0 ? (
+        {listLoading && items.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 px-6 py-12 text-[13px] text-[var(--text-muted)]">
+            <Spinner size="sm" />
+            <span>Loading notifications…</span>
+          </div>
+        ) : items.length === 0 ? (
           <div className="p-4">
             <EmptyState
               icon={RiNotification3Line}
@@ -543,8 +621,9 @@ export function UserNotificationsPage() {
             />
           </div>
         ) : (
-          <ul className="m-0 list-none divide-y divide-[var(--border-subtle)] p-0">
-            {filtered.map((n) => {
+          <>
+            <ul className="m-0 list-none divide-y divide-[var(--border-subtle)] p-0">
+              {items.map((n) => {
               const meta = categoryMeta(n.category);
               const CatIcon = meta.Icon;
               const unread = !n.read_at;
@@ -666,17 +745,6 @@ export function UserNotificationsPage() {
                       />
                     ) : null}
 
-                    <ConfirmButton
-                      size="xs"
-                      variant="ghost"
-                      confirmLabel="Dismiss?"
-                      disabled={busyId === n.id}
-                      aria-label="Dismiss notification"
-                      onConfirm={() => void dismissNotification(n.id)}
-                    >
-                      <RiDeleteBinLine className="size-3.5" aria-hidden="true" />
-                    </ConfirmButton>
-
                     <span className="ml-1 inline-flex size-6 items-center justify-center text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]">
                       <RiArrowRightSLine className="size-4" aria-hidden="true" />
                     </span>
@@ -684,7 +752,32 @@ export function UserNotificationsPage() {
                 </li>
               );
             })}
-          </ul>
+            </ul>
+
+            <div
+              ref={sentinelRef}
+              className="flex items-center justify-center border-t border-[var(--border-subtle)] px-5 py-3.5 text-[12px] text-[var(--text-muted)]"
+            >
+              {loadingMore ? (
+                <span className="inline-flex items-center gap-2">
+                  <Spinner size="sm" />
+                  <span>Loading older notifications…</span>
+                </span>
+              ) : hasMore ? (
+                <button
+                  type="button"
+                  onClick={loadMore}
+                  className="cursor-pointer border-0 bg-transparent px-2 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Load more ({items.length} of {filteredTotal})
+                </button>
+              ) : (
+                <span className="font-mono text-[11px] tabular-nums">
+                  Showing all {items.length} {items.length === 1 ? "notification" : "notifications"}
+                </span>
+              )}
+            </div>
+          </>
         )}
       </Panel>
 
@@ -700,19 +793,9 @@ export function UserNotificationsPage() {
             : undefined
         }
         footer={
-          selected ? (
+          selected &&
+          ((selected.category === "team_invite" && selectedProjectId) || selectedAction) ? (
             <>
-              <ConfirmButton
-                size="sm"
-                variant="secondary"
-                confirmLabel="Confirm dismiss"
-                disabled={busyId === selected.id}
-                onConfirm={() => void dismissNotification(selected.id)}
-              >
-                <RiDeleteBinLine className="size-3.5" aria-hidden="true" />
-                <span>Dismiss</span>
-              </ConfirmButton>
-
               {selected.category === "team_invite" && selectedProjectId ? (
                 selectedInviteStatus === "pending" ? (
                   <Link

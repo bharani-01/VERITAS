@@ -1164,7 +1164,9 @@ def open_finding_fix_pr(
 def list_notifications(
     category: str | None = Query(default=None),
     unread_only: bool = Query(default=False),
+    q: str | None = Query(default=None),
     limit: int = Query(default=80, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     user: UserView = Depends(get_current_user),
     db: Session = Depends(db_session),
 ):
@@ -1173,7 +1175,9 @@ def list_notifications(
         user,
         category=category,
         unread_only=unread_only,
+        search=q,
         limit=limit,
+        offset=offset,
     )
 
 

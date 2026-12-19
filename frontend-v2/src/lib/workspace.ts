@@ -355,6 +355,10 @@ export type NotificationListResponse = {
   unread_count: number;
   category_counts: Record<string, number>;
   total: number;
+  filtered_total?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
 };
 
 export type NotificationPreferences = {

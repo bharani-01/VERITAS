@@ -23,7 +23,7 @@ from app.services.store_projects import (
     create_notification_row,
     list_project_members,
     list_user_invite_statuses,
-    list_user_notifications_rows,
+    list_user_notifications_page,
     mark_all_notifications_read_v2,
     transition_notification_state,
     unread_notification_count,
@@ -203,15 +203,20 @@ def list_user_notifications(
     *,
     category: str | None = None,
     unread_only: bool = False,
+    search: str | None = None,
     limit: int = 80,
+    offset: int = 0,
 ) -> dict[str, Any]:
     limit = min(max(limit, 1), 200)
-    views, unread_total, raw_counts = list_user_notifications_rows(
+    offset = max(offset, 0)
+    views, unread_total, raw_counts, filtered_total = list_user_notifications_page(
         db,
         user.id,
         category=None if category == "all" else category,
         unread_only=unread_only,
+        search=search,
         limit=limit,
+        offset=offset,
     )
     category_counts: dict[str, int] = {k: int(raw_counts.get(k, 0)) for k in VALID_CATEGORIES}
     sender_ids = {r.sender_user_id for r in views if r.sender_user_id}
@@ -239,6 +244,10 @@ def list_user_notifications(
         "unread_count": unread_total,
         "category_counts": category_counts,
         "total": sum(category_counts.values()),
+        "filtered_total": filtered_total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + len(serialized)) < filtered_total,
     }
 
 
