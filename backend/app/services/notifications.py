@@ -22,6 +22,7 @@ from app.services.store_identity import (
 from app.services.store_projects import (
     create_notification_row,
     list_project_members,
+    list_user_invite_statuses,
     list_user_notifications_rows,
     mark_all_notifications_read_v2,
     transition_notification_state,
@@ -215,8 +216,26 @@ def list_user_notifications(
     category_counts: dict[str, int] = {k: int(raw_counts.get(k, 0)) for k in VALID_CATEGORIES}
     sender_ids = {r.sender_user_id for r in views if r.sender_user_id}
     senders = _load_users_map(db, sender_ids) if sender_ids else {}
+    has_invites = any(getattr(r, "category", "") == "team_invite" for r in views)
+    live_invite_statuses = list_user_invite_statuses(db, user.id) if has_invites else {}
+
+    serialized: list[dict[str, Any]] = []
+    for r in views:
+        payload = public_notification(r, senders.get(r.sender_user_id or ""))
+        if payload.get("category") == "team_invite":
+            meta = dict(payload.get("metadata") or {})
+            pid = str(payload.get("project_id") or meta.get("project_id") or "")
+            if pid:
+                live_status = live_invite_statuses.get(pid, "revoked")
+                meta["invite_status"] = live_status
+                payload["metadata"] = meta
+                if live_status == "accepted":
+                    payload["action_url"] = f"/user/projects/{pid}"
+                    payload["action_label"] = "Open project"
+        serialized.append(payload)
+
     return {
-        "items": [public_notification(r, senders.get(r.sender_user_id or "")) for r in views],
+        "items": serialized,
         "unread_count": unread_total,
         "category_counts": category_counts,
         "total": sum(category_counts.values()),

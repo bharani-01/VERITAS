@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   RiAlarmWarningLine,
+  RiArrowRightLine,
+  RiArrowRightSLine,
   RiArrowRightUpLine,
   RiChat3Line,
   RiCheckDoubleLine,
   RiCheckLine,
-  RiCloseLine,
   RiDeleteBinLine,
   RiEqualizerLine,
+  RiFolderShield2Line,
   RiGiftLine,
+  RiGithubFill,
   RiMegaphoneLine,
   RiNotification3Line,
   RiRadarLine,
@@ -26,6 +29,8 @@ import {
   PageLoader,
   Panel,
   SearchField,
+  SlideDrawer,
+  Spinner,
   StatusDot,
   Switch,
   Tabs,
@@ -35,11 +40,12 @@ import {
 import { api } from "@/lib/api";
 import { avatarUrl } from "@/lib/avatars";
 import { useDocumentTitle } from "@/lib/documentTitle";
-import { formatLocalDateTime } from "@/lib/time";
+import { formatLocalDateTime, formatRelativeTime } from "@/lib/time";
 import { useWorkspaceWs } from "@/lib/useWorkspaceWs";
 import type {
   AppNotificationItem,
   NotificationListResponse,
+  PendingInviteItem,
 } from "@/lib/workspace";
 import { cx } from "@/utils/cx";
 
@@ -51,6 +57,11 @@ type UserNotificationPrefs = {
   receive_admin_updates: boolean;
   receive_admin_promotions: boolean;
   receive_admin_alerts: boolean;
+};
+
+type InviteStatusDetail = PendingInviteItem & {
+  project_description?: string;
+  responded_at?: string | null;
 };
 
 type FilterTab = "all" | "unread" | "alert" | "update" | "message" | "promotion" | "scan" | "team_invite";
@@ -67,23 +78,40 @@ const DEFAULT_PREFS: UserNotificationPrefs = {
 
 function categoryMeta(category: string): {
   label: string;
-  tone: BadgeTone;
+  accentClass: string;
   Icon: typeof RiNotification3Line;
 } {
   switch (category) {
     case "alert":
-      return { label: "Alert", tone: "critical", Icon: RiAlarmWarningLine };
+      return { label: "Alert", accentClass: "text-[var(--sev-crit-ink)]", Icon: RiAlarmWarningLine };
     case "promotion":
-      return { label: "Promotion", tone: "ai", Icon: RiGiftLine };
+      return { label: "Promotion", accentClass: "text-[var(--status-ai-ink)]", Icon: RiGiftLine };
     case "message":
-      return { label: "Message", tone: "low", Icon: RiChat3Line };
+      return { label: "Message", accentClass: "text-[var(--sev-low-ink)]", Icon: RiChat3Line };
     case "update":
-      return { label: "Update", tone: "low", Icon: RiMegaphoneLine };
+      return { label: "Update", accentClass: "text-[var(--text-accent)]", Icon: RiMegaphoneLine };
     case "team_invite":
-      return { label: "Team invite", tone: "high", Icon: RiTeamLine };
+      return { label: "Team invite", accentClass: "text-[var(--sev-high-ink)]", Icon: RiTeamLine };
     default:
-      return { label: "Scan", tone: "success", Icon: RiRadarLine };
+      return { label: "Scan", accentClass: "text-[var(--status-ok-ink)]", Icon: RiRadarLine };
   }
+}
+
+function inviteStatusPresentation(status: string): {
+  label: string;
+  tone: "yellow" | "green" | "rose" | "neutral";
+  textClass: string;
+} {
+  if (status === "accepted") {
+    return { label: "Accepted", tone: "green", textClass: "text-[var(--status-ok-ink)]" };
+  }
+  if (status === "declined") {
+    return { label: "Declined", tone: "rose", textClass: "text-[var(--sev-crit-ink)]" };
+  }
+  if (status === "revoked") {
+    return { label: "Revoked", tone: "neutral", textClass: "text-[var(--text-muted)]" };
+  }
+  return { label: "Pending response", tone: "yellow", textClass: "text-[var(--sev-high-ink)]" };
 }
 
 function priorityTone(priority?: string | null): BadgeTone {
@@ -91,6 +119,31 @@ function priorityTone(priority?: string | null): BadgeTone {
   if (p === "urgent" || p === "critical") return "critical";
   if (p === "high") return "high";
   return "medium";
+}
+
+function resolveNotificationLink(n: AppNotificationItem): { to: string; label: string; external: boolean } | null {
+  if (n.action_url) {
+    return {
+      to: n.action_url,
+      label: n.action_label || "Open details",
+      external: /^https?:\/\//i.test(n.action_url),
+    };
+  }
+  if (n.project_id && n.scan_id) {
+    return {
+      to: `/user/projects/${n.project_id}/scans/${n.scan_id}`,
+      label: "Open scan report",
+      external: false,
+    };
+  }
+  if (n.project_id) {
+    return {
+      to: `/user/projects/${n.project_id}`,
+      label: "Open project",
+      external: false,
+    };
+  }
+  return null;
 }
 
 /** Notification center for scan activity, admin announcements, alerts, and team invites. */
@@ -108,6 +161,11 @@ export function UserNotificationsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [inviteDetail, setInviteDetail] = useState<InviteStatusDetail | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -204,6 +262,7 @@ export function UserNotificationsPage() {
     setError(null);
     try {
       await api(`/workspace/notifications/${notificationId}`, { method: "DELETE" });
+      if (selectedId === notificationId) setSelectedId(null);
       window.dispatchEvent(new CustomEvent("veritas:notifications-changed"));
       push("Notification dismissed", "info");
       setData((prev) =>
@@ -222,29 +281,53 @@ export function UserNotificationsPage() {
     }
   }
 
-  async function respondToInvite(n: AppNotificationItem, decision: "accepted" | "declined") {
-    const projectId = String(n.project_id || n.metadata?.project_id || "");
-    if (!projectId) return;
-    setBusyId(n.id);
-    setError(null);
-    try {
-      await api(`/workspace/projects/${projectId}/members/respond`, {
-        method: "POST",
-        body: JSON.stringify({ decision }),
-      });
-      await api(`/workspace/notifications/${n.id}/read`, { method: "PATCH" }).catch(() => null);
-      window.dispatchEvent(new CustomEvent("veritas:notifications-changed"));
-      push(decision === "accepted" ? "Team invitation accepted" : "Team invitation declined", "success");
-      await load();
-    } catch (err) {
-      setError((err as Error).message || "Could not respond to team invite.");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   const items = useMemo(() => data?.items || [], [data?.items]);
   const unreadCount = data?.unread_count || 0;
+  const selected = useMemo(
+    () => (selectedId ? items.find((item) => item.id === selectedId) ?? null : null),
+    [items, selectedId],
+  );
+
+  useEffect(() => {
+    if (!selected || selected.category !== "team_invite") {
+      setInviteDetail(null);
+      setInviteLoading(false);
+      setInviteError(null);
+      return;
+    }
+    const projectId = String(selected.project_id || selected.metadata?.project_id || "");
+    if (!projectId) {
+      setInviteDetail(null);
+      setInviteLoading(false);
+      return;
+    }
+    let active = true;
+    setInviteLoading(true);
+    setInviteError(null);
+    api<{ invite: InviteStatusDetail }>(`/workspace/projects/${projectId}/invite`)
+      .then((res) => {
+        if (!active) return;
+        setInviteDetail(res.invite);
+      })
+      .catch((err: Error) => {
+        if (!active) return;
+        setInviteDetail(null);
+        setInviteError(err.message || "Invitation is no longer active.");
+      })
+      .finally(() => {
+        if (active) setInviteLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selected?.id, selected?.category, selected?.project_id]);
+
+  function openNotificationDetail(item: AppNotificationItem) {
+    setSelectedId(item.id);
+    if (!item.read_at) {
+      void markRead(item);
+    }
+  }
 
   const categoryCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -272,6 +355,19 @@ export function UserNotificationsPage() {
     return <PageLoader label="Loading notifications…" />;
   }
 
+  const selectedMeta = selected ? categoryMeta(selected.category) : null;
+  const selectedProjectId = selected
+    ? String(selected.project_id || selected.metadata?.project_id || "")
+    : "";
+  const selectedInviteStatus = selected
+    ? inviteDetail?.invite_status || String(selected.metadata?.invite_status || "")
+    : "";
+  const selectedInviteInfo = selectedInviteStatus
+    ? inviteStatusPresentation(selectedInviteStatus)
+    : null;
+  const selectedAction =
+    selected && selected.category !== "team_invite" ? resolveNotificationLink(selected) : null;
+
   return (
     <main className="flex w-full flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-7">
       <PageHeader
@@ -281,7 +377,7 @@ export function UserNotificationsPage() {
             {unreadCount > 0 ? <Counter tone="primary">{unreadCount} unread</Counter> : null}
           </span>
         }
-        subtitle="Scan activity, security alerts, admin announcements, promotions, direct messages, and team invitations."
+        subtitle="Click any notification to inspect its full details and live status."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -433,7 +529,7 @@ export function UserNotificationsPage() {
         />
       </div>
 
-      <Panel className="p-0 overflow-hidden">
+      <Panel className="overflow-hidden p-0">
         {filtered.length === 0 ? (
           <div className="p-4">
             <EmptyState
@@ -454,9 +550,7 @@ export function UserNotificationsPage() {
               const unread = !n.read_at;
               const inviteStatus =
                 n.category === "team_invite" ? String(n.metadata?.invite_status || "") : "";
-              const isPendingInvite = inviteStatus === "pending";
-              const actionUrl = n.action_url;
-              const isExternal = Boolean(actionUrl && /^https?:\/\//i.test(actionUrl));
+              const inviteState = inviteStatus ? inviteStatusPresentation(inviteStatus) : null;
               const senderLabel = n.sender
                 ? n.sender.username
                   ? `${n.sender.display_name} (@${n.sender.username})`
@@ -466,70 +560,87 @@ export function UserNotificationsPage() {
               return (
                 <li
                   key={n.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openNotificationDetail(n)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openNotificationDetail(n);
+                    }
+                  }}
                   className={cx(
-                    "flex flex-col gap-3 px-4 py-3.5 transition-colors sm:flex-row sm:items-start sm:justify-between",
-                    unread ? "bg-[var(--bg-subtle)]/75" : "bg-transparent",
+                    "group flex cursor-pointer items-start justify-between gap-4 px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/75 focus-visible:bg-[var(--bg-subtle)] focus-visible:outline-none",
+                    unread ? "bg-[var(--bg-subtle)]/40" : "bg-transparent",
                   )}
                 >
-                  <div className="flex min-w-0 items-start gap-3">
-                    <span className="relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
+                  <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                    <span className="relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
                       {n.sender?.avatar ? (
                         <img
                           src={avatarUrl(n.sender.avatar)}
                           alt=""
-                          className="size-full rounded-[7px] object-cover"
+                          className="size-full rounded-full object-cover"
                         />
                       ) : (
-                        <CatIcon className="size-4 text-[var(--text-accent)]" aria-hidden="true" />
+                        <CatIcon className={cx("size-4", meta.accentClass)} aria-hidden="true" />
                       )}
                       {unread ? (
                         <span
                           aria-label="Unread"
-                          className="v-live-ring absolute -top-1 -right-1 size-2.5 rounded-full bg-[var(--btn-primary-bg)] ring-2 ring-[var(--bg-surface)]"
+                          className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-[var(--text-accent)] ring-2 ring-[var(--bg-surface)]"
                         />
                       ) : null}
                     </span>
 
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge size="sm" tone={meta.tone}>
-                          {meta.label}
-                        </Badge>
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <span className={cx("font-medium", meta.accentClass)}>{meta.label}</span>
                         {n.priority && n.priority !== "normal" ? (
                           <Badge size="sm" tone={priorityTone(n.priority)} className="uppercase">
                             {n.priority}
                           </Badge>
                         ) : null}
-                        {n.category === "team_invite" && inviteStatus ? (
-                          <Badge
-                            size="sm"
-                            tone={
-                              inviteStatus === "accepted"
-                                ? "success"
-                                : inviteStatus === "declined"
-                                  ? "critical"
-                                  : "medium"
-                            }
-                            className="capitalize"
-                          >
-                            {inviteStatus}
-                          </Badge>
+                        {inviteState ? (
+                          <>
+                            <span className="text-[var(--text-muted)]" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className={cx("font-medium", inviteState.textClass)}>
+                              {inviteState.label}
+                            </span>
+                          </>
                         ) : null}
-                        <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
-                          {n.created_at ? formatLocalDateTime(n.created_at) : ""}
+                        <span className="text-[var(--text-muted)]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          title={n.created_at ? formatLocalDateTime(n.created_at) : undefined}
+                          className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums"
+                        >
+                          {n.created_at ? formatRelativeTime(n.created_at) : ""}
                         </span>
                       </div>
 
-                      <h3 className="m-0 text-[14px] font-semibold text-[var(--text-primary)]">
+                      <h3
+                        className={cx(
+                          "m-0 text-[14px] leading-snug",
+                          unread
+                            ? "font-semibold text-[var(--text-primary)]"
+                            : "font-medium text-[var(--text-secondary)]",
+                        )}
+                      >
                         {n.title}
                       </h3>
+
                       {n.body ? (
-                        <p className="m-0 max-w-3xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                        <p className="m-0 max-w-3xl text-[13px] leading-relaxed text-[var(--text-muted)]">
                           {n.body}
                         </p>
                       ) : null}
+
                       {senderLabel ? (
-                        <span className="text-[11.5px] text-[var(--text-muted)]">
+                        <span className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
                           From {senderLabel}
                           {n.sender?.role === "admin" ? " · Administrator" : ""}
                         </span>
@@ -537,73 +648,22 @@ export function UserNotificationsPage() {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-                    {isPendingInvite ? (
-                      <>
-                        {n.project_id ? (
-                          <Link
-                            to={`/user/invites/${n.project_id}`}
-                            className="ss-btn ss-btn--secondary ss-btn--xs inline-flex items-center gap-1 no-underline"
-                          >
-                            <span>Review</span>
-                            <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
-                          </Link>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="xs"
-                          leadingIcon={RiCheckLine}
-                          loading={busyId === n.id}
-                          onClick={() => void respondToInvite(n, "accepted")}
-                        >
-                          Accept
-                        </Button>
-                        <ConfirmButton
-                          size="xs"
-                          variant="secondary"
-                          confirmLabel="Confirm decline"
-                          disabled={busyId === n.id}
-                          onConfirm={() => void respondToInvite(n, "declined")}
-                        >
-                          <RiCloseLine className="size-3.5" aria-hidden="true" />
-                          Decline
-                        </ConfirmButton>
-                      </>
-                    ) : actionUrl ? (
-                      isExternal ? (
-                        <a
-                          href={actionUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={() => void markRead(n)}
-                          className="ss-btn ss-btn--secondary ss-btn--xs inline-flex items-center gap-1 no-underline"
-                        >
-                          <span>{n.action_label || "Open"}</span>
-                          <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
-                        </a>
-                      ) : (
-                        <Link
-                          to={actionUrl}
-                          onClick={() => void markRead(n)}
-                          className="ss-btn ss-btn--secondary ss-btn--xs inline-flex items-center gap-1 no-underline"
-                        >
-                          <span>{n.action_label || "Open"}</span>
-                          <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
-                        </Link>
-                      )
-                    ) : null}
-
+                  <div
+                    className="flex shrink-0 items-center gap-1 pt-0.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     {unread ? (
                       <Button
                         type="button"
                         variant="ghost"
                         size="xs"
+                        iconOnly
+                        leadingIcon={RiCheckLine}
                         disabled={busyId === n.id}
+                        aria-label="Mark as read"
+                        title="Mark as read"
                         onClick={() => void markRead(n)}
-                      >
-                        Mark read
-                      </Button>
+                      />
                     ) : null}
 
                     <ConfirmButton
@@ -616,6 +676,10 @@ export function UserNotificationsPage() {
                     >
                       <RiDeleteBinLine className="size-3.5" aria-hidden="true" />
                     </ConfirmButton>
+
+                    <span className="ml-1 inline-flex size-6 items-center justify-center text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]">
+                      <RiArrowRightSLine className="size-4" aria-hidden="true" />
+                    </span>
                   </div>
                 </li>
               );
@@ -623,6 +687,226 @@ export function UserNotificationsPage() {
           </ul>
         )}
       </Panel>
+
+      <SlideDrawer
+        open={Boolean(selected)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setSelectedId(null);
+        }}
+        title={selected?.title || "Notification"}
+        subtitle={
+          selected && selectedMeta
+            ? `${selectedMeta.label} · ${selected.created_at ? formatLocalDateTime(selected.created_at) : ""}`
+            : undefined
+        }
+        footer={
+          selected ? (
+            <>
+              <ConfirmButton
+                size="sm"
+                variant="secondary"
+                confirmLabel="Confirm dismiss"
+                disabled={busyId === selected.id}
+                onConfirm={() => void dismissNotification(selected.id)}
+              >
+                <RiDeleteBinLine className="size-3.5" aria-hidden="true" />
+                <span>Dismiss</span>
+              </ConfirmButton>
+
+              {selected.category === "team_invite" && selectedProjectId ? (
+                selectedInviteStatus === "pending" ? (
+                  <Link
+                    to={`/user/invites/${selectedProjectId}`}
+                    onClick={() => setSelectedId(null)}
+                    className="ss-btn ss-btn--primary ss-btn--sm inline-flex items-center gap-1.5 no-underline"
+                  >
+                    <span>Review invitation</span>
+                    <RiArrowRightLine className="size-3.5" aria-hidden="true" />
+                  </Link>
+                ) : selectedInviteStatus === "accepted" ? (
+                  <Link
+                    to={`/user/projects/${selectedProjectId}`}
+                    onClick={() => setSelectedId(null)}
+                    className="ss-btn ss-btn--primary ss-btn--sm inline-flex items-center gap-1.5 no-underline"
+                  >
+                    <span>Open project</span>
+                    <RiArrowRightLine className="size-3.5" aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <Link
+                    to="/user/projects"
+                    onClick={() => setSelectedId(null)}
+                    className="ss-btn ss-btn--secondary ss-btn--sm inline-flex items-center gap-1.5 no-underline"
+                  >
+                    <span>View projects</span>
+                  </Link>
+                )
+              ) : selectedAction ? (
+                selectedAction.external ? (
+                  <a
+                    href={selectedAction.to}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ss-btn ss-btn--primary ss-btn--sm inline-flex items-center gap-1.5 no-underline"
+                  >
+                    <span>{selectedAction.label}</span>
+                    <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
+                  </a>
+                ) : (
+                  <Link
+                    to={selectedAction.to}
+                    onClick={() => setSelectedId(null)}
+                    className="ss-btn ss-btn--primary ss-btn--sm inline-flex items-center gap-1.5 no-underline"
+                  >
+                    <span>{selectedAction.label}</span>
+                    <RiArrowRightLine className="size-3.5" aria-hidden="true" />
+                  </Link>
+                )
+              ) : null}
+            </>
+          ) : undefined
+        }
+      >
+        {selected ? (
+          <div className="flex flex-col gap-5">
+            {selected.category === "team_invite" ? (
+              <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                    Invitation Status
+                  </span>
+                  {inviteLoading ? (
+                    <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+                      <Spinner size="sm" />
+                      <span>Checking status…</span>
+                    </span>
+                  ) : selectedInviteInfo ? (
+                    <StatusDot
+                      tone={selectedInviteInfo.tone}
+                      pulse={selectedInviteStatus === "pending"}
+                      label={selectedInviteInfo.label}
+                    />
+                  ) : null}
+                </div>
+
+                {inviteLoading ? null : inviteDetail ? (
+                  <div className="mt-3 flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-3">
+                    <div className="flex items-start gap-3">
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-accent)]">
+                        <RiFolderShield2Line className="size-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-[14px] font-semibold text-[var(--text-primary)]">
+                            {inviteDetail.project_name}
+                          </strong>
+                          <span className="font-mono text-[11.5px] text-[var(--text-muted)] capitalize">
+                            {inviteDetail.role.replace(/_/g, " ")}
+                          </span>
+                        </div>
+                        {inviteDetail.github_repo_full_name ? (
+                          <div className="mt-1 inline-flex items-center gap-1.5 font-mono text-[12px] text-[var(--text-muted)]">
+                            <RiGithubFill className="size-3.5" aria-hidden="true" />
+                            <span>{inviteDetail.github_repo_full_name}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 text-[12px] text-[var(--text-muted)] sm:grid-cols-2">
+                      <div>
+                        <span className="block text-[11px] uppercase tracking-[0.04em]">Invited</span>
+                        <span className="font-mono text-[var(--text-secondary)]">
+                          {formatLocalDateTime(inviteDetail.invited_at)}
+                        </span>
+                      </div>
+                      {inviteDetail.responded_at ? (
+                        <div>
+                          <span className="block text-[11px] uppercase tracking-[0.04em]">Responded</span>
+                          <span className="font-mono text-[var(--text-secondary)]">
+                            {formatLocalDateTime(inviteDetail.responded_at)}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : inviteError ? (
+                  <p className="m-0 mt-2 text-[12.5px] text-[var(--text-muted)]">{inviteError}</p>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-2">
+              <span className="text-[11.5px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                Message
+              </span>
+              <p className="m-0 text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                {selected.body || selected.title}
+              </p>
+            </div>
+
+            {selected.sender ? (
+              <div className="flex items-center gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3.5">
+                <img
+                  src={avatarUrl(selected.sender.avatar || "slate")}
+                  alt={selected.sender.display_name}
+                  className="size-9 rounded-full border border-[var(--border-subtle)] object-cover"
+                />
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                    {selected.sender.display_name}
+                    {selected.sender.username ? (
+                      <span className="ml-1.5 font-mono text-[12px] font-normal text-[var(--text-muted)]">
+                        @{selected.sender.username}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-muted)]">
+                    {selected.sender.role === "admin" ? "Platform Administrator" : "Workspace Member"}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            <dl className="m-0 grid grid-cols-2 gap-3 border-t border-[var(--border-subtle)] pt-4 text-[12px]">
+              <div>
+                <dt className="text-[11px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                  Category
+                </dt>
+                <dd className="m-0 mt-1 text-[var(--text-primary)]">
+                  {selectedMeta?.label || selected.category}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                  Read status
+                </dt>
+                <dd className="m-0 mt-1 text-[var(--text-primary)]">
+                  {selected.read_at ? `Read · ${formatLocalDateTime(selected.read_at)}` : "Unread"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                  Received
+                </dt>
+                <dd className="m-0 mt-1 font-mono text-[var(--text-secondary)]">
+                  {selected.created_at ? formatLocalDateTime(selected.created_at) : "—"}
+                </dd>
+              </div>
+              {selected.priority && selected.priority !== "normal" ? (
+                <div>
+                  <dt className="text-[11px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                    Priority
+                  </dt>
+                  <dd className="m-0 mt-1 uppercase text-[var(--text-primary)]">
+                    {selected.priority}
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </div>
+        ) : null}
+      </SlideDrawer>
     </main>
   );
 }

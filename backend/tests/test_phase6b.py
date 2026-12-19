@@ -588,6 +588,11 @@ def test_workspace_user_search_and_invite_lifecycle(client: TestClient):
     assert accept_resp.status_code == 200, accept_resp.text
     assert accept_resp.json()["member"]["invite_status"] == "accepted"
 
+    # Notifications reflect live accepted status instead of stale pending metadata
+    notifs_after_accept = client.get("/workspace/notifications?category=team_invite")
+    assert notifs_after_accept.status_code == 200
+    assert notifs_after_accept.json()["items"][0]["metadata"]["invite_status"] == "accepted"
+
     # Now Alice has developer role access
     proj_get = client.get(f"/workspace/projects/{project_id}")
     assert proj_get.status_code == 200, proj_get.text

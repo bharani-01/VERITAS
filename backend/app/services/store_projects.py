@@ -540,6 +540,17 @@ def list_user_pending_memberships(db: Session, user_id: str) -> list[MemberView]
     return [_row_to_member(r) for r in rows]
 
 
+def list_user_invite_statuses(db: Session, user_id: str) -> dict[str, str]:
+    rows = db.execute(
+        text(
+            "SELECT project_id, invite_status FROM v_project_members_current "
+            "WHERE user_id = :uid"
+        ),
+        {"uid": user_id},
+    ).mappings().all()
+    return {str(r["project_id"]): str(r["invite_status"]) for r in rows}
+
+
 def upsert_project_membership(
     db: Session,
     *,

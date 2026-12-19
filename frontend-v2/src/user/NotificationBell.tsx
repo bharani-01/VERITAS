@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   RiAlarmWarningLine,
-  RiArrowRightUpLine,
+  RiArrowRightLine,
   RiChat3Line,
   RiCheckDoubleLine,
   RiGiftLine,
@@ -11,32 +11,40 @@ import {
   RiRadarLine,
   RiTeamLine,
 } from "@remixicon/react";
-import { Badge, type BadgeTone } from "@/design-system";
 import { api } from "@/lib/api";
-import { formatLocalDateTime } from "@/lib/time";
+import { avatarUrl } from "@/lib/avatars";
+import { formatLocalDateTime, formatRelativeTime } from "@/lib/time";
 import { useWorkspaceWs } from "@/lib/useWorkspaceWs";
 import type { AppNotificationItem, NotificationListResponse } from "@/lib/workspace";
 import { cx } from "@/utils/cx";
 
 function categoryMeta(category: string): {
   label: string;
-  tone: BadgeTone;
+  accentClass: string;
   Icon: typeof RiNotification3Line;
 } {
   switch (category) {
     case "alert":
-      return { label: "Alert", tone: "critical", Icon: RiAlarmWarningLine };
+      return { label: "Alert", accentClass: "text-[var(--sev-crit-ink)]", Icon: RiAlarmWarningLine };
     case "promotion":
-      return { label: "Promotion", tone: "ai", Icon: RiGiftLine };
+      return { label: "Promotion", accentClass: "text-[var(--status-ai-ink)]", Icon: RiGiftLine };
     case "message":
-      return { label: "Message", tone: "low", Icon: RiChat3Line };
+      return { label: "Message", accentClass: "text-[var(--sev-low-ink)]", Icon: RiChat3Line };
     case "update":
-      return { label: "Update", tone: "low", Icon: RiMegaphoneLine };
+      return { label: "Update", accentClass: "text-[var(--text-accent)]", Icon: RiMegaphoneLine };
     case "team_invite":
-      return { label: "Team invite", tone: "high", Icon: RiTeamLine };
+      return { label: "Team invite", accentClass: "text-[var(--sev-high-ink)]", Icon: RiTeamLine };
     default:
-      return { label: "Scan", tone: "success", Icon: RiRadarLine };
+      return { label: "Scan", accentClass: "text-[var(--status-ok-ink)]", Icon: RiRadarLine };
   }
+}
+
+function inviteStateLabel(status: string): string | null {
+  if (status === "pending") return "Pending response";
+  if (status === "accepted") return "Accepted";
+  if (status === "declined") return "Declined";
+  if (status === "revoked") return "Revoked";
+  return null;
 }
 
 function resolveNotificationTarget(item: AppNotificationItem): { to: string; external: boolean } {
@@ -161,7 +169,7 @@ export function NotificationBell() {
       >
         <RiNotification3Line className="size-4" aria-hidden="true" />
         {unreadCount > 0 ? (
-          <span className="absolute -top-1.5 -right-1.5 inline-flex min-w-[18px] items-center justify-center rounded-[4px] border border-[var(--sev-crit-border)] bg-[var(--btn-danger-bg)] px-1 font-mono text-[10px] leading-tight font-bold text-white tabular-nums">
+          <span className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--btn-danger-bg)] px-1 font-mono text-[9.5px] leading-none font-bold text-white tabular-nums ring-2 ring-[var(--bg-surface)]">
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
         ) : null}
@@ -171,82 +179,145 @@ export function NotificationBell() {
         <div
           role="dialog"
           aria-label="Recent notifications"
-          className="absolute right-0 top-[calc(100%+8px)] z-50 w-[340px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[8px] border border-[var(--border-control)] bg-[var(--bg-elevated)] shadow-[var(--shadow-float)]"
+          className="absolute right-0 top-[calc(100%+8px)] z-50 w-[372px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <strong className="text-[13px] font-bold">Notifications</strong>
-              {unreadCount > 0 ? <Badge tone="critical" size="sm" mono>{unreadCount} unread</Badge> : null}
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+            <div className="flex items-baseline gap-2">
+              <strong className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                Notifications
+              </strong>
+              {unreadCount > 0 ? (
+                <span className="font-mono text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                  {unreadCount} unread
+                </span>
+              ) : null}
             </div>
             {unreadCount > 0 ? (
               <button
                 type="button"
                 disabled={markingAll}
                 onClick={() => void markAllRead()}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] border-0 bg-transparent px-1.5 py-1 text-[11.5px] font-semibold text-[var(--text-accent)] hover:bg-[var(--bg-subtle)]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] border-0 bg-transparent px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 <RiCheckDoubleLine className="size-3.5" aria-hidden="true" />
-                Mark all read
+                <span>Mark all read</span>
               </button>
             ) : null}
           </div>
 
-          <div className="max-h-[340px] overflow-y-auto p-1.5">
+          <div className="max-h-[380px] overflow-y-auto divide-y divide-[var(--border-subtle)]/70 [scrollbar-width:thin]">
             {items.length === 0 ? (
-              <p className="m-0 px-3 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
-                No notifications yet.
-              </p>
+              <div className="flex flex-col items-center justify-center gap-1.5 px-6 py-10 text-center">
+                <RiNotification3Line className="size-5 text-[var(--text-muted)]" aria-hidden="true" />
+                <p className="m-0 text-[12.5px] font-medium text-[var(--text-secondary)]">
+                  No notifications yet
+                </p>
+                <p className="m-0 text-[11.5px] text-[var(--text-muted)]">
+                  Scan updates and team invites will show up here.
+                </p>
+              </div>
             ) : (
               items.map((item) => {
                 const meta = categoryMeta(item.category);
                 const Icon = meta.Icon;
                 const unread = !item.read_at;
+                const inviteLabel =
+                  item.category === "team_invite"
+                    ? inviteStateLabel(String(item.metadata?.invite_status || ""))
+                    : null;
+
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => void openNotification(item)}
                     className={cx(
-                      "flex w-full cursor-pointer flex-col gap-1 rounded-[6px] border px-2.5 py-2 text-left transition-colors",
-                      unread
-                        ? "border-[var(--border-subtle)] bg-[var(--bg-active-row)]"
-                        : "border-transparent bg-transparent hover:bg-[var(--bg-subtle)]",
+                      "group flex w-full cursor-pointer items-start gap-3 border-0 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-subtle)]/80",
+                      unread ? "bg-[var(--bg-subtle)]/40" : "bg-transparent",
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <Badge size="sm" tone={meta.tone}>
-                        <Icon className="size-3" aria-hidden="true" />
-                        <span>{meta.label}</span>
-                      </Badge>
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        {item.created_at ? formatLocalDateTime(item.created_at) : ""}
-                      </span>
-                    </div>
-                    <strong className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                      {item.title}
-                    </strong>
-                    <span className="line-clamp-2 text-[12px] text-[var(--text-secondary)]">
-                      {item.body}
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)]">
+                      {item.sender?.avatar ? (
+                        <img
+                          src={avatarUrl(item.sender.avatar)}
+                          alt=""
+                          className="size-full rounded-full object-cover"
+                        />
+                      ) : (
+                        <Icon className={cx("size-3.5", meta.accentClass)} aria-hidden="true" />
+                      )}
                     </span>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <strong
+                          className={cx(
+                            "truncate text-[12.5px] leading-snug",
+                            unread ? "font-semibold text-[var(--text-primary)]" : "font-medium text-[var(--text-secondary)]",
+                          )}
+                        >
+                          {item.title}
+                        </strong>
+                        <span
+                          title={item.created_at ? formatLocalDateTime(item.created_at) : undefined}
+                          className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums"
+                        >
+                          {item.created_at ? formatRelativeTime(item.created_at) : ""}
+                        </span>
+                      </div>
+
+                      {item.body ? (
+                        <p className="m-0 mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-[var(--text-muted)]">
+                          {item.body}
+                        </p>
+                      ) : null}
+
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <span>{meta.label}</span>
+                        {inviteLabel ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={cx(
+                                "font-medium",
+                                String(item.metadata?.invite_status || "") === "accepted"
+                                  ? "text-[var(--status-ok-ink)]"
+                                  : String(item.metadata?.invite_status || "") === "declined" ||
+                                      String(item.metadata?.invite_status || "") === "revoked"
+                                    ? "text-[var(--sev-crit-ink)]"
+                                    : "text-[var(--sev-high-ink)]",
+                              )}
+                            >
+                              {inviteLabel}
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {unread ? (
+                      <span
+                        aria-label="Unread"
+                        className="mt-2 size-1.5 shrink-0 rounded-full bg-[var(--text-accent)]"
+                      />
+                    ) : null}
                   </button>
                 );
               })
             )}
           </div>
 
-          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2">
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                navigate("/user/notifications");
-              }}
-              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] py-1.5 text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            >
-              <span>Open Notification Inbox</span>
-              <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              navigate("/user/notifications");
+            }}
+            className="flex w-full cursor-pointer items-center justify-between border-0 border-t border-[var(--border-subtle)] bg-transparent px-4 py-2.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <span>Open notification inbox</span>
+            <RiArrowRightLine className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+          </button>
         </div>
       ) : null}
     </div>

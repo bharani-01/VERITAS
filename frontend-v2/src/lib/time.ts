@@ -29,3 +29,17 @@ export function formatLocalDate(iso: string | null | undefined): string {
   }
   return d.toLocaleDateString();
 }
+
+export function formatRelativeTime(iso: string | null | undefined): string {
+  const d = parseUtc(iso);
+  if (!d) return "—";
+  const diffSec = Math.round((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 45) return "just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return formatLocalDate(iso);
+}
