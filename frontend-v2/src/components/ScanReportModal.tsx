@@ -49,6 +49,7 @@ import {
   DonutDistributionChart,
   EmptyState,
   KpiGrid,
+  LottieLoader,
   MarkdownReport,
   Modal,
   PageHeader,
@@ -761,6 +762,12 @@ export function ScanReportModal({
     }));
   }, [distributionMode, categoryCounts, severityCounts]);
 
+  const pendingResults = scanning && findings.length === 0;
+  const pipelineSteps = scan.progress?.steps || [];
+  const completedStagesCount = pipelineSteps.filter(
+    (s) => s.status === "completed" || s.status === "skipped",
+  ).length;
+
   const kpiItems: KpiItem[] = [
     {
       label: "Total findings",
@@ -774,22 +781,30 @@ export function ScanReportModal({
       label: "Critical & High",
       value: critHighCount,
       icon: RiAlarmWarningLine,
-      delta: severityCounts.critical ? `${severityCounts.critical} critical` : "No critical",
-      deltaTone: critHighCount > 0 ? "critical" : "success",
+      delta: pendingResults
+        ? "Pending"
+        : severityCounts.critical
+          ? `${severityCounts.critical} critical`
+          : "No critical",
+      deltaTone: pendingResults ? "neutral" : critHighCount > 0 ? "critical" : "success",
     },
     {
       label: "Active Exploit (KEV)",
       value: kevCount,
       icon: RiRadarLine,
-      delta: kevCount > 0 ? "Prioritize fix" : "None detected",
-      deltaTone: kevCount > 0 ? "critical" : "neutral",
+      delta: pendingResults ? "Pending" : kevCount > 0 ? "Prioritize fix" : "None detected",
+      deltaTone: pendingResults ? "neutral" : kevCount > 0 ? "critical" : "neutral",
     },
     {
       label: "Peak Risk Score",
       value: computedMaxRisk,
       icon: RiShieldCheckLine,
-      subtitle: scan.summary?.policy_failed ? "Policy gate failed" : "Out of 10.0",
-      deltaTone: scan.summary?.policy_failed ? "critical" : "neutral",
+      subtitle: pendingResults
+        ? "Calculating…"
+        : scan.summary?.policy_failed
+          ? "Policy gate failed"
+          : "Out of 10.0",
+      deltaTone: !pendingResults && scan.summary?.policy_failed ? "critical" : "neutral",
     },
   ];
 
@@ -866,7 +881,7 @@ export function ScanReportModal({
                   variant="secondary"
                   leadingIcon={RiDownloadLine}
                   trailingIcon={RiArrowDownSLine}
-                  disabled={loading}
+                  disabled={loading || pendingResults}
                 >
                   Export
                 </Button>
@@ -888,18 +903,53 @@ export function ScanReportModal({
         <ScanTimelineBar scan={scan} closingSoon={!scanning && lingerTimeline} />
       ) : null}
 
-      {/* Top Report Tabs */}
-      <Tabs
-        ariaLabel="Scan report sections"
-        value={activeTab}
-        onChange={setActiveTab}
-        items={[
-          { id: "findings", label: "Findings", count: findings.length, icon: <RiBugLine className="size-3.5" aria-hidden="true" /> },
-          { id: "ai", label: "AI Executive Summary", icon: <RiSparklingLine className="size-3.5" aria-hidden="true" /> },
-          { id: "sbom", label: "SBOM & Licenses", icon: <RiStackLine className="size-3.5" aria-hidden="true" /> },
-          { id: "compliance", label: "Compliance & SLA", icon: <RiFileShield2Line className="size-3.5" aria-hidden="true" /> },
-        ]}
-      />
+      {/* Report Tabs + Results — hidden while scan is running before final findings are persisted */}
+      {pendingResults ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center justify-center gap-4 rounded-[8px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/40 px-6 py-14 text-center"
+        >
+          <LottieLoader variant="scan" size="sm" />
+          <div className="flex flex-col items-center gap-1.5">
+            <h2 className="m-0 text-[16px] font-semibold text-[var(--text-primary)]">
+              {scan.status === "queued" ? "Preparing scan workspace…" : "Security scan in progress"}
+            </h2>
+            <p className="m-0 max-w-lg text-[13px] leading-relaxed text-[var(--text-muted)]">
+              Analyzers are inspecting source files, dependencies, secrets, and configuration. Findings, SBOM &amp; licenses, compliance checks, and AI executive summary will populate automatically once complete.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-[11.5px] text-[var(--text-muted)]">
+            {pipelineSteps.length > 0 ? (
+              <>
+                <span>
+                  {completedStagesCount} / {pipelineSteps.length} stages complete
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
+            <span>
+              {findingsSoFar > 0
+                ? `${findingsSoFar} potential ${findingsSoFar === 1 ? "issue" : "issues"} flagged so far`
+                : "Analyzing repository"}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Results populate automatically</span>
+          </div>
+        </div>
+      ) : (
+        <>
+          <Tabs
+            ariaLabel="Scan report sections"
+            value={activeTab}
+            onChange={setActiveTab}
+            items={[
+              { id: "findings", label: "Findings", count: findings.length, icon: <RiBugLine className="size-3.5" aria-hidden="true" /> },
+              { id: "ai", label: "AI Executive Summary", icon: <RiSparklingLine className="size-3.5" aria-hidden="true" /> },
+              { id: "sbom", label: "SBOM & Licenses", icon: <RiStackLine className="size-3.5" aria-hidden="true" /> },
+              { id: "compliance", label: "Compliance & SLA", icon: <RiFileShield2Line className="size-3.5" aria-hidden="true" /> },
+            ]}
+          />
 
       {activeTab === "ai" ? (
         aiReport || isAiStreaming ? (
@@ -1224,11 +1274,23 @@ export function ScanReportModal({
               <div className="p-4">
                 <EmptyState
                   icon={RiShieldCheckLine}
-                  title={findings.length === 0 ? "No vulnerabilities detected" : "No findings match active filters"}
+                  title={
+                    findings.length > 0
+                      ? "No findings match active filters"
+                      : scan.status === "cancelled"
+                        ? "Scan cancelled"
+                        : scan.status === "failed"
+                          ? "Scan did not complete"
+                          : "No vulnerabilities detected"
+                  }
                   description={
-                    findings.length === 0
-                      ? "All active security analyzers passed with zero findings."
-                      : "Adjust search keywords, matrix selection, or severity filters."
+                    findings.length > 0
+                      ? "Adjust search keywords, matrix selection, or severity filters."
+                      : scan.status === "cancelled"
+                        ? "The scan was stopped before all security analyzers completed."
+                        : scan.status === "failed"
+                          ? scan.error_message || "An analyzer error interrupted the scan before results were finalized."
+                          : "All active security analyzers passed with zero findings."
                   }
                   action={
                     hasActiveFilters ? (
@@ -1275,6 +1337,8 @@ export function ScanReportModal({
             )}
           </DataTableCard>
         </div>
+      )}
+        </>
       )}
 
       {/* Slide-Over Finding Detail & Remediation Drawer */}
