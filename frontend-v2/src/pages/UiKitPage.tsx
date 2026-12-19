@@ -59,10 +59,11 @@ import {
   useToast,
 } from "@/design-system";
 import type { KpiItem, RiskCellCoord } from "@/design-system";
+import { ScanTimelineBar } from "@/components/ScanTimelineBar";
 import type { NavSidebarMode } from "@/lib/navPreference";
 import { readPreferences, writePreferences } from "@/lib/preferences";
 import { applyTheme, useThemeMode } from "@/lib/theme";
-import type { Finding } from "@/lib/workspace";
+import type { Finding, Scan } from "@/lib/workspace";
 
 const SAMPLE_FINDINGS: Finding[] = [
   {
@@ -151,6 +152,73 @@ const SAMPLE_DIFF = `--- a/backend/app/services/query.py
 -    return db.execute(text(sql)).fetchall()
 +    stmt = text("SELECT * FROM audit_events WHERE project_id = :pid LIMIT :lim")
 +    return db.execute(stmt, {"pid": project_id, "lim": limit}).fetchall()`;
+
+const SAMPLE_LIVE_SCAN: Scan = {
+  id: "demo-live-scan",
+  project_id: "demo-proj",
+  target: "veritas/core-api",
+  source: "github_repo",
+  status: "running",
+  created_at: new Date().toISOString(),
+  started_at: new Date(Date.now() - 28000).toISOString(),
+  eta_seconds: 18,
+  progress: {
+    phase: "semgrep",
+    label: "Reading through the code…",
+    percent: 62,
+    eta_remaining_seconds: 18,
+    findings_so_far: 5,
+    logs: [
+      { t: "1", msg: "Checked out @8a12f0b" },
+      { t: "2", msg: "Found 2 potential secret exposure(s)" },
+      { t: "3", msg: "Found 1 dependency issue(s)" },
+      { t: "4", msg: "Reading through the code…" },
+    ],
+    steps: [
+      { id: "clone", label: "Repository Sync", status: "completed", findings_count: 0, detail: "Checked out main @8a12f0b" },
+      {
+        id: "secrets",
+        label: "Secrets & Credentials",
+        status: "completed",
+        findings_count: 2,
+        by_severity: { critical: 1, high: 1 },
+        recent_findings: [
+          { title: "AWS secret access key literal detected", severity: "critical", location: ".env.ci:14" },
+          { title: "Stripe webhook secret matched entropy check", severity: "high", location: "tests/hooks.json:7" },
+        ],
+        detail: "Found 2 secret exposures",
+      },
+      {
+        id: "sca",
+        label: "Dependencies & CVEs",
+        status: "completed",
+        findings_count: 1,
+        by_severity: { high: 1 },
+        recent_findings: [
+          { title: "openssl CVE-2024-5535 buffer over-read", severity: "high", location: "Dockerfile:1" },
+        ],
+        detail: "Found 1 vulnerable dependency",
+      },
+      {
+        id: "sast",
+        label: "Static Code Analysis",
+        status: "running",
+        findings_count: 2,
+        by_severity: { critical: 1, medium: 1 },
+        recent_findings: [
+          { title: "Unsanitized SQL interpolation in report query", severity: "critical", location: "backend/app/services/query.py:42" },
+          { title: "Weak SHA-1 signature fallback", severity: "medium", location: "backend/app/core/verify.py:19" },
+        ],
+        detail: "Inspecting Python & TS AST trees…",
+      },
+      { id: "iac", label: "IaC, Containers & CI/CD", status: "pending", findings_count: 0, detail: "Queued" },
+      { id: "sbom", label: "SBOM & Licenses", status: "pending", findings_count: 0, detail: "Queued" },
+      { id: "dast", label: "Live Web Probe", status: "skipped", findings_count: 0, detail: "No staging URL set" },
+      { id: "correlate", label: "Threat Intel & Correlation", status: "pending", findings_count: 0, detail: "Queued" },
+      { id: "reporting", label: "Report & AI Summary", status: "pending", findings_count: 0, detail: "Queued" },
+    ],
+  },
+};
 
 export function UiKitPage() {
   const toast = useToast();
@@ -633,6 +701,8 @@ export function UiKitPage() {
         {/* Section 2: Graphs & Telemetry */}
         {(sectionTab === "all" || sectionTab === "charts") && (
           <>
+            <ScanTimelineBar scan={SAMPLE_LIVE_SCAN} />
+
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <ChartFrame
                 calibrated

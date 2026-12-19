@@ -106,6 +106,7 @@
  * Sleek Solid-State Physical Press Controls (Vercel / Linear Minimalism)
  * Zero protruding chunky lips; crisp hairline rim + rapid haptic scale press.
  * ============================================================================ */
+@layer components {
 .ss-btn {
   --ss-bg: var(--btn-primary-bg);
   --ss-hover: var(--btn-primary-hover);
@@ -301,6 +302,7 @@
 }
 .v-table tbody tr:hover {
   background-color: var(--bg-subtle);
+}
 }
 
 /* Markdown Prose Styling */

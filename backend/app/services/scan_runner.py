@@ -171,10 +171,43 @@ PHASE_LABELS = {
     "cicd": "Auditing CI/CD workflows…",
     "kube": "Auditing Kubernetes manifests…",
     "terraform": "Auditing Terraform modules…",
+    "dast": "Probing live web application…",
+    "correlate": "Correlating signals & threat intel…",
     "reporting": "Writing the security report…",
     "completed": "Done",
     "failed": "Something went wrong",
     "cancelled": "Cancelled",
+}
+
+PIPELINE_STAGES: list[tuple[str, str]] = [
+    ("clone", "Repository Sync"),
+    ("secrets", "Secrets & Credentials"),
+    ("sca", "Dependencies & CVEs"),
+    ("sast", "Static Code Analysis"),
+    ("iac", "IaC, Containers & CI/CD"),
+    ("sbom", "SBOM & Licenses"),
+    ("dast", "Live Web Probe"),
+    ("correlate", "Threat Intel & Correlation"),
+    ("reporting", "Report & AI Summary"),
+]
+
+_ENGINE_STAGE_MAP: dict[str, str] = {
+    "gitleaks": "secrets",
+    "trufflehog": "secrets",
+    "detect_secrets": "secrets",
+    "osv": "sca",
+    "pip_audit": "sca",
+    "trivy": "sca",
+    "semgrep": "sast",
+    "bandit": "sast",
+    "njsscan": "sast",
+    "checkov": "iac",
+    "hadolint": "iac",
+    "shellcheck": "iac",
+    "zizmor": "iac",
+    "actionlint": "iac",
+    "kube_linter": "iac",
+    "tflint": "iac",
 }
 
 _SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
@@ -267,11 +300,102 @@ def _set_progress(
         "eta_initial_seconds": int(initial),
         "logs": logs,
         "findings_so_far": int(prev.get("findings_so_far") or 0),
+        "steps": list(prev.get("steps") or []),
     }
     upsert_scan_progress(session, scan.id, progress_dict, commit=True)
     scan.progress = progress_dict
     if eta_remaining is not None:
         scan.eta_seconds = eta_remaining
+    workspace_broadcaster.broadcast_scan(session, scan)
+
+
+def _init_pipeline_steps(session, scan: Any) -> None:
+    prev = _read_progress(scan)
+    steps = [
+        {
+            "id": stage_id,
+            "label": label,
+            "status": "pending",
+            "findings_count": 0,
+            "by_severity": {},
+            "recent_findings": [],
+            "detail": "",
+            "updated_at": utcnow().isoformat(),
+        }
+        for stage_id, label in PIPELINE_STAGES
+    ]
+    prev["steps"] = steps
+    prev["logs"] = list(prev.get("logs") or [])
+    if "eta_initial_seconds" not in prev:
+        prev["eta_initial_seconds"] = _initial_eta(scan)
+    upsert_scan_progress(session, scan.id, prev, commit=True)
+    scan.progress = prev
+    workspace_broadcaster.broadcast_scan(session, scan)
+
+
+def _update_pipeline_step(
+    session,
+    scan: Any,
+    step_id: str,
+    *,
+    status: str | None = None,
+    detail: str | None = None,
+    findings: list | None = None,
+    replace_counts: bool = False,
+    repo_root: str | None = None,
+) -> None:
+    prev = _read_progress(scan)
+    steps = [dict(s) for s in (prev.get("steps") or [])]
+    if not steps:
+        steps = [
+            {
+                "id": sid,
+                "label": label,
+                "status": "pending",
+                "findings_count": 0,
+                "by_severity": {},
+                "recent_findings": [],
+                "detail": "",
+                "updated_at": utcnow().isoformat(),
+            }
+            for sid, label in PIPELINE_STAGES
+        ]
+    target = next((s for s in steps if s.get("id") == step_id), None)
+    if target is None:
+        return
+    if status is not None:
+        target["status"] = status
+    if detail is not None:
+        target["detail"] = detail[:200]
+    if findings:
+        sev_map = {} if replace_counts else dict(target.get("by_severity") or {})
+        recent = [] if replace_counts else list(target.get("recent_findings") or [])
+        for nf in findings:
+            sev = (getattr(nf, "severity", None) or "info").lower()
+            sev_map[sev] = int(sev_map.get(sev, 0)) + 1
+            if len(recent) < 8:
+                fpath = getattr(nf, "file_path", None)
+                if fpath and repo_root:
+                    fpath = public_repo_path(fpath, repo_root=repo_root)
+                loc = fpath or ""
+                if loc and getattr(nf, "line_start", None):
+                    loc = f"{loc}:{nf.line_start}"
+                recent.append(
+                    {
+                        "title": (getattr(nf, "title", None) or "Issue")[:140],
+                        "severity": sev,
+                        "location": loc,
+                    }
+                )
+        target["by_severity"] = sev_map
+        target["recent_findings"] = recent[:8]
+        target["findings_count"] = (
+            len(findings) if replace_counts else int(target.get("findings_count") or 0) + len(findings)
+        )
+    target["updated_at"] = utcnow().isoformat()
+    prev["steps"] = steps
+    upsert_scan_progress(session, scan.id, prev, commit=True)
+    scan.progress = prev
     workspace_broadcaster.broadcast_scan(session, scan)
 
 
@@ -560,6 +684,8 @@ def run_scan_job(scan_id: str) -> None:
             engine_meta: list[dict] = []
             findings_out: list = []
             try:
+                _init_pipeline_steps(session, scan)
+                _update_pipeline_step(session, scan, "clone", status="running", detail="Preparing workspace…")
                 _set_progress(
                     session,
                     scan,
@@ -601,6 +727,13 @@ def run_scan_job(scan_id: str) -> None:
                         percent=12,
                         log=f"Repository ready{f' @ {short}' if short else ''}",
                     )
+                    _update_pipeline_step(
+                        session,
+                        scan,
+                        "clone",
+                        status="completed",
+                        detail=f"Checked out{f' @ {short}' if short else ' repository'}",
+                    )
                     if (scan.scan_scope or "full") == "changed":
                         base = project.github_default_branch or "main"
                         changed_paths = list_changed_files(repo_path, base_branch=base)
@@ -621,6 +754,13 @@ def run_scan_job(scan_id: str) -> None:
                         phase="cloning",
                         percent=15,
                         log="No GitHub workspace — engines will be skipped",
+                    )
+                    _update_pipeline_step(
+                        session,
+                        scan,
+                        "clone",
+                        status="skipped",
+                        detail="Manual URL / non-Git target",
                     )
 
                 _check_cancel(session, scan)
@@ -847,6 +987,22 @@ def run_scan_job(scan_id: str) -> None:
                             active_steps.append(step)
 
                     if active_steps:
+                        stage_remaining: Counter[str] = Counter()
+                        stage_findings_total: Counter[str] = Counter()
+                        for s in active_steps:
+                            sid = _ENGINE_STAGE_MAP.get(s[0], "sast")
+                            stage_remaining[sid] += 1
+                        for sid in ("secrets", "sca", "sast", "iac"):
+                            if stage_remaining[sid] > 0:
+                                _update_pipeline_step(
+                                    session,
+                                    scan,
+                                    sid,
+                                    status="running",
+                                    detail=f"Analyzing ({stage_remaining[sid]} check{'s' if stage_remaining[sid] != 1 else ''})…",
+                                )
+                            else:
+                                _update_pipeline_step(session, scan, sid, status="skipped", detail="Disabled in options")
                         _set_progress(
                             session,
                             scan,
@@ -871,6 +1027,24 @@ def run_scan_job(scan_id: str) -> None:
                                 findings_out.extend(e_findings)
                                 done_count += 1
                                 pct_now = 18 + int(64 * done_count / len(scheduled))
+                                sid = _ENGINE_STAGE_MAP.get(eng_name, "sast")
+                                stage_remaining[sid] -= 1
+                                stage_findings_total[sid] += len(e_findings)
+                                next_stage_status = "completed" if stage_remaining[sid] <= 0 else "running"
+                                stage_detail = (
+                                    f"Found {stage_findings_total[sid]} issue(s)"
+                                    if stage_findings_total[sid] > 0
+                                    else ("Clean pass" if next_stage_status == "completed" else started_msg)
+                                )
+                                _update_pipeline_step(
+                                    session,
+                                    scan,
+                                    sid,
+                                    status=next_stage_status,
+                                    detail=stage_detail,
+                                    findings=e_findings,
+                                    repo_root=str(repo_path),
+                                )
                                 _log_engine_results(
                                     session,
                                     scan,
@@ -892,6 +1066,7 @@ def run_scan_job(scan_id: str) -> None:
                             engine_meta.append(meta_slots[step[0]])
 
                     # Phase 6A Step 1: Generate CycloneDX 1.5 SBOM & License Governance
+                    _update_pipeline_step(session, scan, "sbom", status="running", detail="Cataloging packages & licenses…")
                     sbom_res, sbom_meta = run_trivy_sbom(
                         session,
                         scan_id=scan.id,
@@ -900,11 +1075,22 @@ def run_scan_job(scan_id: str) -> None:
                     )
                     engine_meta.append(sbom_meta)
                     findings_out.extend(sbom_res.findings)
+                    _update_pipeline_step(
+                        session,
+                        scan,
+                        "sbom",
+                        status="completed",
+                        detail=f"Found {len(sbom_res.findings)} license/package issue(s)" if sbom_res.findings else "SBOM indexed cleanly",
+                        findings=sbom_res.findings,
+                        repo_root=str(repo_path),
+                    )
 
                     root = str(repo_path)
                     for nf in findings_out:
                         nf.file_path = public_repo_path(nf.file_path, repo_root=root)
                 else:
+                    for sid in ("secrets", "sca", "sast", "iac", "sbom"):
+                        _update_pipeline_step(session, scan, sid, status="skipped", detail="No source repository cloned")
                     for name in ALL_ENGINES:
                         engine_meta.append({"engine": name, "skipped": "no repository workspace"})
                     _, sbom_meta = run_trivy_sbom(
@@ -929,6 +1115,7 @@ def run_scan_job(scan_id: str) -> None:
 
                 if candidate_dast_url and options.get("dast", True) is not False:
                     _check_cancel(session, scan)
+                    _update_pipeline_step(session, scan, "dast", status="running", detail=f"Probing {candidate_dast_url}…")
                     _set_progress(
                         session,
                         scan,
@@ -942,6 +1129,16 @@ def run_scan_job(scan_id: str) -> None:
                     )
                     findings_out.extend(dast_findings)
                     engine_meta.append(dast_meta)
+                    _update_pipeline_step(
+                        session,
+                        scan,
+                        "dast",
+                        status="completed",
+                        detail=f"Found {len(dast_findings)} web exposure(s)" if dast_findings else "No live endpoint exposures",
+                        findings=dast_findings,
+                    )
+                else:
+                    _update_pipeline_step(session, scan, "dast", status="skipped", detail="No live target URL set")
 
                 from app.services.projects import expire_stale_suppressions
 
@@ -952,8 +1149,9 @@ def run_scan_job(scan_id: str) -> None:
                     if s.fingerprint
                 }
 
-
                 # Phase 6A Step 2: Cross-Engine Canonical Correlation & Deduplication
+                _update_pipeline_step(session, scan, "correlate", status="running", detail="Deduplicating & scoring threat intel…")
+                _set_progress(session, scan, phase="correlate", percent=88, log="Correlating & enriching threat intel…")
                 corr_result = correlate_findings(findings_out, suppressed_fingerprints=suppressed)
                 raw_findings_count = corr_result.raw_findings_count
                 findings_out = corr_result.findings
@@ -961,6 +1159,16 @@ def run_scan_job(scan_id: str) -> None:
                 # Phase 6A Step 3: Offline CISA KEV + FIRST EPSS Enrichment & Priority Sorting
                 findings_out = enrich_findings_with_intel(session, findings_out)
                 kev_count = sum(1 for nf in findings_out if (nf.raw or {}).get("is_kev"))
+                _update_pipeline_step(
+                    session,
+                    scan,
+                    "correlate",
+                    status="completed",
+                    detail=f"{raw_findings_count} raw -> {len(findings_out)} canonical ({kev_count} KEV)",
+                    findings=findings_out,
+                    replace_counts=True,
+                )
+                _update_pipeline_step(session, scan, "reporting", status="running", detail="Finalizing report & findings…")
                 intel_summary = {
                     "headline": (
                         f"Correlated {raw_findings_count} raw tool hits into {len(findings_out)} unique findings; "
@@ -1211,6 +1419,13 @@ def run_scan_job(scan_id: str) -> None:
                     )
                     or scan
                 )
+                _update_pipeline_step(
+                    session,
+                    scan,
+                    "reporting",
+                    status="failed" if policy_failed else "completed",
+                    detail=f"Policy failed ({open_count} open)" if policy_failed else f"Published {len(findings_out)} canonical finding(s)",
+                )
                 _set_progress(
                     session,
                     scan,
@@ -1234,6 +1449,10 @@ def run_scan_job(scan_id: str) -> None:
                     max_risk=max_risk,
                 )
             except ScanCancelled:
+                prev_steps = _read_progress(scan).get("steps") or []
+                for s in prev_steps:
+                    if s.get("status") == "running":
+                        _update_pipeline_step(session, scan, str(s.get("id")), status="failed", detail="Cancelled")
                 scan = (
                     append_scan_state(
                         session,
@@ -1259,6 +1478,7 @@ def run_scan_job(scan_id: str) -> None:
                 _notify(session, scan, project, user, {"findings_count": 0})
                 _log_scan_outcome(scan, project, user)
             except CloneError as exc:
+                _update_pipeline_step(session, scan, "clone", status="failed", detail=str(exc)[:140])
                 scan = (
                     append_scan_state(
                         session,
@@ -1286,6 +1506,10 @@ def run_scan_job(scan_id: str) -> None:
                 _log_scan_outcome(scan, project, user)
             except Exception as exc:
                 logger.exception("Scan %s failed", scan.id)
+                prev_steps = _read_progress(scan).get("steps") or []
+                for s in prev_steps:
+                    if s.get("status") == "running":
+                        _update_pipeline_step(session, scan, str(s.get("id")), status="failed", detail=str(exc)[:140])
                 scan = (
                     append_scan_state(
                         session,

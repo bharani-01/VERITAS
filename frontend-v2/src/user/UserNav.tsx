@@ -2,25 +2,22 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   RiArrowUpDownLine,
+  RiCheckLine,
   RiCloseLine,
   RiCrosshair2Line,
-  RiCursorLine,
   RiFolderShield2Line,
   RiHomeLine,
-  RiLockLine,
   RiLogoutBoxRLine,
   RiNotification3Line,
-  RiPushpinLine,
   RiSearchLine,
   RiSettings4Line,
   RiSideBarLine,
-  RiUnpinLine,
   RiUserSmileLine,
 } from "@remixicon/react";
 import { Badge, BrandPrismMark, Kbd } from "@/design-system";
 import type { User } from "@/lib/api";
 import { avatarUrl } from "@/lib/avatars";
-import type { NavSidebarMode } from "@/lib/navPreference";
+import { writeNavCollapsed, type NavSidebarMode } from "@/lib/navPreference";
 import { initialsFromName, readPreferences, subscribePreferences } from "@/lib/preferences";
 import { cx } from "@/utils/cx";
 
@@ -65,11 +62,13 @@ export function UserNav({
   const settingsActive = pathname.startsWith("/user/settings");
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [hoverExpanded, setHoverExpanded] = useState(false);
   const [showKeyHints, setShowKeyHints] = useState(() => readPreferences().showKeyboardHints);
   const [query, setQuery] = useState("");
   const wrapRef = useRef<HTMLDivElement>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
 
@@ -77,6 +76,7 @@ export function UserNav({
 
   useEffect(() => {
     setMenuOpen(false);
+    setLayoutMenuOpen(false);
     onCloseMobile();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
@@ -91,12 +91,15 @@ export function UserNav({
 
   useEffect(() => {
     function onDoc(e: MouseEvent) {
-      if (!wrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
+      const target = e.target as Node;
+      if (!wrapRef.current?.contains(target)) setMenuOpen(false);
+      if (!layoutRef.current?.contains(target)) setLayoutMenuOpen(false);
     }
     function onKey(e: KeyboardEvent) {
       const key = typeof e.key === "string" ? e.key.toLowerCase() : "";
       if (key === "escape") {
         setMenuOpen(false);
+        setLayoutMenuOpen(false);
         setSearchOpen(false);
         setQuery("");
         onCloseMobile();
@@ -173,7 +176,8 @@ export function UserNav({
     ? searchableEntries.filter((item) => item.label.toLowerCase().includes(normalizedQuery))
     : primaryEntries;
 
-  const isHoverExpandedNow = navMode === "hover" && (hoverExpanded || searchOpen || menuOpen);
+  const isHoverExpandedNow =
+    navMode === "hover" && (hoverExpanded || searchOpen || menuOpen || layoutMenuOpen);
 
   const renderSidebarBody = (isMobile: boolean) => {
     const isRail = !isMobile && (
@@ -184,14 +188,6 @@ export function UserNav({
           : collapsed
     );
     const isFloatingHover = !isMobile && navMode === "hover" && !isRail;
-    const toggleTitle =
-      navMode === "hover"
-        ? "Pin sidebar open (Fixed)"
-        : navMode === "fixed"
-          ? "Switch to manual collapse (⌘B)"
-          : collapsed
-            ? "Expand sidebar (⌘B)"
-            : "Collapse sidebar (⌘B)";
 
     return (
       <aside
@@ -233,24 +229,7 @@ export function UserNav({
               >
                 <RiCloseLine className="size-4" aria-hidden="true" />
               </button>
-            ) : (
-              <button
-                type="button"
-                title={toggleTitle}
-                aria-label={toggleTitle}
-                aria-expanded={!isRail}
-                onClick={onToggle}
-                className="ss-btn ss-btn--secondary ss-btn--icon-sm"
-              >
-                {navMode === "hover" ? (
-                  <RiPushpinLine className="size-4" aria-hidden="true" />
-                ) : navMode === "fixed" ? (
-                  <RiUnpinLine className="size-4" aria-hidden="true" />
-                ) : (
-                  <RiSideBarLine className="size-4" aria-hidden="true" />
-                )}
-              </button>
-            )}
+            ) : null}
           </div>
 
           <div className="pb-3">
@@ -368,38 +347,77 @@ export function UserNav({
             {!isRail ? <span className="text-[13px]">Settings</span> : null}
           </Link>
 
-          {!isMobile && !isRail ? (
-            <div
-              role="group"
-              aria-label="Sidebar mode"
-              className="grid grid-cols-3 gap-1 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1"
-            >
-              {(
-                [
-                  { id: "hover", label: "Hover", Icon: RiCursorLine },
-                  { id: "fixed", label: "Fixed", Icon: RiLockLine },
-                  { id: "manual", label: "Manual", Icon: RiSideBarLine },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const active = navMode === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => onChangeNavMode(id)}
-                    aria-pressed={active}
-                    className={cx(
-                      "flex h-7 cursor-pointer items-center justify-center gap-1 rounded-[4px] border text-[11px] font-semibold transition-colors outline-none",
-                      active
-                        ? "border-[var(--btn-primary-edge)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-ink)]"
-                        : "border-transparent bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]",
-                    )}
-                  >
-                    <Icon className="size-3 shrink-0" aria-hidden="true" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
+          {!isMobile ? (
+            <div className="relative" ref={layoutRef}>
+              {layoutMenuOpen ? (
+                <div
+                  role="menu"
+                  aria-label="Sidebar control"
+                  className={cx(
+                    "absolute z-50 min-w-[196px] rounded-[8px] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-float)]",
+                    isRail ? "bottom-0 left-[calc(100%+10px)]" : "inset-x-0 bottom-[calc(100%+6px)]",
+                  )}
+                >
+                  <div className="px-2 py-1 text-[11px] font-semibold tracking-[0.04em] text-[var(--text-muted)] uppercase">
+                    Sidebar control
+                  </div>
+                  {(
+                    [
+                      { id: "fixed", label: "Expanded", active: navMode === "fixed" },
+                      { id: "manual", label: "Collapsed", active: navMode === "manual" },
+                      { id: "hover", label: "Expand on hover", active: navMode === "hover" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={opt.active}
+                      onClick={() => {
+                        if (opt.id === "manual") {
+                          onChangeNavMode("manual");
+                          writeNavCollapsed("user", true);
+                        } else {
+                          onChangeNavMode(opt.id);
+                        }
+                        setLayoutMenuOpen(false);
+                        setHoverExpanded(false);
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[5px] border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                    >
+                      <span>{opt.label}</span>
+                      {opt.active ? <RiCheckLine className="size-3.5 text-[var(--accent)]" aria-hidden="true" /> : null}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                aria-label="Sidebar control"
+                aria-haspopup="menu"
+                aria-expanded={layoutMenuOpen}
+                title={isRail ? "Sidebar control" : undefined}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                  setLayoutMenuOpen((v) => !v);
+                }}
+                className={cx(
+                  "flex h-9 w-full cursor-pointer items-center rounded-[6px] border border-transparent bg-transparent text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]",
+                  isRail ? "justify-center px-0" : "justify-between px-2.5",
+                )}
+              >
+                <span className="flex items-center gap-2.5">
+                  <RiSideBarLine className="size-4 shrink-0" aria-hidden="true" />
+                  {!isRail ? <span className="text-[12.5px] font-medium">Sidebar</span> : null}
+                </span>
+                {!isRail ? (
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                    {navMode === "fixed" ? "Fixed" : navMode === "hover" ? "Hover" : "Collapsed"}
+                  </span>
+                ) : null}
+              </button>
             </div>
           ) : null}
 

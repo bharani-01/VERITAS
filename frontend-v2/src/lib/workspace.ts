@@ -37,6 +37,23 @@ export type ScanProgressLog = {
   msg: string;
 };
 
+export type ScanStepFindingPreview = {
+  title: string;
+  severity: string;
+  location?: string | null;
+};
+
+export type ScanProgressStep = {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  findings_count?: number;
+  by_severity?: Record<string, number>;
+  recent_findings?: ScanStepFindingPreview[];
+  detail?: string;
+  updated_at?: string;
+};
+
 export type ScanProgress = {
   phase?: string;
   label?: string;
@@ -44,6 +61,7 @@ export type ScanProgress = {
   eta_remaining_seconds?: number | null;
   logs?: ScanProgressLog[];
   findings_so_far?: number;
+  steps?: ScanProgressStep[];
 };
 
 export type GitCommit = {

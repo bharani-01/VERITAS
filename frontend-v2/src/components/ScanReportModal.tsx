@@ -32,6 +32,7 @@ import {
   type Phase6AExtendedFinding,
 } from "@/components/scan/Phase6AFindingBadges";
 import { ScanSbomTab } from "@/components/scan/ScanSbomTab";
+import { ScanTimelineBar } from "@/components/ScanTimelineBar";
 import {
   ActionMenu,
   AiBadge,
@@ -48,7 +49,6 @@ import {
   DonutDistributionChart,
   EmptyState,
   KpiGrid,
-  LottieLoader,
   MarkdownReport,
   Modal,
   PageHeader,
@@ -84,13 +84,11 @@ import { formatStatus } from "@/lib/avatars";
 import {
   detectionCategoryLabel,
   sanitizeFindingText,
-  sanitizeProgressLog,
   sanitizeRuleId,
 } from "@/lib/detectionLabels";
 import { githubBlobUrl, githubCommitUrl } from "@/lib/githubLinks";
 import { exportScanReport, sortFindingsByRisk, type ExportFormat } from "@/lib/reportExport";
 import { formatScanDuration, scanHeadline, shortCommit } from "@/lib/scanDisplay";
-import { scanProgressLabel } from "@/lib/scanProgress";
 import { formatLocalDateTime } from "@/lib/time";
 import type {
   Finding,
@@ -249,14 +247,10 @@ export function ScanReportModal({
   const [aiError, setAiError] = useState<string | null>(null);
   const [sseAiState, setSseAiState] = useState<AiLiveStreamState | null>(null);
 
-  const liveLogRef = useRef<HTMLDivElement>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
 
   const scanning = scan.status === "queued" || scan.status === "running";
   const canGenerateAi = !scanning && scan.status !== "cancelled";
-  const progressPct = Math.max(0, Math.min(100, Number(scan.progress?.percent ?? (scanning ? 2 : 100))));
-  const progressLabel = scanProgressLabel(scan.progress, scan.status);
-  const liveLogs = scan.progress?.logs || [];
   const findingsSoFar = scan.progress?.findings_so_far ?? 0;
 
   useEffect(() => {
@@ -279,11 +273,6 @@ export function ScanReportModal({
       aiAbortRef.current = null;
     };
   }, [scan.id]);
-
-  useEffect(() => {
-    const el = liveLogRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [liveLogs.length, scanning]);
 
   const activeAiStream = useMemo<AiLiveStreamState | null>(() => {
     const hasWs = Boolean(
@@ -872,51 +861,9 @@ export function ScanReportModal({
 
       <KpiGrid items={kpiItems} />
 
-      {/* Live Scanning Progress & Console */}
-      {scanning ? (
-        <Panel calibrated>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <LottieLoader variant="scan" size="xs" />
-              <div>
-                <h2 className="m-0 text-[15px] font-semibold text-[var(--text-primary)]">
-                  {progressLabel || "Scanning repository…"}
-                </h2>
-                <p className="m-0 text-[12px] text-[var(--text-muted)]">
-                  {formatScanDuration(scan)}
-                  {findingsSoFar > 0 ? ` · ${findingsSoFar} findings detected so far` : ""}
-                </p>
-              </div>
-            </div>
-            <span className="font-mono text-[18px] font-bold text-[var(--text-primary)] tabular-nums">
-              {progressPct}%
-            </span>
-          </div>
-
-          <div
-            role="progressbar"
-            aria-valuenow={progressPct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            className="mt-3 h-2.5 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]"
-          >
-            <div
-              className="v-scan-beam relative h-full rounded-[3px] bg-[var(--btn-primary-bg)] transition-[width] duration-300"
-              style={{ width: `${Math.max(4, progressPct)}%` }}
-            />
-          </div>
-
-          {liveLogs.length > 0 ? (
-            <div
-              ref={liveLogRef}
-              className="mt-3 max-h-44 overflow-y-auto rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]"
-            >
-              {liveLogs.map((row, i) => (
-                <div key={`${row.t || "log"}-${i}`}>{sanitizeProgressLog(row.msg)}</div>
-              ))}
-            </div>
-          ) : null}
-        </Panel>
+      {/* Live Step-by-Step Scan Execution Timeline */}
+      {scanning || (scan.progress?.steps && scan.progress.steps.length > 0) ? (
+        <ScanTimelineBar scan={scan} />
       ) : null}
 
       {/* Top Report Tabs */}

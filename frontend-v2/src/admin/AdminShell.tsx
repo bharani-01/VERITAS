@@ -133,14 +133,16 @@ export function AdminShell() {
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="sticky top-0 z-20 flex min-h-[54px] items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 sm:px-6">
             <div className="flex min-w-0 items-center gap-2.5">
-              <button
-                type="button"
-                aria-label="Open admin menu"
-                onClick={onOpenMobile}
-                className="ss-btn ss-btn--secondary ss-btn--icon-sm lg:hidden"
-              >
-                <RiMenuLine className="size-4" aria-hidden="true" />
-              </button>
+              <div className="lg:hidden">
+                <button
+                  type="button"
+                  aria-label="Open admin menu"
+                  onClick={onOpenMobile}
+                  className="ss-btn ss-btn--secondary ss-btn--icon-sm"
+                >
+                  <RiMenuLine className="size-4" aria-hidden="true" />
+                </button>
+              </div>
               <Link to="/admin/" className="flex items-center gap-2 text-[var(--text-primary)] no-underline lg:hidden">
                 <BrandPrismMark size={20} />
               </Link>
